@@ -1,0 +1,24 @@
+# Python packages and build output
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Native Linux build products
+*.o
+*.a
+*.so
+*.hsaco
+*.elf
+*.s
+package/csrc/stream.hip
+
+# Local qualification output and tool caches
+qualification/
+*.log
+.ninja_log
+.pytest_cache/
+.alu-build.lock

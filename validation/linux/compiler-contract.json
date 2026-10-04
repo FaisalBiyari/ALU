@@ -1,0 +1,230 @@
+{
+  "scope": "compiler semantics, not model or distributed qualification",
+  "checks": [
+    {
+      "command": [
+        "/usr/bin/g++",
+        "--version"
+      ],
+      "exit_code": 0,
+      "expected_failure": false,
+      "output": "g++ (Debian 14.2.0-19) 14.2.0\nCopyright (C) 2024 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/bin/g++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp",
+        "-o",
+        "/tmp/alu-compiler-check-zjhpo_h9/host-0"
+      ],
+      "exit_code": 0,
+      "expected_failure": false,
+      "output": "",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/tmp/alu-compiler-check-zjhpo_h9/host-0"
+      ],
+      "exit_code": 0,
+      "expected_failure": false,
+      "output": "ALU_HOST_FLOAT_CONTRACT_PASS checks=12 mask=0xfff\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/bin/g++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-std=c++17",
+        "-fsyntax-only",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp"
+      ],
+      "exit_code": 1,
+      "expected_failure": true,
+      "output": "In file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:2,\n                 from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:1:\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/../../package/csrc/alu_compiler_policy.h:9:3: error: #error \"ALU Attention requires -std=c++20.\"\n    9 | # error \"ALU Attention requires -std=c++20.\"\n      |   ^~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:7:37: error: default member initializers for bit-fields only available with \u2018-std=c++20\u2019 or \u2018-std=gnu++20\u2019 [-Werror=c++20-extensions]\n    7 | struct LanguageProbe { bool bit : 1 = false; };  // Valid C++20, no extension required.\n      |                                     ^\ncc1plus: all warnings being treated as errors\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/bin/g++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-ffast-math",
+        "-fsyntax-only",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp"
+      ],
+      "exit_code": 1,
+      "expected_failure": true,
+      "output": "In file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:2,\n                 from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:1:\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/../../package/csrc/alu_compiler_policy.h:12:3: error: #error \"ALU Attention requires NaN/infinity semantics. Use -fno-fast-math -fno-finite-math-only.\"\n   12 | # error \"ALU Attention requires NaN/infinity semantics. Use -fno-fast-math -fno-finite-math-only.\"\n      |   ^~~~~\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/bin/g++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-ffinite-math-only",
+        "-fsyntax-only",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp"
+      ],
+      "exit_code": 1,
+      "expected_failure": true,
+      "output": "In file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:2,\n                 from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:1:\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/../../package/csrc/alu_compiler_policy.h:12:3: error: #error \"ALU Attention requires NaN/infinity semantics. Use -fno-fast-math -fno-finite-math-only.\"\n   12 | # error \"ALU Attention requires NaN/infinity semantics. Use -fno-fast-math -fno-finite-math-only.\"\n      |   ^~~~~\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/local/swift/usr/bin/clang++",
+        "--version"
+      ],
+      "exit_code": 0,
+      "expected_failure": false,
+      "output": "clang version 17.0.0 (https://github.com/swiftlang/llvm-project.git 10999b6d034fe318f3d56c83bddb6572593a8bb0)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /usr/local/swift/usr/bin\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/local/swift/usr/bin/clang++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp",
+        "-o",
+        "/tmp/alu-compiler-check-zjhpo_h9/host-1"
+      ],
+      "exit_code": 0,
+      "expected_failure": false,
+      "output": "",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/tmp/alu-compiler-check-zjhpo_h9/host-1"
+      ],
+      "exit_code": 0,
+      "expected_failure": false,
+      "output": "ALU_HOST_FLOAT_CONTRACT_PASS checks=12 mask=0xfff\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/local/swift/usr/bin/clang++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-std=c++17",
+        "-fsyntax-only",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp"
+      ],
+      "exit_code": 1,
+      "expected_failure": true,
+      "output": "In file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:1:\nIn file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:2:\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/../../package/csrc/alu_compiler_policy.h:9:3: error: \"ALU Attention requires -std=c++20.\"\n    9 | # error \"ALU Attention requires -std=c++20.\"\n      |   ^\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:7:37: error: default member initializer for bit-field is a C++20 extension [-Werror,-Wc++20-extensions]\n    7 | struct LanguageProbe { bool bit : 1 = false; };  // Valid C++20, no extension required.\n      |                                     ^\n2 errors generated.\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/local/swift/usr/bin/clang++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-ffast-math",
+        "-fsyntax-only",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp"
+      ],
+      "exit_code": 1,
+      "expected_failure": true,
+      "output": "In file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:1:\nIn file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:2:\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/../../package/csrc/alu_compiler_policy.h:12:3: error: \"ALU Attention requires NaN/infinity semantics. Use -fno-fast-math -fno-finite-math-only.\"\n   12 | # error \"ALU Attention requires NaN/infinity semantics. Use -fno-fast-math -fno-finite-math-only.\"\n      |   ^\nIn file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:1:\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:15:9: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   15 |     if (__builtin_isinf(pi) && !__builtin_signbit(pi)) pass |= 1u << 0;\n      |         ^~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:16:9: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   16 |     if (__builtin_isinf(ni) && __builtin_signbit(ni)) pass |= 1u << 1;\n      |         ^~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:17:9: error: use of NaN is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   17 |     if (__builtin_isnan(nan) && !__builtin_isfinite(nan)) pass |= 1u << 2;\n      |         ^~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:17:34: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   17 |     if (__builtin_isnan(nan) && !__builtin_isfinite(nan)) pass |= 1u << 2;\n      |                                  ^~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:18:10: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   18 |     if (!__builtin_isfinite(pi) && !__builtin_isfinite(ni)) pass |= 1u << 3;\n      |          ^~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:18:37: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   18 |     if (!__builtin_isfinite(pi) && !__builtin_isfinite(ni)) pass |= 1u << 3;\n      |                                     ^~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:19:9: error: use of NaN is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   19 |     if (__builtin_isnan(pi - pi)) pass |= 1u << 4;\n      |         ^~~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:20:9: error: use of NaN is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   20 |     if (__builtin_isnan(nan * pz)) pass |= 1u << 5;\n      |         ^~~~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:27:9: error: use of NaN is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   27 |     if (__builtin_isnan(nan + 1.0f)) pass |= 1u << 11;\n      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:11:25: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   11 |     volatile float pi = std::numeric_limits<float>::infinity();\n      |                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:12:26: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   12 |     volatile float ni = -std::numeric_limits<float>::infinity();\n      |                          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n12 errors generated.\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/local/swift/usr/bin/clang++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-ffinite-math-only",
+        "-fsyntax-only",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp"
+      ],
+      "exit_code": 1,
+      "expected_failure": true,
+      "output": "In file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:1:\nIn file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:2:\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/../../package/csrc/alu_compiler_policy.h:12:3: error: \"ALU Attention requires NaN/infinity semantics. Use -fno-fast-math -fno-finite-math-only.\"\n   12 | # error \"ALU Attention requires NaN/infinity semantics. Use -fno-fast-math -fno-finite-math-only.\"\n      |   ^\nIn file included from /mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:1:\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:15:9: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   15 |     if (__builtin_isinf(pi) && !__builtin_signbit(pi)) pass |= 1u << 0;\n      |         ^~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:16:9: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   16 |     if (__builtin_isinf(ni) && __builtin_signbit(ni)) pass |= 1u << 1;\n      |         ^~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:17:9: error: use of NaN is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   17 |     if (__builtin_isnan(nan) && !__builtin_isfinite(nan)) pass |= 1u << 2;\n      |         ^~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:17:34: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   17 |     if (__builtin_isnan(nan) && !__builtin_isfinite(nan)) pass |= 1u << 2;\n      |                                  ^~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:18:10: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   18 |     if (!__builtin_isfinite(pi) && !__builtin_isfinite(ni)) pass |= 1u << 3;\n      |          ^~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:18:37: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   18 |     if (!__builtin_isfinite(pi) && !__builtin_isfinite(ni)) pass |= 1u << 3;\n      |                                     ^~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:19:9: error: use of NaN is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   19 |     if (__builtin_isnan(pi - pi)) pass |= 1u << 4;\n      |         ^~~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:20:9: error: use of NaN is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   20 |     if (__builtin_isnan(nan * pz)) pass |= 1u << 5;\n      |         ^~~~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract_cases.hpp:27:9: error: use of NaN is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   27 |     if (__builtin_isnan(nan + 1.0f)) pass |= 1u << 11;\n      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:11:25: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   11 |     volatile float pi = std::numeric_limits<float>::infinity();\n      |                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp:12:26: error: use of infinity is undefined behavior due to the currently enabled floating-point options [-Werror,-Wnan-infinity-disabled]\n   12 |     volatile float ni = -std::numeric_limits<float>::infinity();\n      |                          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n12 errors generated.\n",
+      "status": "PASS"
+    },
+    {
+      "command": [
+        "/usr/local/swift/usr/bin/clang++",
+        "-O3",
+        "-std=c++20",
+        "-fno-fast-math",
+        "-fno-finite-math-only",
+        "-ffp-contract=on",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-S",
+        "-emit-llvm",
+        "/mnt/data/alu_linux_work/source/ALU-Attention-main/tests/compiler_hardening/float_contract.cpp",
+        "-o",
+        "/tmp/alu-compiler-check-zjhpo_h9/host-1.ll"
+      ],
+      "exit_code": 0,
+      "expected_failure": false,
+      "output": "",
+      "status": "PASS"
+    },
+    {
+      "test": "LLVM IR finite-value assumptions absent",
+      "status": "PASS"
+    }
+  ],
+  "status": "PASS"
+}

@@ -1,0 +1,11 @@
+{
+  "release": "0.5.0a0",
+  "platform": "Linux",
+  "input_sha256": {
+    "ALU-Attention-step3(1).zip": "df54d71b8b050fab73b00b3f0e72cd175cf9b8c76b584bc48594d6143ef3302d",
+    "ALU-Attention-compiler-hardening(1).zip": "3a4fff2df546b658e6fef8b830dce18cf92ea60b42bf5cfb50ebf3da277e92c4",
+    "ALU-Attention-step3-changes(1).patch": "78f5ecaff7af727254bd29492c1c0dfd8b23b4bddf125974ab1b891282146af9"
+  },
+  "input_step3_patch_reverse_check": "PASS",
+  "hip_gpu_qualification_run_here": false
+}

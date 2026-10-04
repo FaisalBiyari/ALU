@@ -1,0 +1,50 @@
+{
+  "candidate": "0.3.0a1",
+  "date": "2026-09-28",
+  "native_decode_abi": 3,
+  "target_concurrency": 64,
+  "production_qualified": false,
+  "environment": {
+    "python": "3.13.5",
+    "torch": "2.10.0+cpu",
+    "hip": null,
+    "gpu_available": false
+  },
+  "input_step2_sha256": "f3cec10a3f627b79c46564683696b7863250e0e513f4a721e9814a0905a11a56",
+  "host_query_rows": 88524,
+  "host_schedule_cases": 3240,
+  "static_counts": {
+    "python_files": 47,
+    "toml_files": 2,
+    "shell_scripts": 2,
+    "legacy_name_matches": 0,
+    "non_English_script_matches": 0
+  },
+  "checks": [
+    {
+      "check": "22 CPU host/contract tests",
+      "exit_status": 0
+    },
+    {
+      "check": "CPU oracle against PyTorch SDPA",
+      "exit_status": 0
+    },
+    {
+      "check": "C++17 host binding syntax (not HIP compilation)",
+      "exit_status": 0
+    },
+    {
+      "check": "original LICENSE byte-for-byte preserved",
+      "exit_status": 0
+    }
+  ],
+  "not_run": [
+    "HIP compilation/linking",
+    "GPU numerical canaries",
+    "GPU graph replay",
+    "real vLLM import/serving",
+    "MTP model acceptance/rollback",
+    "distributed TP/RCCL/IFLB",
+    "throughput/latency/long-context/soak qualification"
+  ]
+}

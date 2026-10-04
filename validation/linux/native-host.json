@@ -1,0 +1,29 @@
+{
+  "check": "native host binding C++20 syntax (not HIP compilation)",
+  "torch": "2.10.0+cpu",
+  "hip": null,
+  "compiler": "/usr/bin/c++",
+  "command": [
+    "/usr/bin/c++",
+    "-O3",
+    "-std=c++20",
+    "-fno-fast-math",
+    "-fno-finite-math-only",
+    "-ffp-contract=on",
+    "-fsyntax-only",
+    "-fPIC",
+    "-Wall",
+    "-Werror",
+    "-DTORCH_EXTENSION_NAME=_C",
+    "-DTORCH_API_INCLUDE_EXTENSION_H",
+    "-I",
+    "/opt/pyvenv/lib/python3.13/site-packages/torch/include",
+    "-I",
+    "/opt/pyvenv/lib/python3.13/site-packages/torch/include/torch/csrc/api/include",
+    "-I",
+    "/usr/include/python3.13",
+    "/mnt/data/alu_linux_work/source/ALU-Attention-main/package/csrc/dispatch.cpp"
+  ],
+  "returncode": 0,
+  "output": ""
+}
