@@ -42,3 +42,37 @@ python tools/install_vllm_backend.py --vllm-root "$VLLM_ROOT"
 The adapter targets the Apache-2.0 vLLM v0.30.0 Triton backend contract. See
 [CONCURRENCY](CONCURRENCY.md) for the packed-cache offsets, scratch ownership, and
 routing policy.
+
+## MTP / speculative decoding (0.6.2)
+
+The adapter supports KV-shared attention layers — the draft layers of a Gemma 4
+MTP **assistant** (`is_kv_shared_layer=True`). They do not compute their own K/V;
+they read the target's K/V from the shared paged cache.
+
+- Fresh-prefill fast path requires the layer's *current* K/V tensors.
+- KV-shared layers have none (`key`/`value` are `None`).
+- The adapter detects this and routes to the **paged `_C.dec` path**, which reads
+  K/V from the shared cache (the native "MTP verification" path).
+
+Verified on gfx1030 (4× W6800X, TP4, vLLM 0.30.0, fp16):
+
+| draft model | context | KV pool | max concurrency |
+|---|---:|---:|---:|
+| gemma-4-31B-it + assistant (K=2) | 262,144 | 378,786 | 1.44× |
+| gemma-4-E2B-it + assistant (K=2) | 131,072 | 3,215,164 | 24.53× |
+| gemma-4-E4B-it + assistant (K=2) | 131,072 | 2,133,233 | 16.28× |
+
+Pass the assistant explicitly:
+
+```bash
+--speculative-config '{"method":"mtp","model":"<assistant>","num_speculative_tokens":2}'
+```
+
+Built-in MTP heads (e.g. Qwen 3.5 `mtp_num_hidden_layers=1`) need no assistant:
+
+```bash
+--speculative-config '{"method":"mtp","num_speculative_tokens":2}'
+```
+
+Qwen3.8-27B + MTP (K=2): acceptance 80.0% mean (0.92 / 0.68 per position),
+KV pool 882,290, 3.37× concurrency @ 262,144 context.
