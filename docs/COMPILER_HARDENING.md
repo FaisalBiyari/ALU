@@ -1,6 +1,6 @@
 # Compiler policy and Linux build
 
-Complete source tree, version **0.6.0**, targeting **Linux, ROCm, gfx1030**. Decode ABI
+Complete source tree, version **0.6.2**, targeting **Linux, ROCm, gfx1030**. Decode ABI
 is **3**. The native extension exports `COMPILER_POLICY_ID` and `CXX_STANDARD` so a build
 helper can reject a stale binary.
 

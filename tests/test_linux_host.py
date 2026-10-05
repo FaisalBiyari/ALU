@@ -68,7 +68,7 @@ class LinuxCompilerPolicy(unittest.TestCase):
         for rel in ('package/pyproject.toml','compat/pyproject.toml'):
             meta=tomllib.loads((ROOT/rel).read_text())['project']
             self.assertIn('Operating System :: POSIX :: Linux',meta['classifiers'])
-            self.assertIn('0.6.0',meta['version'])
+            self.assertIn('0.6.2',meta['version'])
             self.assertEqual(meta['requires-python'],'>=3.11')
 
     def test_setup_passes_native_sources_through_shared_policy(self):
@@ -89,7 +89,7 @@ class LinuxCompilerPolicy(unittest.TestCase):
         self.assertTrue(all((ROOT/'package'/p).is_file() for p in captured['sources']))
         self.assertTrue(all(Path(p).is_file() for p in captured['depends']))
         self.assertIn('-std=c++20', captured['extra_compile_args']['nvcc'])
-        self.assertEqual(setup.call_args.kwargs['version'], '0.6.0')
+        self.assertEqual(setup.call_args.kwargs['version'], '0.6.2')
 
     def test_setup_rejects_non_rocm_torch(self):
         import torch

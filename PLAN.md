@@ -2,7 +2,7 @@
 
 Notes and measurements from developing the RDNA2 attention kernels. This is not the
 current build procedure — see [COMPILER_HARDENING](docs/COMPILER_HARDENING.md). Current
-version: **0.6.0**.
+version: **0.6.2**.
 
 ## Acceptance criteria
 
