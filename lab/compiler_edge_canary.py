@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GPU regressions for attention outputs that intentionally use negative infinity.
 
-Run only after rebuilding 0.6.2. Finite q/k/v are used; this does not claim support
+Run only after rebuilding 0.7.1. Finite q/k/v are used; this does not claim support
 for arbitrary NaN/Inf model inputs. Existing concurrency_canary.py remains mandatory.
 """
 from __future__ import annotations
@@ -44,8 +44,8 @@ def main() -> None:
         if not torch.version.hip or not torch.cuda.is_available():
             raise RuntimeError("A ROCm GPU is required")
         torch.cuda.set_device(args.device)
-        if importlib.metadata.version("alu_attn") != "0.6.2":
-            raise RuntimeError("Rebuild/install alu_attn 0.6.2 before running this regression")
+        if importlib.metadata.version("alu_attn") != "0.7.1":
+            raise RuntimeError("Rebuild/install alu_attn 0.7.1 before running this regression")
         from alu_attn import flash_attn_with_kvcache, _C
         if getattr(_C, "COMPILER_POLICY_ID", None) != "alu-linux-cxx20-precise-v2":
             raise RuntimeError("Rebuild the native extension with the Linux compiler policy")
