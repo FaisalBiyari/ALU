@@ -44,11 +44,19 @@ void fd_partial(DecParams p)
     const int bx=blockIdx.x, kvh=blockIdx.y, sp=blockIdx.z, t=threadIdx.x;
     const AluQueryIndex qi=alu_query_index(p,bx);
     const int b=qi.batch, tk=qi.token;
+    // ALU_DEC_NSPLIT_SCHED (0.7.0): context-aware per-row split. When ns_row is set the
+    // schedule (filled device-side by fd_ns_resolve before this kernel, same stream) gives
+    // each row a smaller effective nsplit; slices sp >= neff are idle and early-exit
+    // before any memory traffic. With ns_row == null (default, env unset) neff == nsplit
+    // and the early-exit never fires: the decode path is byte-identical to the legacy
+    // fixed-nsplit kernel.
+    const int neff = p.ns_row ? p.ns_row[bx] : p.nsplit;
+    if (p.ns_row && sp >= neff) return;
     const int h0=kvh*G;
     const AluQueryBounds bounds=alu_query_bounds(p,qi);
     const int qpos=bounds.position;
     const int span=bounds.end-bounds.begin;
-    const int chunk=(span+p.nsplit-1)/p.nsplit;
+    const int chunk=(span+neff-1)/neff;
     const int start=bounds.begin+sp*chunk, end=min(start+chunk,bounds.end);
     constexpr bool F32 = DT::is_fp32;
     typedef typename std::conditional<F32,float,_Float16>::type QT;
@@ -239,14 +247,18 @@ void fd_partial(DecParams p)
 }
 
 // grid (batch, NH), block HD. Merge nsplit slices.
+// ALU_DEC_NSPLIT_SCHED (0.7.0): ns_row (when non-null) holds each row's effective nsplit,
+// written by fd_ns_resolve; combine merges only the first ns_row[b] partials. When ns_row
+// is null (default) neff == nsplit and the merge is byte-identical to the 0.6.x kernel.
 template<int HD>
-__global__ void fd_combine(void* o,const float* scratch,int nsplit,int NH,int dtype,float* lse_out){
+__global__ void fd_combine(void* o,const float* scratch,int nsplit,const int* ns_row,int NH,int dtype,float* lse_out){
     const int b=blockIdx.x, h=blockIdx.y, t=threadIdx.x;
+    const int neff = ns_row ? ns_row[b] : nsplit;
     const float* base=scratch + ((size_t)b*NH+h)*nsplit*(HD+2);
     float gm=-1e30f;
-    for(int s=0;s<nsplit;s++) gm=fmaxf(gm, base[(size_t)s*(HD+2)]);
+    for(int s=0;s<neff;s++) gm=fmaxf(gm, base[(size_t)s*(HD+2)]);
     float acc=0.0f, l=0.0f;
-    for(int s=0;s<nsplit;s++){ float w=__expf(base[(size_t)s*(HD+2)]-gm);
+    for(int s=0;s<neff;s++){ float w=__expf(base[(size_t)s*(HD+2)]-gm);
         acc += w*base[(size_t)s*(HD+2)+2+t]; l += w*base[(size_t)s*(HD+2)+1]; }
     float r = l>0? acc/l : 0.0f;
     // return_softmax_lse: online softmax here uses natural base (__expf),
@@ -292,6 +304,30 @@ __global__ void fd_append(DecParams p,const void* new_k,const void* new_v){
               else { kc[t]=(_Float16)ks[t]; vc[t]=(_Float16)ld1<DT>(nv+t,1.0f); } }
 }
 
+// ALU_DEC_NSPLIT_SCHED (0.7.0): context-aware per-row decode split schedule.
+// Device pre-kernel, launched on the same stream (inside the cudagraph) before fd_partial
+// so it re-executes on every replay with the live ctx_len — no host sync, graph-safe.
+// One block per ALLOCATED query row (total_q, same indexing as fd_partial/fd_combine):
+// ns_row[row] = f(ctx_len[batch(row)]) with thresholds <=1024->4, <=8192->16,
+// <=32768->32, else->auto_max (= p.nsplit, the grid's max). Padding rows (beyond the
+// live cu_q range) are clamped into range so ns_row[bx] is always a valid 1..nsplit.
+// 0.7.1: recovered against the 0.7.0 decode ABI (original 0.7.0 source was lost).
+__global__ void fd_ns_resolve(DecParams p,int auto_max){
+    const int bx=blockIdx.x;
+    if(bx>=p.total_q) return;
+    const AluQueryIndex qi=alu_query_index(p,bx);
+    const int b=qi.active ? qi.batch : (p.batch-1);
+    const int c=p.ctx_len[b];
+    int ns;
+    if(c<=1024) ns=4;
+    else if(c<=8192) ns=16;
+    else if(c<=32768) ns=32;
+    else ns=auto_max;
+    if(ns<1) ns=1;
+    if(ns>auto_max) ns=auto_max;
+    p.ns_row[bx]=ns;
+}
+
 // Workgroups = batch * (NH/gqa) * nsplit. With GQA reuse there are gqa times fewer groups,
 // so split the context enough to keep the active GPU occupied. The target is four workgroups per CU
 // (288 on a 72-CU device, 240 on a 60-CU device) without splitting further than the context allows;
@@ -314,12 +350,20 @@ static int calc_nsplit(int ctx,int gqa=1,int NH=32,int batch=1){
 }
 
 // ---- host launch ----
+// ALU_DEC_NSPLIT_SCHED (0.7.0): the per-row schedule is driven by p.ns_row. The HOST
+// (dispatch.cpp dec()) allocates ns_row as a device tensor on the current stream when the
+// env gate is on, so it is a STABLE device pointer that the cudagraph captures and re-reads
+// on every replay; it is NOT malloc/freed here (that would break capture). This launcher
+// only enqueues fd_ns_resolve (device, same stream, before fd_partial) when the pointer is
+// set. p.ns_row == null (default, env unset) => nothing extra is launched and the decode
+// path is byte-identical to the 0.6.x fixed-nsplit kernel.
 template<class DT,int HD>
 static void launch_dec(DecParams& p,int dtype,hipStream_t st){
     const int NKV=p.NH/p.gqa;
     // One workgroup per KV head serves G=gqa query heads => K and V are read once instead of gqa times.
     // This creates gqa times fewer workgroups, so increase context splits by the same factor,
     // otherwise the GPU is underfilled and idle time consumes the gain.
+    if(p.ns_row) fd_ns_resolve<<<p.total_q,256,0,st>>>(p,p.nsplit);
     #define DEC_G(GG) do{ dim3 gp(p.total_q,NKV,p.nsplit); fd_partial<DT,HD,GG><<<gp,256,0,st>>>(p); }while(0)
     switch(p.gqa){
         case 8: DEC_G(8); break;
@@ -333,7 +377,7 @@ static void launch_dec(DecParams& p,int dtype,hipStream_t st){
             abort();
     }
     #undef DEC_G
-    if(p.nsplit>1) fd_combine<HD><<<dim3(p.total_q,p.NH),HD,0,st>>>(p.o,p.scratch,p.nsplit,p.NH,dtype,p.lse_out);
+    if(p.nsplit>1) fd_combine<HD><<<dim3(p.total_q,p.NH),HD,0,st>>>(p.o,p.scratch,p.nsplit,p.ns_row,p.NH,dtype,p.lse_out);
 }
 template<class DT> static void append_hd(DecParams& p,const void* nk,const void* nv,hipStream_t st){
     int NKV=p.NH/p.gqa; dim3 g(p.total_q,NKV);

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Shared host/device decode ABI. Keep a single definition to prevent layout drift.
+//
+// 0.7.x note: `int* ns_row` was added in 0.7.0 (decode split schedule) immediately after
+// `window`, shifting every later field +8 bytes (DecParams 280 -> 288 bytes). The layout
+// below is the authoritative 0.7.x ABI.
 #pragma once
 
 struct DecParams {
@@ -11,6 +15,15 @@ struct DecParams {
     const int* ctx_len;
     const float* cos; const float* sin;
     int batch, NH, gqa, HD, page, max_blocks, nsplit, window;
+    // --- ALU_DEC_NSPLIT_SCHED (0.7.0): context-aware per-row decode split schedule ---
+    // When the env gate is ON, the host allocates ns_row[total_q] (int32) and a device
+    // pre-kernel fd_ns_resolve fills it from ctx_len before fd_partial. fd_partial splits
+    // each row's context into ns_row[row] slices (<= nsplit, the grid's max) and early-exits
+    // for sp >= ns_row[row] without touching scratch; fd_combine merges only the first
+    // ns_row[row] partials. Schedule (validated W1 sweep): <=1024->4, <=8192->16,
+    // <=32768->32, else->nsplit (auto_max). Default (env unset): ns_row==nullptr and every
+    // code path below is inert and byte-identical to the legacy fixed-nsplit decode.
+    int* ns_row;
     int page_shift, page_mask;   // set by the launcher
     int rotary;                  // 0 none, 1 NeoX, 2 interleaved
     float scale;

@@ -2,7 +2,7 @@
 
 Notes and measurements from developing the RDNA2 attention kernels. This is not the
 current build procedure — see [COMPILER_HARDENING](docs/COMPILER_HARDENING.md). Current
-version: **0.6.2**.
+ALU package: **0.7.1** (prior-stack: **0.10.4**; vLLM: 0.30.0; see README "Versions").
 
 ## Acceptance criteria
 
@@ -71,6 +71,17 @@ software task).
 - **Defects fixed** — a `FwdParams` host struct shorter than the kernel's (read 3 fields
   past the end → bf16 scales from stack garbage); an all-masked row returning a V sum
   instead of zeros.
+- **0.7.0: context-aware decode split schedule** — the production auto
+  nsplit was context-blind (fixed at 4×CU ÷ KV-heads, capped by pool size), so short
+  requests over-split (1k ctx → nsplit 120, each slice ~34 tokens) and paid a full
+  `fd_combine` over 120 partials for almost no work. Fix: `ALU_DEC_NSPLIT_SCHED` gate
+  (default OFF = byte-identical legacy); ON, a device pre-kernel `fd_ns_resolve` writes
+  the per-row split from live `ctx_len` (≤1024→4, ≤8192→16, ≤32768→32, else→auto-max) on
+  the same stream, so it is cudagraph-replay-correct with no host sync. Measured
+  (clean-GPU window, Hq=6/Hk=1/D=256 fp16, page 1024): kernel +35.8% @1k, +25.2% @8k,
+  +14.9% @32k, ~0% @≥64k (already optimal at 120). Serving decode +0.5–0.6% @8k–32k,
+  ~0 elsewhere (short-context steps are GEMM/all-reduce-bound). 1k default-OFF
+  content_sha identical to 0.6.3 production.
 
 ## Approaches rejected by measurement
 

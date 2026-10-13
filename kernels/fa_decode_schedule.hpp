@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Host-only scheduling math, shared with CPU regression tests. No GPU runtime dependency.
 #pragma once
+// 0.7.1 note: unchanged from 0.6.2. The 0.7.0 nsplit schedule lives in the device kernels
+// (fd_ns_resolve in fa_decode.hip); this file keeps only the split/scratch sizing math.
 #include <cstdint>
 
 inline int alu_decode_splits(int64_t rows, int kv_heads, int64_t context_bound,

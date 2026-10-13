@@ -4,6 +4,7 @@
 // uses the CUDA dispatch key for HIP tensors in torch; this is standard behavior, not a workaround.
 #include <torch/extension.h>
 #include <cmath>
+#include <cstdlib>
 #include <climits>
 #include <c10/core/DeviceGuard.h>
 #include "../../kernels/fa_decode_schedule.hpp"
@@ -290,6 +291,18 @@ static std::vector<torch::Tensor> dec(
     const int nsplit=alu_decode_splits(T,Hk,ctx_bound,
                                       num_splits>0 ? 0 : alu_device_cu_count(q.get_device()),
                                       (int)num_splits);
+    // ALU_DEC_NSPLIT_SCHED (0.7.0): context-aware per-row decode split schedule, env-gated,
+    // default OFF. When on, ns_row_t is an int32 [T] device tensor on the current stream that
+    // the decode kernels read; the device pre-kernel fd_ns_resolve (same stream, before
+    // fd_partial) fills it from ctx_len, so it stays correct under cudagraph replay with no
+    // host sync. With the gate off ns_row_t stays null => p.ns_row=null => the decode launch
+    // path is byte-identical to the 0.6.x fixed-nsplit behavior. The tensor outlives the
+    // launch on purpose (named local): its device pointer is captured in the graph.
+    // 0.7.1: block recovered against the 0.7.0 decode ABI (original 0.7.0 source was lost).
+    const char* nsched_env = getenv("ALU_DEC_NSPLIT_SCHED");
+    const bool nsched = (nsched_env != nullptr) && (nsched_env[0] == '1');
+    torch::Tensor ns_row_t;
+    if(nsched && nsplit>1) ns_row_t=torch::empty({T},q.options().dtype(torch::kInt32));
     const int64_t scratch_count=alu_decode_scratch_elements(T,Hq,D,nsplit);
     auto out=output.has_value() ? *output : torch::empty(q.sizes(),q.options());
     decode_tensor(out,q,q.scalar_type(),"output");
@@ -323,6 +336,7 @@ static std::vector<torch::Tensor> dec(
     p.sin=rotary_sin.has_value() ? rotary_sin->data_ptr<float>() : nullptr;
     p.batch=B; p.nq=NQ; p.total_q=T; p.NH=Hq; p.gqa=gqa; p.HD=D; p.page=page;
     p.max_blocks=block_table.size(1); p.nsplit=nsplit; p.window=window;
+    p.ns_row=ns_row_t.defined() ? ns_row_t.data_ptr<int>() : nullptr;
     p.causal=causal; p.window_right=window_right; p.attention_chunk=attention_chunk;
     p.cu_q=packed ? query_start_loc->data_ptr<int>() : nullptr;
     p.rotary=rotary_cos.has_value() ? (rotary_interleaved?2:1) : 0;

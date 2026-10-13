@@ -122,6 +122,51 @@ class AluAttentionMetadataBuilder(TritonAttentionMetadataBuilder):
         metadata.alu_single_q_len = single_q_len
         metadata.alu_single_seq_len = single_seq_len
 
+        # ALU_DISPATCH_DEBUG (0.6.3 concurrency dev): CPU-side dispatch
+        # counter. The metadata builder runs in Python for EVERY step
+        # (prefill + decode), including CUDA-graph decode replays (only
+        # the model forward is captured, the builder is not), so this is
+        # the runtime route proof for graph mode. Classification mirrors
+        # forward(): FRESH = all-new-prefill batch (_C.fwd_varlen),
+        # SPP = single-request paged prefill (_C.fwd_varlen),
+        # DEC = native paged decode (_C.dec). All three are native ALU
+        # kernels; Triton is inherited for metadata only.
+        if __import__("os").environ.get("ALU_DISPATCH_DEBUG") == "1":
+            _sw = getattr(self, "sliding_window", (-1, -1))
+            if isinstance(_sw, (tuple, list)):
+                _sw0, _sw1 = _sw[0], _sw[1]
+            else:
+                _sw0 = _sw1 = _sw
+            _b_fresh = bool(all_fresh_prefill) and _sw0 < 0 and _sw1 < 0
+            _b_spp = bool(single_prefill) and not _b_fresh and _sw0 < 0 and _sw1 < 0
+            _route = "FRESH" if _b_fresh else ("SPP" if _b_spp else "DEC")
+            _bst = getattr(self, "_alu_bdisp", None)
+            if _bst is None:
+                _bst = self._alu_bdisp = {"FRESH": 0, "SPP": 0, "DEC": 0,
+                                          "n": 0, "np_hi": 0}
+            _bst[_route] += 1
+            try:
+                _bst["n"] += 1
+                _bst["np_hi"] = max(_bst["np_hi"],
+                                    int(common_attn_metadata.num_reqs))
+                if _bst["n"] % 200 == 0:
+                    import torch as _t
+                    try:
+                        _rank = (_t.distributed.get_rank()
+                                 if _t.distributed.is_initialized() else 0)
+                    except Exception:
+                        _rank = "?"
+                    import sys as _s
+                    _bn, _bf, _bs, _bd, _bh = (_bst["n"], _bst["FRESH"],
+                                               _bst["SPP"], _bst["DEC"],
+                                               _bst["np_hi"])
+                    print(f"[ALU_BUILD] rank={_rank} steps={_bn} "
+                          f"FRESH={_bf} SPP={_bs} DEC={_bd} "
+                          f"num_reqs_hi={_bh}",
+                          file=_s.stderr, flush=True)
+            except Exception:
+                pass
+
         return metadata
 
 
@@ -359,6 +404,59 @@ class AluAttentionImpl(TritonAttentionImpl):
                 "ALU_ATTN configuration is unsupported: "
                 f"{reason}"
             )
+
+        # ALU_DISPATCH_DEBUG (0.6.3 concurrency dev): per-step dispatch
+        # counter, printed to stderr every 1000 forwards per worker.
+        # Inert unless the env var is set to "1". It resolves the actual
+        # route exactly as forward() does below (FRESH/SPP = _C.fwd_varlen,
+        # DEC = _C.dec; all native ALU, no Triton) including the
+        # fresh-prefill demotions (key/value None, sliding-window layers,
+        # non-fp16, capture).
+        if __import__("os").environ.get("ALU_DISPATCH_DEBUG") == "1":
+            _sw = self.sliding_window
+            _fresh_r = (
+                bool(getattr(attn_metadata, "alu_all_fresh_prefill", False))
+                and key is not None and value is not None
+                and _sw[0] < 0 and _sw[1] < 0
+            )
+            _spp_r = (
+                bool(getattr(attn_metadata, "alu_single_prefill", False))
+                and not _fresh_r
+                and _sw[0] < 0 and _sw[1] < 0
+                and query.dtype == torch.float16
+                and not torch.cuda.is_current_stream_capturing()
+            )
+            _route = "FRESH" if _fresh_r else ("SPP" if _spp_r else "DEC")
+            _st = getattr(self, "_alu_disp", None)
+            if _st is None:
+                _st = self._alu_disp = {
+                    "FRESH": 0, "SPP": 0, "DEC": 0, "n": 0,
+                    "np_lo": 10 ** 9, "np_hi": 0, "nq_lo": 10 ** 9, "nq_hi": 0,
+                }
+            _st[_route] += 1
+            _np = int(getattr(attn_metadata, "num_reqs", -1))
+            if _np < 0 and attn_metadata.query_start_loc is not None:
+                _np = int(attn_metadata.query_start_loc.shape[0] - 1)
+            _nq = int(attn_metadata.num_actual_tokens)
+            _st["np_lo"] = min(_st["np_lo"], _np)
+            _st["np_hi"] = max(_st["np_hi"], _np)
+            _st["nq_lo"] = min(_st["nq_lo"], _nq)
+            _st["nq_hi"] = max(_st["nq_hi"], _nq)
+            _st["n"] += 1
+            if _st["n"] % 100 == 0:
+                try:
+                    _rank = (torch.distributed.get_rank()
+                             if torch.distributed.is_initialized() else 0)
+                except Exception:
+                    _rank = "?"
+                import sys as _s
+                print(
+                    f"[ALU_DISPATCH] rank={_rank} steps={_st['n']} "
+                    f"FRESH={_st['FRESH']} SPP={_st['SPP']} DEC={_st['DEC']} "
+                    f"num_reqs=[{_st['np_lo']},{_st['np_hi']}] "
+                    f"num_tokens=[{_st['nq_lo']},{_st['nq_hi']}]",
+                    file=_s.stderr, flush=True,
+                )
 
         # Fresh prompt processing uses ALU's tiled Flash-Attention-style
         # forward kernel. This avoids using the decode-oriented paged kernel

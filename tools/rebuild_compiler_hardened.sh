@@ -39,7 +39,7 @@ STAGE="$OUT/source"
 "$PY" "$STAGE/tools/audit_compiler_log.py" --build-log "$OUT/build.log" \
     --report "$OUT/build-diagnostics.json" --require-wheel --fail-on-warning
 shopt -s nullglob
-wheels=("$OUT/wheels/alu_attn-0.6.2-"*.whl)
+wheels=("$OUT/wheels/alu_attn-0.7.1-"*.whl)
 if [[ ${#wheels[@]} -ne 1 ]]; then
     printf 'ERROR: expected one new wheel, found %s\n' "${#wheels[@]}" >&2
     exit 1
@@ -88,7 +88,7 @@ import sys
 import torch
 import alu_attn
 from alu_attn import _C
-if importlib.metadata.version("alu_attn") != "0.6.2":
+if importlib.metadata.version("alu_attn") != "0.7.1":
     raise SystemExit("ERROR: unexpected installed ALU version")
 if not Path(_C.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
     raise SystemExit("ERROR: the installed extension is shadowed by another source path")
