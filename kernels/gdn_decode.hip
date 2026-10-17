@@ -12,7 +12,8 @@
 //
 // A drop-in replacement for vLLM's fused_recurrent_gated_delta_rule_packed_decode
 // (same inputs/outputs). The width-4 causal conv1d that vLLM runs as a separate
-// Triton launch is FUSED in v0.2; v0.1 takes the already-convolved mixed_qkv.
+// Triton launch is NOT fused in 0.8.0 (the kernel takes the already-convolved
+// mixed_qkv); conv fusion is the 0.8.1 increment.
 //
 // Inputs (exact vLLM packed-decode contract):
 //   mixed_qkv [B, 2*H*K + HV*V] fp16   (q|k|v packed; q/k have H heads, v has HV)
@@ -27,17 +28,28 @@
 //   beta = sigmoid(b[b,hv])
 //   q,k L2-normalized (eps 1e-6); q *= scale (= K^-0.5).
 //
-// gfx1030 layout — one 256-thread workgroup per (token, value-head), K=V=128:
-//   thread t -> V-row j = t>>1, K-half = t&1, owns 64 state columns (fp32).
-//   k,q (128 each) staged in LDS once; the 64-col state slice is register-
-//   resident (fp32, matching the fp32 Triton reference). The two V-row
-//   reductions (S@k, S@q) combine the 2 half-threads via one LDS exchange.
-//   Math is fp32 throughout; only the qkv/o io is 16-bit.
+// gfx1030 layout — 0.8.0-v2 (V-split single pass):
+//   The delta rule is fully independent per V-row, so the 128 rows of one
+//   value-head state are split across NVS=8 workgroups (16 rows each). This is
+//   the fix for the v0.1 bottleneck: v0.1 launched one workgroup per
+//   (token, value-head) = 12 workgroups for 240 CUs (5% occupancy) with a long
+//   serial dependency chain. v2 launches 8x more, fatter workgroups (256
+//   threads = 16 V-row groups x 16 col-threads) and keeps the state SINGLE-PASS
+//   through HBM: each S row is loaded once into registers, decayed, used for
+//   r = S@k, updated in registers (S += u*k), used for o = S@q, then stored
+//   once. 128KB read + 128KB write per value-head (irreducible for the delta
+//   rule) => 1.5MB per token-layer; at the W6800X's ~340GB/s effective that is
+//   the ~4.4us floor, which is where the Triton reference already sits (it is
+//   bandwidth-bound; the win here is matching it with better occupancy and, in
+//   the conv-fusion increment, removing the separate 2.4us conv1d launch).
 //
-// Why this can beat the Triton baseline: Triton launches 48 SINGLE-WARP workgroups
-// (BV=32, num_warps=1) on 240 CUs + a separate conv1d_update launch. Here 256
-// threads per workgroup fill the CU and the per-token state update is one launch,
-// dominated by the 64KB fp32 state read/write the delta rule does not change.
+//   thread t -> V-row r = t>>4 (16 rows per workgroup), col-chunk c0 = (t&15)*8
+//   (8 cols = 2 x float4 per thread). The 16 lanes of a DPP group are exactly
+//   the 16 col-chunks of ONE V-row, so the per-row dot products (S@k, S@q) are
+//   one red16_sum (VALU/DPP) each — no __shfl, no cross-row traffic. k/q are
+//   staged in LDS per workgroup and L2-normalized with the same red16 scheme.
+//   Math is fp32 throughout (matches the fp32 reference); only the qkv/o io is
+//   16-bit.
 
 #include "fa_common.hpp"
 
@@ -68,133 +80,127 @@ __device__ __forceinline__ float gdn_softplus(float x, float thr){
     return (x <= thr) ? log1pf(expf(x)) : x;
 }
 
-// One 256-thread workgroup per (token i_tok, value-head hv). K=V=128, fp32 state.
+// One 256-thread workgroup per (token i_tok, value-head hv, v-split vs).
+// 16 V-rows per workgroup; thread t owns row r = t>>4, cols c0..c0+7 (c0=(t&15)*8).
 template<class DT>
 __global__ __launch_bounds__(256)
 void gdn_dec(GdnDecParams p)
 {
     typedef typename DT::T T;
     constexpr int K = 128, V = 128;             // v0.1 fixed (asserted in shim)
-    const int i_hv  = blockIdx.x;
+    constexpr int NVS = V / 16;                  // 8 v-splits of 16 rows
+    const int w     = blockIdx.x;
+    const int i_hv  = w / NVS;
+    const int vs    = w % NVS;
     const int hv    = i_hv % p.HV;
     const int i_tok = i_hv / p.HV;
     const int i_h   = hv / (p.HV / p.H);          // q/k head for this value head
     const int t     = threadIdx.x;
-    const int j     = t >> 1;                      // V-row owned
-    const int d0    = (t & 1) * (K/2);             // K-half start (64)
-    const int slot  = p.ssm_idx[i_tok];
+    const int rr    = t >> 4;                      // V-row within this workgroup (0..15)
+    const int c0    = (t & 15) * (K / 16);         // col-chunk start (8 cols)
+    const int row   = vs * 16 + rr;                // global V-row in [0,128)
+    const int slot  = p.ssm_idx[i_tok];            // every thread reads (L2-cached)
     const bool valid = (slot > p.null_block_id);
     if(!valid){
-        if(t < V) p.out[(size_t)i_tok*p.stride_out + (size_t)hv*V + t] = (T)0.0f;
+        if((t & 15) == 0)
+            p.out[(size_t)i_tok*p.stride_out + (size_t)hv*V + row] = (T)0.0f;
         return;
     }
 
-    __shared__ float ks[K], qs[K];                 // k, q staged, L2-normed (1KB)
+    // ---- pointers ----
     const _Float16* mq = p.mixed_qkv + (size_t)i_tok * p.stride_mixed;
+    float* Srow = p.ssm_state
+        + (size_t)slot*p.stride_slot + (size_t)hv*V*K + (size_t)row*K + c0;
 
-    // ---- stage k (H*K + i_h*K + d) and q (i_h*K + d), as fp32 ----
+    // ---- stage k, q, v, gating into LDS (all 256 threads reach every sync) ----
+    __shared__ float ks[K], qs[K];                 // staged, L2-normed (1KB)
+    __shared__ float vlds[16];                     // v for the 16 rows of this group
+    __shared__ float gate[2];                      // gate[0]=exp(g), gate[1]=beta
+    __shared__ float qpart[8], kpart[8];
     if(t < K){
         qs[t] = (float)(*reinterpret_cast<const _Float16*>(mq + i_h*K + t));
         ks[t] = (float)(*reinterpret_cast<const _Float16*>(mq + p.H*K + i_h*K + t));
     }
-    __syncthreads();
-    // ---- L2-normalize q and k over d=0..127, in-place.
-    //      ALL 256 threads reach every __syncthreads (divergent syncs are UB and
-    //      corrupt shared memory); only the data ops are guarded by t<K. ----
-    __shared__ float qpart[8], kpart[8];
-    if(t < K){
-        const int gg = t >> 4;        // 16-lane group 0..7
-        const int lane = t & 15;
-        const int el = gg*16 + lane;  // disjoint element owned by this thread
-        const float qs_ = qs[el], ks_ = ks[el];
-        const float qn = red16_sum(qs_*qs_);   // 16-lane (VALU/DPP) group sum
-        const float kn = red16_sum(ks_*ks_);
-        if(lane==0){ qpart[gg]=qn; kpart[gg]=kn; }
+    if(t < 16)
+        vlds[t] = (float)(*reinterpret_cast<const _Float16*>(mq + 2*p.H*K + hv*V + vs*16 + t));
+    if(t == 0){
+        float x    = (float)(*reinterpret_cast<const _Float16*>(p.a + (size_t)i_tok*p.stride_a + hv))
+                   + (float)(*reinterpret_cast<const _Float16*>(p.dt_bias + hv));
+        float g    = -expf((float)(*reinterpret_cast<const _Float16*>(p.A_log + hv)))
+                   * gdn_softplus(x, 20.0f);
+        gate[0] = expf(g);
+        gate[1] = 1.0f / (1.0f + expf(-(float)(*reinterpret_cast<const _Float16*>(p.b + (size_t)i_tok*p.stride_b + hv))));
     }
     __syncthreads();
-    if(t==0){
-        float qsum=0.0f, ksum=0.0f;
-        #pragma unroll
-        for(int g=0;g<8;g++){ qsum+=qpart[g]; ksum+=kpart[g]; }
-        qpart[0]=rsqrtf(qsum+1e-6f); kpart[0]=rsqrtf(ksum+1e-6f);
-    }
-    __syncthreads();
-    if(t < K){
-        const int gg = t >> 4, lane = t & 15, el = gg*16 + lane;
-        qs[el] *= qpart[0];
-        ks[el] *= kpart[0];
-    }
-    __syncthreads();
-    if(t < K) qs[t] *= p.scale;                     // q scaled, k not (matches ref)
 
-    // ---- load the 64-col fp32 state slice into registers ----
-    float* Sbase = p.ssm_state
-        + (size_t)slot*p.stride_slot + (size_t)hv*V*K + (size_t)j*K + d0;
-    float4 s[16];
-    #pragma unroll
-    for(int c=0;c<16;c++) s[c] = *reinterpret_cast<const float4*>(Sbase + c*4);
+    // ---- ISSUE the state load EARLY (2 x float4 per thread = 32B, in flight
+    //      while the L2-norm below runs; first use is after the final sync) ----
+    float4 s0 = *reinterpret_cast<const float4*>(Srow);
+    float4 s1 = *reinterpret_cast<const float4*>(Srow + 4);
 
-    // ---- gating scalars for this value head ----
-    const _Float16* ap = p.a + (size_t)i_tok*p.stride_a + hv;
-    const _Float16* bp = p.b + (size_t)i_tok*p.stride_b + hv;
-    float x    = (float)(*ap) + (float)(*reinterpret_cast<const _Float16*>(p.dt_bias + hv));
-    float g    = -expf((float)(*reinterpret_cast<const _Float16*>(p.A_log + hv))) * gdn_softplus(x, 20.0f);
-    float beta = 1.0f / (1.0f + expf(-(float)(*bp)));
-    float eg   = expf(g);
-    float vj   = (float)(*reinterpret_cast<const _Float16*>(mq + 2*p.H*K + hv*V + j));
-
-    // ---- decay FIRST (the reference does S*=exp(g) before computing r) ----
-    #pragma unroll
-    for(int c=0;c<16;c++){
-        s[c].x *= eg; s[c].y *= eg; s[c].z *= eg; s[c].w *= eg;
-    }
-
-    // ---- r = S(decayed) @ k (128-dot fp32); 2-thread combine over the K-half ----
-    __shared__ float half_red[256];
+    // ---- L2-normalize q and k over d=0..127 (ALL 256 lanes execute the DPP op;
+    //      threads t>=K contribute 0 and their group's result is discarded) ----
     {
-        float r = 0.0f;
-        #pragma unroll
-        for(int c=0;c<16;c++){
-            int d = d0 + c*4;
-            r += s[c].x*ks[d] + s[c].y*ks[d+1] + s[c].z*ks[d+2] + s[c].w*ks[d+3];
-        }
-        half_red[t] = r;
+        const bool act = (t < K);
+        const float qv = act ? (qs[t]*qs[t]) : 0.0f;
+        const float kv = act ? (ks[t]*ks[t]) : 0.0f;
+        const float qn = red16_sum(qv);
+        const float kn = red16_sum(kv);
+        if(act && (t & 15) == 0){ qpart[t >> 4] = qn; kpart[t >> 4] = kn; }
     }
     __syncthreads();
-    const float r  = half_red[t] + half_red[t ^ 1];
-    const float u  = (vj - r) * beta;
+    if(t == 0){
+        float qsum = 0.0f, ksum = 0.0f;
+        #pragma unroll
+        for(int g = 0; g < 8; g++){ qsum += qpart[g]; ksum += kpart[g]; }
+        qpart[0] = rsqrtf(qsum + 1e-6f);
+        kpart[0] = rsqrtf(ksum + 1e-6f);
+    }
+    __syncthreads();
+    if(t < K){
+        qs[t] *= qpart[0];
+        ks[t] *= kpart[0];
+    }
+    if(t < K) qs[t] *= p.scale;                     // q scaled, k not (matches ref)
+    __syncthreads();
+
+    // ---- decay FIRST (the reference decays S before computing r).
+    //      Each state element is multiplied by eg EXACTLY ONCE (8 elements =
+    //      2 x float4). Do NOT loop this: a c<4 loop repeats the multiply 4x
+    //      and decays the state by eg^4 instead of eg (v2 bug, found by A/B). ----
+    const float eg = gate[0], beta = gate[1];
+    s0.x *= eg; s0.y *= eg; s0.z *= eg; s0.w *= eg;
+    s1.x *= eg; s1.y *= eg; s1.z *= eg; s1.w *= eg;
+
+    // ---- r = S(decayed) @ k (128-dot fp32); the 16 lanes of this DPP group are
+    //      the 16 col-chunks of THIS row, so one red16_sum gives the row dot.
+    //      s0 = cols c0..c0+3, s1 = cols c0+4..c0+7 (8 CONSECUTIVE cols). ----
+    float rpart = 0.0f;
+    rpart += s0.x*ks[c0]   + s0.y*ks[c0+1] + s0.z*ks[c0+2] + s0.w*ks[c0+3];
+    rpart += s1.x*ks[c0+4] + s1.y*ks[c0+5] + s1.z*ks[c0+6] + s1.w*ks[c0+7];
+    const float r  = red16_sum(rpart);
+    const float u  = (vlds[rr] - r) * beta;
 
     // ---- low-rank state update (registers): S += u * k ----
-    #pragma unroll
-    for(int c=0;c<16;c++){
-        int d = d0 + c*4;
-        s[c].x += u*ks[d];
-        s[c].y += u*ks[d+1];
-        s[c].z += u*ks[d+2];
-        s[c].w += u*ks[d+3];
-    }
+    s0.x += u*ks[c0];   s0.y += u*ks[c0+1]; s0.z += u*ks[c0+2]; s0.w += u*ks[c0+3];
+    s1.x += u*ks[c0+4]; s1.y += u*ks[c0+5]; s1.z += u*ks[c0+6]; s1.w += u*ks[c0+7];
 
-    // ---- o[j] = S_new @ q (128-dot fp32); 2-thread combine ----
-    {
-        float o = 0.0f;
-        #pragma unroll
-        for(int c=0;c<16;c++){
-            int d = d0 + c*4;
-            o += s[c].x*qs[d] + s[c].y*qs[d+1] + s[c].z*qs[d+2] + s[c].w*qs[d+3];
-        }
-        half_red[t] = o;
-    }
-    __syncthreads();
-    const float o = half_red[t] + half_red[t ^ 1];
-    if((t & 1) == 0) p.out[(size_t)i_tok*p.stride_out + (size_t)hv*V + j] = (T)o;  // [B,1,HV,V], one writer per V-row j
+    // ---- o[row] = S_new @ q (128-dot fp32); one red16_sum per row ----
+    float opart = 0.0f;
+    opart += s0.x*qs[c0]   + s0.y*qs[c0+1] + s0.z*qs[c0+2] + s0.w*qs[c0+3];
+    opart += s1.x*qs[c0+4] + s1.y*qs[c0+5] + s1.z*qs[c0+6] + s1.w*qs[c0+7];
+    const float o = red16_sum(opart);
+    if((t & 15) == 0)
+        p.out[(size_t)i_tok*p.stride_out + (size_t)hv*V + row] = (T)o;  // one writer per row
 
     // ---- write the state back ----
-    #pragma unroll
-    for(int c=0;c<16;c++) *reinterpret_cast<float4*>(Sbase + c*4) = s[c];
+    *reinterpret_cast<float4*>(Srow)       = s0;
+    *reinterpret_cast<float4*>(Srow + 4)   = s1;
 }
 
-// host launcher (called from the torch shim)
+// host launcher (called from the torch shim). NVS=8 v-splits of 16 rows.
 static inline void gdn_dec_launch(GdnDecParams p, void* stream){
-    dim3 grid(p.B * p.HV), block(256);
+    constexpr int V = 128, NVS = V / 16;
+    dim3 grid((unsigned)(p.B * p.HV * NVS)), block(256);
     gdn_dec<DT_F16><<<grid, block, 0, (hipStream_t)stream>>>(p);
 }
