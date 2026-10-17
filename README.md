@@ -1,4 +1,4 @@
-# ALU Attention 0.7.1
+# ALU Attention 0.8.0
 
 FlashAttention HIP kernels for **AMD RDNA2 / gfx1030**. Drop-in `flash_attn` replacement
 with paged decode, a context-aware decode split schedule, packed continuous batching, and
@@ -8,7 +8,7 @@ MTP (speculative) support in the vLLM adapter.
 
 | Component | Version | What it is |
 |---|---|---|
-| **ALU Attention** (`alu_attn` package) | **0.7.1** | The kernel package. 0.7.0 added the decode split schedule; **0.7.1 is the verified rebuild** (below). |
+| **ALU Attention** (`alu_attn` package) | **0.8.0** | The kernel package. **0.8.0 adds `gdn_dec`** - a new Gated-Delta-Net (GDN) decode primitive (see below). |
 | **R2O** (RDNA2 Optimization) | **0.10.4** | The vLLM-side optimization/integration line (this adapter + MTP routing + dispatch debug). |
 | **vLLM** | 0.30.0 | Upstream framework the adapter targets. |
 
@@ -16,6 +16,18 @@ MTP (speculative) support in the vLLM adapter.
 - **R2O** = the optimization work on top of vLLM → version **0.10.4**. It is a separate
   axis from ALU; the two move independently.
 - **vLLM** keeps its own upstream version. We do not re-version vLLM.
+
+## 0.8.0 - GDN (Gated-Delta-Net) decode primitive
+
+New **algorithm family**: `gdn_dec` is a fused linear-attention / RNN state-update
+kernel (the gated delta rule), not softmax attention. It is a drop-in for vLLM's
+`fused_recurrent_gated_delta_rule_packed_decode` (same inputs/outputs), dispatched
+from the GDN layer with `VLLM_ROCM_GFX1030_GDN_ALU=1`.
+
+- One 256-thread workgroup per (token, value-head); K=V=128; fp32 state.
+- Takes **explicit tensor strides** (frameworks feed strided views - see CHANGELOG).
+- Verified bit-exact vs the fp32 Triton reference; ~4x faster recurrent-only
+  (11 us vs 45 us at B=1). Full details + the honest bug log: `CHANGELOG.md`.
 
 ## 0.7.0 → 0.7.1 (rebuild)
 
