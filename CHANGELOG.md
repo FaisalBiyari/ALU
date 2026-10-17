@@ -55,8 +55,29 @@ Production per-GPU @TP4 shapes: H=4, HV=12, K=V=128, fp32 state, B in {1,2,3}:
 | 3 | 4.3e-6    | 7.3e-8       | OK      |
 
 State update is **bit-exact** to the fp32 reference; output matches to fp16
-rounding (relerr ~4e-6). Recurrent-only micro-benchmark (B=1, median):
-**ALU 10.9 us vs Triton 47.2 us -> 4.35x** at the kernel level.
+rounding (relerr ~4e-6). v2 (V-split, single pass, see layout above) is **2x
+faster than v1 at the device level** and remains bit-exact (out 3.8e-6,
+state 7.5e-8, B=1..3, seeds 0/1).
+
+**Device-time micro-benchmark (torch.profiler, real production strided
+layouts, B=1, per layer):**
+| kernel | device us |
+|---|---|
+| Triton fused_recurrent | 4.41 |
+| ALU gdn_dec v1 (1 WG/head) | 10.14 |
+| ALU gdn_dec v2 (V-split x8) | **5.24** |
+| Triton causal_conv1d_update | 2.44 |
+
+HONEST RESULT: the earlier "4.35x faster than Triton" figure was a
+**host-dispatch artifact** — it came from a tight launch loop whose wall-time
+is dominated by Triton's Python JIT dispatch (~47us) vs the ALU C-extension
+launch (~11us), NOT by GPU time. On the DEVICE (what matters under CUDA-graph
+decode) v2 is still ~19% slower than Triton on the delta-rule step:
+Triton fused_recurrent is already near the HBM bandwidth floor (~340GB/s
+effective; 1.5MB state+IO per token-layer => ~4.4us). The ALU win is real but
+modest until the **conv1d launch is fused** into gdn_dec (the 0.8.1 target):
+Triton PAIR = 6.85us vs ALU fused (projected) ~5.5us => ~19% faster pair and
+one fewer kernel launch.
 
 ### Verification — end-to-end (vLLM serve, Qwen3.8-27B, 4x gfx1030)
 - **Correctness**: quality probe clean with the kernel active (all 4 TP workers
@@ -72,14 +93,17 @@ rounding (relerr ~4e-6). Recurrent-only micro-benchmark (B=1, median):
   | 64k   | 25.96       | 25.80    | -0.64% | 41.69       | 41.76    | +0.17%|
   | 245k  | 20.52       | 20.42    | -0.49% | 29.11       | 29.13    | +0.06%|
 
-  **Honest result: E2E decode is flat (within noise) on this model.** The kernel
-  is 4.3x faster in isolation, but on Qwen3.8-27B the 48 GDN linear-attention
-  layers are a small slice of total decode latency — the MoE GEMMs and the 16
-  full-attention layers (ALU paged `_C.dec`, the long-context bottleneck)
-  dominate. A 4.3x win on a ~5%-of-decode component cannot move E2E decode. The
-  primitive is correct and fast where it runs; its E2E payoff scales with the
-  GDN share of the model (larger on GDN-heavy architectures) and with the next
-  increment (fusing the conv1d launch removes a whole kernel launch per layer).
+  **Honest result: E2E decode is flat (within noise) on this model.** The
+  recurrent step is a small slice of total decode latency — the MoE GEMMs and
+  the 16 full-attention layers (ALU paged `_C.dec`, the long-context
+  bottleneck) dominate, and v1's recurrent step was ~2.3x SLOWER than Triton
+  at the device level (10.14 vs 4.41us), which the flat-within-noise E2E
+  masked as ~+0.3ms/token over 48 layers (~0.8% at 1k decode). The v2
+  rewrite closes most of that gap (5.24us, still ~19% behind Triton); the
+  primitive's E2E payoff scales with the GDN share of the model (larger on
+  GDN-heavy architectures) and with the next increment (fusing the conv1d
+  launch removes a whole kernel launch per layer and is projected to put the
+  ALU pair ~19% ahead of the Triton pair).
 
 ### Bugs found and fixed during development (honest log)
 1. **Divergent `__syncthreads()`** — the L2-norm section originally wrapped its
@@ -110,6 +134,23 @@ rounding (relerr ~4e-6). Recurrent-only micro-benchmark (B=1, median):
    `[HV,V,K]`/`[HV,V]` blocks are required contiguous (asserted in the shim).
    **Lesson: a micro-bench with contiguous tensors cannot validate a
    kernel that a framework will feed strided views.**
+5. **Decay-loop `eg` over-multiplication (v2 only)** — the v2 V-split rewrite
+   decayed the state with a `for(c<4)` loop, but v2 holds only 2 float4 (8
+   elements) per thread, so each element was multiplied by `eg` **4 times**
+   (eg^4, not eg; v1's loop iterated 16 *distinct* float4s, one multiply each).
+   With eg=exp(g)<1 this over-decays the state (state_relerr ~0.3). Fixed to 8
+   single multiplies with a "do NOT loop this" comment. **Lesson: when
+   restructuring a tile layout, count how many DISTINCT elements each thread
+   owns — an unrolled decay/update loop written for the old layout silently
+   repeats the op on the same registers.**
+6. **Host-dispatch vs device time (measurement, not a kernel bug)** — the
+   "4.35x faster than Triton" figure came from a tight launch loop whose
+   wall-time is host-bound for a ~4us kernel (Triton Python JIT dispatch
+   ~47us vs ALU C-extension launch ~11us). The device time (torch.profiler,
+   CUDA-graph-representative) shows Triton fused_recurrent at 4.41us is
+   actually FASTER than ALU v1 at 10.14us. v2 (V-split x8 occupancy) closes
+   to 5.24us. **Lesson: for sub-10us kernels, ALWAYS time device kernels with
+   torch.profiler / rocprof, never host wall-clock of a launch loop.**
 
 ### Not yet in 0.8.0
 - **Fused conv1d**: v0.1 of the kernel takes the *already-convolved* mixed_qkv
