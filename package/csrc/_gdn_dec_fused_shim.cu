@@ -37,8 +37,10 @@ std::vector<torch::Tensor> gdn_dec_fused(
     TORCH_CHECK(A_log.dim()==1 && dt_bias.dim()==1, "A_log/dt_bias must be [HV]");
     TORCH_CHECK(ssm_idx.dim()==1 && conv_idx.dim()==1, "ssm_idx/conv_idx must be [B]");
     TORCH_CHECK(out.dim()==4, "out must be [B,1,HV,V]");
-    TORCH_CHECK(conv_state.dim()==3, "conv_state must be [slots,D,3] (DS)");
-    TORCH_CHECK(conv_state.stride(2)==1, "conv_state innermost dim must be contiguous");
+    TORCH_CHECK(conv_state.dim()==3, "conv_state must be [slots,D,3]");
+    // accept SD (dim-contiguous, the vLLM default) or DS (state_len-contiguous)
+    TORCH_CHECK(conv_state.stride(1)==1 || conv_state.stride(2)==1,
+                "conv_state must be SD (stride(1)==1) or DS (stride(2)==1)");
     TORCH_CHECK(conv_w.dim()==2 && conv_w.size(1)==4, "conv_w must be [D,4]");
     TORCH_CHECK(conv_w.stride(1)==1, "conv_w innermost dim must be contiguous");
     TORCH_CHECK(conv_bias.dim()==1, "conv_bias must be [D]");
