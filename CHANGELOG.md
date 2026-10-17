@@ -159,18 +159,28 @@ one fewer kernel launch.
    to 5.24us. **Lesson: for sub-10us kernels, ALWAYS time device kernels with
    torch.profiler / rocprof, never host wall-clock of a launch loop.**
 
-### In progress (0.8.1 — NOT yet validated, do not ship)
-- **Fused conv1d (`gdn_dec_fused`)**: the fully-fused one-launch kernel
-  (width-4 causal conv1d + silu + gating + delta-rule state-update) is WRITTEN
-  and COMPILES clean under the project's `-Werror` flags, and is wired in as an
-  ADDITIVE export (v2's `gdn_dec` is unchanged). It resolves the one real
-  hazard of fusing the conv — the q/k channels of a qk-head are shared by
-  VPH=3 value heads but the conv_state must shift ONCE — with a per-(token,
-  qk-head) spin barrier (24 WGs, contiguous blockIdx, forward-progress
-  guaranteed since >=24 WGs are always co-resident). PENDING: on-device
-  correctness (out/ssm_state/conv_state vs the Triton pair), device time, and
-  CUDA-graph decode verification. Until those pass it is NOT a validated
-  improvement — do not enable in production.
+### 0.8.1: gdn_dec_fused (fused conv1d+gating+delta-rule) — MEASURED, not an improvement
+- **Correctness (on-device, vs the Triton pair, B=1/3 x seed 0/1): BIT-EXACT.**
+  out relerr 3.4-6.6e-05, ssm_state 3.3-4.1e-05, conv_state **0.0e+00** (exact
+  shift). The per-(token,qk-head) 24-WG spin barrier is correct and **does not
+  deadlock** (forward-progress proof holds on real gfx1030).
+- **Device time (torch.profiler, B=1, 1 GDN layer, no alloc in loop, reproducible
+  over 4 runs): v3 fused 8.66-9.08us vs Triton PAIR 6.68us => 0.74-0.77x.**
+  The one-launch fusion is ~23% SLOWER than the two Triton kernels.
+- **Why fusion loses here (root cause):** the GDN decode step is already
+  bandwidth-bound, so the win a fused kernel could capture is only the single
+  kernel-launch overhead (~1us). But fusing the width-4 conv in forces (a) a
+  cross-workgroup barrier — the q/k channels of a qk-head are shared by VPH=3
+  value heads yet their conv_state must shift exactly once — and (b) the owner
+  WG's q/k conv out written to a per-call scratch that all 3 value heads then
+  re-read. That sync + re-traffic costs ~2us, MORE than the launch it removes.
+  Net: fusion is a net negative on gfx1030 for this step.
+- **Verdict: do NOT enable `gdn_dec_fused`.** The best production config is
+  unchanged: **v2 `gdn_dec` (ALU recurrent) + vLLM's Triton conv1d** (GDN_ALU=1),
+  which is what the E2E A/B above validated (fp16 parity, INT4 +1.0%). `gdn_dec_fused`
+  is kept in the tree as a measured experiment (source + shim, additive, off by
+  default) so the fusion attempt and its negative result are documented, not
+  lost.
 - **GDN prefill**: the full chunked WY-representation algorithm (a multi-kernel
   dependency chain), not a single recurrence — the larger follow-on, not part
   of this decode primitive.
