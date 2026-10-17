@@ -68,9 +68,9 @@ rounding (relerr ~4e-6). Recurrent-only micro-benchmark (B=1, median):
 
   | ctx   | fp16 Triton | fp16 ALU | delta  | INT4 Triton | INT4 ALU | delta |
   |-------|-------------|----------|--------|-------------|----------|-------|
-  | 1k    | 30.36       | 30.13    | -0.75% | ~54.3       | 54.33    | ~0%   |
-  | 64k   | 25.96       | 25.80    | -0.64% | ~41.8       | 41.76    | ~0%   |
-  | 245k  | ~20.5       | 20.42    | ~0%    | ~29.1       | 29.13    | ~0%   |
+  | 1k    | 30.36       | 30.13    | -0.75% | 54.33       | 54.33    | -0.01%|
+  | 64k   | 25.96       | 25.80    | -0.64% | 41.69       | 41.76    | +0.17%|
+  | 245k  | 20.52       | 20.42    | -0.49% | 29.11       | 29.13    | +0.06%|
 
   **Honest result: E2E decode is flat (within noise) on this model.** The kernel
   is 4.3x faster in isolation, but on Qwen3.8-27B the 48 GDN linear-attention
