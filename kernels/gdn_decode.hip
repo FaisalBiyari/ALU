@@ -32,7 +32,7 @@
 //   The delta rule is fully independent per V-row, so the 128 rows of one
 //   value-head state are split across NVS=8 workgroups (16 rows each). This is
 //   the fix for the v0.1 bottleneck: v0.1 launched one workgroup per
-//   (token, value-head) = 12 workgroups for 240 CUs (5% occupancy) with a long
+//   (token, value-head) = 12 workgroups on 60 CUs (2 WGs/CU => 2% occupancy) with a long
 //   serial dependency chain. v2 launches 8x more, fatter workgroups (256
 //   threads = 16 V-row groups x 16 col-threads) and keeps the state SINGLE-PASS
 //   through HBM: each S row is loaded once into registers, decayed, used for

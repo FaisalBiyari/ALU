@@ -20,7 +20,7 @@ policy["validate_environment"]()
 # PyTorch's ROCm extension helper hipifies this CUDA-spelling stream source at build time.
 # Do not track generated stream.hip or a second generated host dispatcher in the repository.
 sources = ["csrc/dispatch.cpp", "csrc/stream.cu", "csrc/_fwd_shim.cu",
-           "csrc/_bwd_shim.cu", "csrc/_dec_shim.cu", "csrc/_gdn_dec_shim.cu"]
+           "csrc/_bwd_shim.cu", "csrc/_dec_shim.cu", "csrc/_gdn_dec_shim.cu", "csrc/_gdn_dec_fused_shim.cu"]
 if not (ROOT / "kernels/fa_decode.hip").is_file():
     raise RuntimeError("Build from the complete ALU source tree; the kernels directory is required")
 dependencies = [str(p) for base in (ROOT / "kernels", HERE / "csrc")
