@@ -357,6 +357,13 @@ static std::vector<torch::Tensor> dec(
 }
 
 // Export native entry points through pybind after PyTorch has initialized.
+// GDN (Gated-Delta-Net) decode primitive — defined in csrc/_gdn_dec_shim.cu
+std::vector<torch::Tensor> gdn_dec(
+    torch::Tensor mixed_qkv, torch::Tensor a, torch::Tensor b,
+    torch::Tensor A_log, torch::Tensor dt_bias,
+    torch::Tensor ssm_state, torch::Tensor ssm_idx,
+    torch::Tensor out, double scale);
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
     m.attr("COMPILER_POLICY_ID") = ALU_COMPILER_POLICY_ID;
     m.attr("CXX_STANDARD") = 20;
@@ -396,5 +403,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
           py::arg("output")=c10::optional<torch::Tensor>(),
           py::arg("workspace")=c10::optional<torch::Tensor>(),
           py::arg("lse_buffer")=c10::optional<torch::Tensor>());
+    m.def("gdn_dec", &gdn_dec, "GDN (Gated-Delta-Net) single-token decode, fused delta-rule",
+          py::arg("mixed_qkv"), py::arg("a"), py::arg("b"),
+          py::arg("A_log"), py::arg("dt_bias"),
+          py::arg("ssm_state"), py::arg("ssm_idx"),
+          py::arg("out"), py::arg("scale"));
     m.attr("DECODE_ABI_VERSION")=3;
 }
