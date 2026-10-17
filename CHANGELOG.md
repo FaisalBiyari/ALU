@@ -87,23 +87,30 @@ one fewer kernel launch.
   `VLLM_ROCM_GFX1030_GDN_ALU` toggled (0=Triton recurrent vs 1=ALU gdn_dec),
   decode t/s:
 
-  | ctx   | fp16 Triton | fp16 ALU | delta  | INT4 Triton | INT4 ALU | delta |
-  |-------|-------------|----------|--------|-------------|----------|-------|
-  | 1k    | 30.36       | 30.13    | -0.75% | 54.33       | 54.33    | -0.01%|
-  | 64k   | 25.96       | 25.80    | -0.64% | 41.69       | 41.76    | +0.17%|
-  | 245k  | 20.52       | 20.42    | -0.49% | 29.11       | 29.13    | +0.06%|
+  | ctx   | fp16 Triton | fp16 ALU v1 | delta  | INT4 Triton | INT4 ALU v1 | delta |
+  |-------|-------------|-------------|--------|-------------|-------------|-------|
+  | 1k    | 30.36       | 30.13       | -0.75% | 54.33       | 54.33       | -0.01%|
+  | 64k   | 25.96       | 25.80       | -0.64% | 41.69       | 41.76       | +0.17%|
+  | 245k  | 20.52       | 20.42       | -0.49% | 29.11       | 29.13       | +0.06%|
 
-  **Honest result: E2E decode is flat (within noise) on this model.** The
-  recurrent step is a small slice of total decode latency — the MoE GEMMs and
-  the 16 full-attention layers (ALU paged `_C.dec`, the long-context
-  bottleneck) dominate, and v1's recurrent step was ~2.3x SLOWER than Triton
-  at the device level (10.14 vs 4.41us), which the flat-within-noise E2E
-  masked as ~+0.3ms/token over 48 layers (~0.8% at 1k decode). The v2
-  rewrite closes most of that gap (5.24us, still ~19% behind Triton); the
-  primitive's E2E payoff scales with the GDN share of the model (larger on
-  GDN-heavy architectures) and with the next increment (fusing the conv1d
-  launch removes a whole kernel launch per layer and is projected to put the
-  ALU pair ~19% ahead of the Triton pair).
+  **v1 (above) was measurably behind Triton** — the device-level deficit
+  (10.14 vs 4.41us on the recurrent step) showed up as ~-0.5..-0.75% E2E.
+
+  **v2 (V-split rewrite) fp16 E2E, same same-tree A/B** (GDN_ALU=0 Triton vs
+  =1 ALU v2), decode t/s:
+  | ctx   | fp16 Triton | fp16 ALU v2 | delta  |
+  |-------|-------------|-------------|--------|
+  | 1k    | 30.36       | 30.38       | +0.07% |
+  | 64k   | 25.96       | 25.96       |  0.00% |
+  | 245k  | 20.52       | 20.50       | -0.10% |
+  Quality probe clean (R2O-QUALITY-OK, 1161, Berlin+Rome) with v2 active.
+  **Honest result: v2 closes the v1 E2E regression — it now matches Triton
+  within E2E noise.** v2's recurrent step is still ~19% behind Triton at the
+  device level (5.24 vs 4.41us), and v2 does NOT fuse the conv (it still pays
+  Triton's separate 2.44us conv launch), so its *pair* (5.24+2.44=7.68us) is
+  still behind the Triton pair (4.41+2.44=6.85us); the match is within the
+  ~0.1% E2E noise floor of a 33ms decode step. The 0.8.1 increment (fusing
+  the conv into the same launch) is what removes that remaining gap.
 
 ### Bugs found and fixed during development (honest log)
 1. **Divergent `__syncthreads()`** — the L2-norm section originally wrapped its
@@ -152,10 +159,18 @@ one fewer kernel launch.
    to 5.24us. **Lesson: for sub-10us kernels, ALWAYS time device kernels with
    torch.profiler / rocprof, never host wall-clock of a launch loop.**
 
-### Not yet in 0.8.0
-- **Fused conv1d**: v0.1 of the kernel takes the *already-convolved* mixed_qkv
-  (vLLM still runs `causal_conv1d_update` separately). Fusing the width-4 conv +
-  silu into the same launch (as AITER does) is the next increment.
-- **GDN prefill**: GDN prefill is the full chunked WY-representation algorithm
-  (a multi-kernel dependency chain), not a single recurrence — not part of this
-  decode primitive.
+### In progress (0.8.1 — NOT yet validated, do not ship)
+- **Fused conv1d (`gdn_dec_fused`)**: the fully-fused one-launch kernel
+  (width-4 causal conv1d + silu + gating + delta-rule state-update) is WRITTEN
+  and COMPILES clean under the project's `-Werror` flags, and is wired in as an
+  ADDITIVE export (v2's `gdn_dec` is unchanged). It resolves the one real
+  hazard of fusing the conv — the q/k channels of a qk-head are shared by
+  VPH=3 value heads but the conv_state must shift ONCE — with a per-(token,
+  qk-head) spin barrier (24 WGs, contiguous blockIdx, forward-progress
+  guaranteed since >=24 WGs are always co-resident). PENDING: on-device
+  correctness (out/ssm_state/conv_state vs the Triton pair), device time, and
+  CUDA-graph decode verification. Until those pass it is NOT a validated
+  improvement — do not enable in production.
+- **GDN prefill**: the full chunked WY-representation algorithm (a multi-kernel
+  dependency chain), not a single recurrence — the larger follow-on, not part
+  of this decode primitive.
