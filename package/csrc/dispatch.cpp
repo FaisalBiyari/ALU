@@ -374,6 +374,13 @@ std::vector<torch::Tensor> gdn_dec_fused(
     torch::Tensor conv_idx,
     torch::Tensor out, double scale);
 
+// GDN decode, v4 sync-free all-registers (faster than v2; see CHANGELOG)
+std::vector<torch::Tensor> gdn_dec_v4(
+    torch::Tensor mixed_qkv, torch::Tensor a, torch::Tensor b,
+    torch::Tensor A_log, torch::Tensor dt_bias,
+    torch::Tensor ssm_state, torch::Tensor ssm_idx,
+    torch::Tensor out, double scale);
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
     m.attr("COMPILER_POLICY_ID") = ALU_COMPILER_POLICY_ID;
     m.attr("CXX_STANDARD") = 20;
@@ -425,6 +432,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
           py::arg("ssm_state"), py::arg("ssm_idx"),
           py::arg("conv_state"), py::arg("conv_w"), py::arg("conv_bias"),
           py::arg("conv_idx"),
+          py::arg("out"), py::arg("scale"));
+    m.def("gdn_dec_v4", &gdn_dec_v4,
+          "GDN decode, v4 sync-free all-registers",
+          py::arg("mixed_qkv"), py::arg("a"), py::arg("b"),
+          py::arg("A_log"), py::arg("dt_bias"),
+          py::arg("ssm_state"), py::arg("ssm_idx"),
           py::arg("out"), py::arg("scale"));
     m.attr("DECODE_ABI_VERSION")=3;
 }

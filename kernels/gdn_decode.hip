@@ -1,3 +1,6 @@
+#ifndef GDN_DECODE_HIP
+#define GDN_DECODE_HIP
+
 // gdn_decode.hip — Gated-Delta-Net (GDN) single-token decode for gfx1030 (RDNA2).
 //
 // A NEW algorithm family for ALU Attention: a linear-attention / RNN state-update
@@ -204,3 +207,5 @@ static inline void gdn_dec_launch(GdnDecParams p, void* stream){
     dim3 grid((unsigned)(p.B * p.HV * NVS)), block(256);
     gdn_dec<DT_F16><<<grid, block, 0, (hipStream_t)stream>>>(p);
 }
+
+#endif // GDN_DECODE_HIP
