@@ -240,3 +240,27 @@ Decode E2E is ALU-neutral-to-slightly-better; GDN recurrent is <1% of the
 decode step, so the real decode lever is the full-attention paged kernel
 (already ALU). Next: GDN **prefill** (chunked WY; `chunk_h` is ~59% of prefill
 device time — the port target).
+
+---
+
+## 0.8.2 — GDN prefill: `gdn_prefill` (chunk_h port) v1, correct scaffold  (2026-10-18)
+
+New kernel family: GDN **prefill** — the chunked WY-representation
+`chunk_h` (vLLM FLA `chunk_gated_delta_rule_fwd_kernel_h_blockdim64`),
+the ~59% GDN-prefill kernel. `kernels/gdn_prefill.hip`, additive, off by
+default.
+
+- **Correctness: VALIDATED** — relerr 5e-5..6e-4 vs the Triton reference
+  (h, v_new, ht) over T=256..16384, h0/ht on/off (fp16 rounding floor; the
+  ref stores h in fp16 too). 3 bugs found+fixed: wrong token stride
+  (heads*dim, not dim) on k/w/u; missing V-slice offset on u/v_new (both
+  slices clobbered cols 0-63); (test-side) synthetic data needs L2-norm k +
+  negative gates to stay in fp16 range, else BOTH impls overflow to NaN.
+- **Perf (v1 scaffold): 0.41x Triton** (1498 vs 610 us/layer @T=1k, prod
+  shapes). v1 is deliberately scalar fp32 FMA — a correctness scaffold, NOT
+  the performance kernel. v2 (house fdot2 + half2/bank LDS + BT=128/256) is
+  the performance version (not yet built).
+- Context: chunk_h is latency-bound at ~1.3 TF/s (~5% of peak); even a 2x
+  port moves total TTFT ~1% (full-attention O(T^2) dominates long-context).
+  Faisal: build as first prefill success, then attack serial->parallel
+  cross-chunk (WY/chunk-size), then full-attention.
