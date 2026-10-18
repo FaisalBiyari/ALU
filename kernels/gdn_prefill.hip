@@ -146,10 +146,10 @@ void gdn_prefill_k64(GdnPrefillParams p)
 }
 
 // ---- launcher (host) ----
-inline void gdn_prefill_launch(const GdnPrefillParams& p, hipStream_t stream){
+inline void gdn_prefill_launch(const GdnPrefillParams& p, void* stream){
     const dim3 grid(2, p.B * p.H);   // (V-slice, n*H)
     const dim3 block(256);
-    gdn_prefill_k64<<<grid, block, 0, stream>>>(p);
+    gdn_prefill_k64<<<grid, block, 0, (hipStream_t)stream>>>(p);
 }
 
 #endif // GDN_PREFILL_HIP

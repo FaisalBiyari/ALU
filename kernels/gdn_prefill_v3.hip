@@ -138,4 +138,11 @@ void gdn_prefill_k64_v3(GdnPrefillParams p)
         htp[(long long)(vs*VS+ty*2+i)*K+(tx*8+e)]=S[i][e]; }
 }
 
+// ---- launcher (host) : VS=32 -> grid (4, B*H) ----
+inline void gdn_prefill_v3_launch(const GdnPrefillParams& p, void* stream){
+    const dim3 grid(4, p.B * p.H);
+    const dim3 block(256);
+    gdn_prefill_k64_v3<<<grid, block, 0, (hipStream_t)stream>>>(p);
+}
+
 #endif // GDN_PREFILL_V3_HIP
