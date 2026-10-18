@@ -292,3 +292,25 @@ only the h-store / hT / vT fp16 conversions touch memory.
 - Still BT=64 (the whole-chunk-in-LDS design caps at BT=64: w+k staging is
   32KB each). v3 = tile-streamed BT=128/256 (fewer serial steps = the
   chunk-size lever) is the next step to attack the serial latency further.
+
+## 0.8.4 — GDN prefill: `gdn_prefill` v3 (VS=32, 2x WGs) — 1.93-2.07x Triton, validated  (2026-10-18)
+
+`kernels/gdn_prefill_v3.hip` (additive). v2s kernel is latency-bound at B=1
+
+## 0.8.4 — GDN prefill: `gdn_prefill` v3 (VS=32, 2x WGs) — 1.93-2.07x Triton, validated  (2026-10-18)
+
+`kernels/gdn_prefill_v3.hip` (additive). The v2 kernel is latency-bound at B=1
+with only 24 WGs (V/64 = 2 x B*H = 12) = 40% of the 60 CUs idle, and its 32KB
+LDS union fit 1 WG/CU. v3 halves the V-slice to 32 -> 4 slices -> 48 WGs
+(80% of CUs) + a 24KB union -> 2 WGs/CU. Per-thread FLOPs halve (GEMM1 4x2,
+GEMM2 2x8); same math, same h/v_new/ht output. BT stays 64 (the whole WY
+chain shares FLA_CHUNK_SIZE=64 and h must match chunk_fwd_o — chunk-size is
+NOT integration-safe; V-slice count is the safe B=1 parallelism lever).
+
+- **CORRECT: validated** — relerr 5.84e-4 worst, no NaN (identical to v2;
+  same math, different thread map).
+- **PERF: 1.93-2.07x Triton** (beats v2 by 4-6%): T=1k 295 vs 609 us/layer
+  (2.07x); T=64k 21.6 vs 42.3 ms (1.96x); T=245k 83.3 vs 160.5 ms (1.93x).
+- The gain is modest (4-6% over v2) because the kernel is still gated by the
+  serial state-propagation chain; more CUs hide launch/sync latency but do
+  not parallelize the recurrence itself.
