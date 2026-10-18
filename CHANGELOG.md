@@ -264,3 +264,31 @@ default.
   port moves total TTFT ~1% (full-attention O(T^2) dominates long-context).
   Faisal: build as first prefill success, then attack serial->parallel
   cross-chunk (WY/chunk-size), then full-attention.
+
+## 0.8.3 — GDN prefill: `gdn_prefill` v2 (fdot2/bank) — 1.84-1.97x Triton, validated  (2026-10-18)
+
+`kernels/gdn_prefill_v2.hip` (additive; v1 = correctness scaffold, v2 = the
+performance kernel). House `__builtin_amdgcn_fdot2` GEMMs + half2/bank-spread
+LDS (operands staged as half2 pairs along the reduction dim, 16-lane group
+reads a 16B pair-row — the `fa_forward.hip` pattern). State stays in fp32
+registers (GEMM1 accumulator AND GEMM2 A-operand in the same [4x8] tile);
+only the h-store / hT / vT fp16 conversions touch memory.
+
+- **CORRECT: validated** — relerr 6.6e-6..5.8e-4 vs the Triton reference
+  (h, v_new, ht), T=256..16384, h0/ht on/off (fp16 rounding floor, same bar
+  as v1; the ref stores h in fp16). No NaN.
+- **PERF: 1.84-1.97x Triton** (device time, torch.profiler, prod shapes
+  B=1 H=12 Hg=4 BT=64): T=1k 308 vs 608 us/layer (1.97x); T=64k 23.0 vs
+  42.2 ms (1.84x); T=245k 86.5 vs 160.4 ms (1.85x). First ALU kernel to
+  BEAT its Triton reference at a prefill op.
+- Bugs found+fixed this pass (v2-specific, all latent in the union/LDS
+  aliasing): (1) k2b was staged over the LIVE w2 region — moved after the
+  GEMM1 sync when w2/hT2 are dead; (2) global-V index (vs*VS+local) applied
+  to the 64-row LDS operands hT2/vT2 — vs=1 slice wrote rows 64-127 OOB
+  -> deterministic NaN; now local index (vs offset only on global tensors
+  u/v_new/h/h0/ht); (3) mid-line #pragma (must start col 1).
+- NOTE: an earlier v2 "2.00x" number was measured on the pre-fix (NaN)
+  build and was NOT valid; the numbers above are from the validated kernel.
+- Still BT=64 (the whole-chunk-in-LDS design caps at BT=64: w+k staging is
+  32KB each). v3 = tile-streamed BT=128/256 (fewer serial steps = the
+  chunk-size lever) is the next step to attack the serial latency further.
