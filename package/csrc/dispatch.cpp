@@ -381,6 +381,12 @@ std::vector<torch::Tensor> gdn_dec_v4(
     torch::Tensor ssm_state, torch::Tensor ssm_idx,
     torch::Tensor out, double scale);
 
+// GDN (Gated-Delta-Net) PREFILL primitive (chunk_h port) - defined in csrc/_gdn_prefill_shim.cu
+std::vector<torch::Tensor> gdn_prefill(
+    torch::Tensor k, torch::Tensor w, torch::Tensor u, torch::Tensor g,
+    c10::optional<torch::Tensor> h0, torch::Tensor h, torch::Tensor v_new,
+    c10::optional<torch::Tensor> ht);
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
     m.attr("COMPILER_POLICY_ID") = ALU_COMPILER_POLICY_ID;
     m.attr("CXX_STANDARD") = 20;
@@ -390,6 +396,11 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
           py::arg("win_left"), py::arg("win_right"), py::arg("softcap"), py::arg("alibi"), py::arg("dropout_p"),
           py::arg("seed"), py::arg("attn_chunk")=0,
           py::arg("out")=c10::optional<torch::Tensor>());
+    m.def("gdn_prefill", &gdn_prefill, "GDN (Gated-Delta-Net) prefill (chunk_h) fp16, natural-log g",
+          py::arg("k"), py::arg("w"), py::arg("u"), py::arg("g"),
+          py::arg("h0")=c10::optional<torch::Tensor>(),
+          py::arg("h"), py::arg("v_new"),
+          py::arg("ht")=c10::optional<torch::Tensor>());
     m.def("bwd", &bwd, "FlashAttention backward",
           py::arg("dout"), py::arg("q"), py::arg("k"), py::arg("v"), py::arg("out"),
           py::arg("lse"), py::arg("scale"), py::arg("causal"),
