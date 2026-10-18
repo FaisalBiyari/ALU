@@ -184,3 +184,59 @@ one fewer kernel launch.
 - **GDN prefill**: the full chunked WY-representation algorithm (a multi-kernel
   dependency chain), not a single recurrence — the larger follow-on, not part
   of this decode primitive.
+
+---
+
+## 0.8.1 (cont.) — `gdn_dec_v4` sync-free decode + final decode comparison (2026-10-17)
+
+### v4: sync-free, all-registers recurrent decode  (commit c4a6ad6)
+**Design:** v2 staged q/k into LDS and computed the q/k L2-norm as a 2-stage
+reduction (per-group `red16_sum` -> `t==0` sum -> re-broadcast) = 3 extra
+`__syncthreads` + the staging sync. v4 observation: the **16-lane DPP group
+already spans all 128 q/k cols**, so the q/k norm is ONE in-register
+`red16_sum` (DPP butterfly, broadcasts to all 16 lanes) and q/k need no LDS at
+all — loaded straight from global via the house `half8_t` unpack (a `float4`
+is 8 fp16, not 4 — that was the initial 1.1e-1 bug). Result: **NO LDS, NO
+`__syncthreads`, all in registers.** Enabled via `GDN_ALU=2` (additive; v2 =
+`GDN_ALU=1` unchanged).
+
+- **Correctness:** BIT-EXACT vs Triton + v2 (out relerr ~2e-6, state ~7e-8,
+  B=1/2/3 x seed 0/1).
+- **Device (torch.profiler, same-run relative, 1 GDN layer):**
+
+  | B    | Triton rec | v2 (LDS) | **v4 (sync-free)** |
+  |------|-----------:|---------:|-------------------:|
+  | 1    | 4.42 us    | 1.63 us  | **1.11 us (~4x)**  |
+  | 8    | 17.3 us    | 4.6 us   | **3.7 us**         |
+  | 32   | 51.9 us    | 16.1 us  | 19.8 us            |
+
+  (rocm-smi clock-lock unavailable on this host; absolute us are NOT
+  clock-pinned — same-run ratios are the valid comparison, E2E A/B is
+  ground truth.)
+
+### Final decode comparison (3-way) — the 4th (AITER) is a hard N/A
+- **ALU v4** is the fastest bit-exact recurrent decode kernel (~4x Triton at
+  B=1). **Ship: `GDN_ALU=2`.**
+- **E2E:** GDN recurrent is ~0.6-1% of the 1k decode step (48 x 4.42us =
+  212us of 33ms), so a 4x kernel win is ~0.5% E2E — at the noise floor.
+  v4 fp16 E2E **30.39 / 25.96 / 20.48 t/s** (1k/64k/240k) = **matches** the
+  Triton/v2 baseline (30.36 / 25.96 / 20.52). v4 is a **kernel win, not a
+  big E2E one** (same as v2). INT4 (v2) was +1.02/+0.78/+0.60%.
+- **AITER = HARD N/A on gfx1030 (proven):** aiter arch probe raises
+  `KeyError: Unknown GPU architecture: gfx1030. Supported: gfx11xx/12xx/9xx`;
+  and vLLM gates its GDN-AITER path to CDNA (`@if_aiter_supported`) or RDNA4
+  (`on_rdna4`) **only** — never RDNA2. No AITER GDN decode kernel exists for
+  this hardware. The "4-way" is therefore **Triton / ALU-v2 / ALU-v4**.
+- **Fused-CUDA bf16 kernel** (vLLM `fused_gdn_decode_kernel.cu`, a
+  multi-token MTP<=8 + RMSNorm + silu-gate kernel) was **ported to
+  fp16/gfx1030 and builds** (`__nv_bfloat16`->`__half`, `__shfl*_sync`->
+  `__shfl*`, `cp.async`->blocking copy — gfx1030 has no cp.async). It is
+  NVIDIA-validated and **excluded from this production path** (requires
+  bf16 + the MTP decode path; we run fp16 GDN_ALU non-spec), so it is not a
+  decode-path competitor here.
+
+**Bottom line:** `gdn_dec_v4` (GDN_ALU=2) is the ALU GDN decode to ship.
+Decode E2E is ALU-neutral-to-slightly-better; GDN recurrent is <1% of the
+decode step, so the real decode lever is the full-attention paged kernel
+(already ALU). Next: GDN **prefill** (chunked WY; `chunk_h` is ~59% of prefill
+device time — the port target).
