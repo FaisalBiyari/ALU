@@ -4,11 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alu_attn"
-version = "0.8.0"
+version = "0.9.0"
 description = "Linux/ROCm FlashAttention HIP kernels for RDNA2/gfx1030"
 requires-python = ">=3.11"
 classifiers = ["Operating System :: POSIX :: Linux"]
 dependencies = ["torch"]
+
+# Tier-1 vLLM plugin: auto-detect gfx1030, set the ALU runtime env config,
+# and bundle the quick-reduce .so. vLLM calls alu_attn.gfx1030_plugin:register
+# at startup; no-op on non-gfx1030 hardware.
+[project.entry-points."vllm.platform_plugins"]
+alu_attn_gfx1030 = "alu_attn.gfx1030_plugin:register"
 
 # API-compatible with flash-attn: the same functions, arguments, and results —
 # flash_attn_func, flash_attn_qkvpacked_func, flash_attn_kvpacked_func, flash_attn_varlen_func,
@@ -18,3 +24,6 @@ dependencies = ["torch"]
 # The project-specific component is the GPU implementation: HIP kernels for RDNA2 instead of CUDA.
 # The distribution version is sourced HERE, not from setup.py. A previous mismatch caused setup.py
 # to report 0.2.0 while the installed metadata still reported 0.1.0.
+
+[tool.setuptools.package-data]
+alu_attn = ["quickreduce/*.so"]
