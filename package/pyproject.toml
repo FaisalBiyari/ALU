@@ -4,17 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alu_attn"
-version = "0.9.0"
+version = "0.9.1"
 description = "Linux/ROCm FlashAttention HIP kernels for RDNA2/gfx1030"
 requires-python = ">=3.11"
 classifiers = ["Operating System :: POSIX :: Linux"]
 dependencies = ["torch"]
 
-# Tier-1 vLLM plugin: auto-detect gfx1030, set the ALU runtime env config,
-# and bundle the quick-reduce .so. vLLM calls alu_attn.gfx1030_plugin:register
-# at startup; no-op on non-gfx1030 hardware.
+# Tier-2 vLLM platform plugin: out-of-tree ALUPlatform (official extension
+# points only, ZERO monkey-patching). vLLM calls the factory below at startup;
+# on gfx1030 (or ALU_FORCE) it activates the wheel backend + QuickReduce /
+# custom-AR communicator, else returns None (stock behavior).
 [project.entry-points."vllm.platform_plugins"]
-alu_attn_gfx1030 = "alu_attn.gfx1030_plugin:register"
+alu_attn = "alu_attn.platform:platform_qualname"
 
 # API-compatible with flash-attn: the same functions, arguments, and results —
 # flash_attn_func, flash_attn_qkvpacked_func, flash_attn_kvpacked_func, flash_attn_varlen_func,

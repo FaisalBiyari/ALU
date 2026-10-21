@@ -28,7 +28,7 @@ dependencies = [str(p) for base in (ROOT / "kernels", HERE / "csrc")
 
 setup(
     name="alu_attn",
-    version="0.9.0",
+    version="0.9.1",
     description="Linux/ROCm FlashAttention HIP kernels for RDNA2/gfx1030",
     packages=find_packages(),
     package_data={"alu_attn": ["quickreduce/*.so"]},
