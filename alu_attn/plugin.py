@@ -1,13 +1,15 @@
 # alu_attn.plugin — vllm.general_plugins entry point for the GENERAL wheel
-# (rev-C). Called by vLLM AFTER `import vllm` completes (so the platform is
+# (rev 0.9.4). Called by vLLM AFTER `import vllm` completes (so the platform is
 # resolved and stock's own env_override install() has already run). Registers
-# the OOT CustomOp norm replacements and installs the wheel-first Triton
-# static winners when the base wheel is active.
+# the OOT CustomOp norm replacements, installs the wheel-first Triton static
+# winners, and (0.9.4) swaps the from-scratch gfx1030 GDN fwd_h into the GDN
+# chunked-prefill path — when the base wheel is active.
 # Loud, never silent: every outcome (ON / OFF-by-gate / OFF-by-failure) prints
 # one line at boot.
 #
-# The two parts are INDEPENDENT: the master ALU_DISABLE gates both; each
-# sub-var (ALU_DISABLE_NORM / ALU_DISABLE_TRITON_PIN) gates ONLY its part.
+# The parts are INDEPENDENT: the master ALU_DISABLE gates all; each sub-var
+# (ALU_DISABLE_NORM / ALU_DISABLE_TRITON_PIN / ALU_DISABLE_GDN_PREFILL) gates
+# ONLY its part.
 from __future__ import annotations
 
 
@@ -82,6 +84,52 @@ def _register_norm(_env_set, _on_gfx1030) -> None:
               "present) -> stock norm path for those classes.", flush=True)
 
 
+def _register_gdn_prefill(_env_set, _on_gfx1030) -> None:
+    """GDN_PREFILL part (0.9.4, independent): OOT CustomOp swap of the
+    from-scratch gfx1030 GDN fwd_h (the 54% stage) into stock's GDN
+    chunked-prefill glue. Model-agnostic (Qwen + Olmo GDN share the
+    chunk_gated_delta_rule CustomOp). Multi-sequence prefill falls back to
+    stock (the ALU fwd_h is single-sequence for now)."""
+    gfx = _on_gfx1030()
+    gdn_off = _env_set("ALU_DISABLE_GDN_PREFILL")
+    gdn_force = _env_set("ALU_FORCE_GDN_PREFILL")
+
+    if _env_set("ALU_DISABLE") or gdn_off:
+        which = "/ALU_DISABLE_GDN_PREFILL" if gdn_off else ""
+        print("[alu-attn] GDN_PREFILL part OFF (ALU_DISABLE%s) -> stock GDN "
+              "prefill path." % which, flush=True)
+        return
+    if not gfx:
+        if gdn_force:
+            print("[alu-attn] GDN_PREFILL part: ALU_FORCE_GDN_PREFILL set but "
+                  "this is NOT gfx1030; the fwd_h kernel is gfx1030-compiled "
+                  "-> OFF (stock GDN prefill path).", flush=True)
+        return
+
+    try:
+        from alu_attn import gdn_fwd_h_ext  # noqa: F401  (the .so)
+    except Exception as e:  # noqa: BLE001
+        print("[alu-attn] GDN_PREFILL part: gdn_fwd_h_ext not importable "
+              "(%r) -> OFF (stock GDN prefill path)." % (e,), flush=True)
+        return
+
+    try:
+        from alu_attn.gdn_hybrid import register_gdn_oot
+        reg = register_gdn_oot()
+    except Exception as e:  # noqa: BLE001
+        print("[alu-attn] GDN_PREFILL register FAILED: %r -> OFF (stock GDN "
+              "prefill path)." % (e,), flush=True)
+        return
+    if reg:
+        print("[alu-attn] GDN_PREFILL part ON [source: wheel] — OOT CustomOp "
+              "swap active for: %s (ALU fwd_h in GDN chunked-prefill; stock "
+              "fwd_o + 4 Triton stages kept; multi-seq falls back to stock)."
+              % (", ".join(reg),), flush=True)
+    else:
+        print("[alu-attn] GDN_PREFILL part: nothing to register (host OOT "
+              "already present) -> stock GDN prefill path.", flush=True)
+
+
 def register_alu_plugins() -> None:
     """The base wheel's general_plugins EP (no-arg callable)."""
     helpers = _platform()
@@ -91,6 +139,7 @@ def register_alu_plugins() -> None:
     # Independent parts (the master gate is handled inside each).
     _install_triton_pin(_env_set, _on_gfx1030)
     _register_norm(_env_set, _on_gfx1030)
+    _register_gdn_prefill(_env_set, _on_gfx1030)
 
 
 # Alias so the EP can point at either name.
