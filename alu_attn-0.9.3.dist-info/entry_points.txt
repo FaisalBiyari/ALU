@@ -1,0 +1,4 @@
+[vllm.platform_plugins]
+alu_attn = alu_attn.platform:platform_qualname
+[vllm.general_plugins]
+alu_attn = alu_attn.plugin:register_alu_plugins
