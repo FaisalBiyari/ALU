@@ -1,15 +1,16 @@
 # alu_attn.plugin — vllm.general_plugins entry point for the GENERAL wheel
-# (rev 0.9.4). Called by vLLM AFTER `import vllm` completes (so the platform is
+# (rev 0.9.5). Called by vLLM AFTER `import vllm` completes (so the platform is
 # resolved and stock's own env_override install() has already run). Registers
 # the OOT CustomOp norm replacements, installs the wheel-first Triton static
-# winners, and (0.9.4) swaps the from-scratch gfx1030 GDN fwd_h into the GDN
-# chunked-prefill path — when the base wheel is active.
+# winners, swaps the from-scratch gfx1030 GDN fwd_h into the GDN chunked-prefill
+# path (0.9.4), and the SwiGLU activation (0.9.5) — when the base wheel is
+# active.
 # Loud, never silent: every outcome (ON / OFF-by-gate / OFF-by-failure) prints
 # one line at boot.
 #
 # The parts are INDEPENDENT: the master ALU_DISABLE gates all; each sub-var
-# (ALU_DISABLE_NORM / ALU_DISABLE_TRITON_PIN / ALU_DISABLE_GDN_PREFILL) gates
-# ONLY its part.
+# (ALU_DISABLE_NORM / ALU_DISABLE_TRITON_PIN / ALU_DISABLE_GDN_PREFILL /
+# ALU_DISABLE_ACT) gates ONLY its part.
 from __future__ import annotations
 
 
@@ -130,6 +131,57 @@ def _register_gdn_prefill(_env_set, _on_gfx1030) -> None:
               "already present) -> stock GDN prefill path.", flush=True)
 
 
+def _register_act(_env_set, _on_gfx1030) -> None:
+    """ACT part (0.9.5, independent): OOT CustomOp swap of SwiGLU
+    (SiluAndMul) to the from-scratch gfx1030 ALU kernel. Model-agnostic
+    (every vLLM model with SwiGLU). Decode 5.65x vs inductor (M=1); prefill
+    at memory-roofline parity. Gate-miss (odd/2d, non-fp16, non-cuda,
+    non-contiguous) -> stock fallback (bit-identical)."""
+    gfx = _on_gfx1030()
+    act_off = _env_set("ALU_DISABLE_ACT")
+    act_force = _env_set("ALU_FORCE_ACT")
+
+    if _env_set("ALU_DISABLE") or act_off:
+        which = "/ALU_DISABLE_ACT" if act_off else ""
+        print("[alu-attn] ACT part OFF (ALU_DISABLE%s) -> stock act path."
+              % which, flush=True)
+        return
+    if not gfx:
+        if act_force:
+            print("[alu-attn] ACT part: ALU_FORCE_ACT set but this is NOT "
+                  "gfx1030; the siluact kernel is gfx1030-compiled -> OFF "
+                  "(stock act path).", flush=True)
+        return
+
+    try:
+        from alu_attn import siluact_ext  # noqa: F401  (the .so)
+        from alu_attn.oot_act import register_act_oot
+        from alu_attn.siluact import ensure_siluact_op
+    except Exception as e:  # noqa: BLE001
+        print("[alu-attn] ACT part: module load failed (%r) -> OFF (stock "
+              "act path)." % (e,), flush=True)
+        return
+
+    if not ensure_siluact_op():
+        print("[alu-attn] ACT part: siluact ext/op unavailable -> OFF (stock "
+              "act path).", flush=True)
+        return
+
+    try:
+        reg = register_act_oot()
+    except Exception as e:  # noqa: BLE001
+        print("[alu-attn] ACT register FAILED: %r -> OFF (stock act path)."
+              % (e,), flush=True)
+        return
+    if reg:
+        print("[alu-attn] ACT part ON [source: wheel] — OOT CustomOp swap "
+              "active for: %s (ALU SwiGLU; stock fallback on gate-miss)."
+              % (", ".join(reg),), flush=True)
+    else:
+        print("[alu-attn] ACT part: nothing to register (host OOT already "
+              "present) -> stock act path.", flush=True)
+
+
 def register_alu_plugins() -> None:
     """The base wheel's general_plugins EP (no-arg callable)."""
     helpers = _platform()
@@ -140,6 +192,7 @@ def register_alu_plugins() -> None:
     _install_triton_pin(_env_set, _on_gfx1030)
     _register_norm(_env_set, _on_gfx1030)
     _register_gdn_prefill(_env_set, _on_gfx1030)
+    _register_act(_env_set, _on_gfx1030)
 
 
 # Alias so the EP can point at either name.
