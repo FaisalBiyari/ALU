@@ -113,11 +113,19 @@ __global__ void __launch_bounds__(256) m1_ksplit(ParamsM p) {
 }
 
 template<int P> void run_smallm(int M, ParamsM& p, hipStream_t st) {
+    const int grid = (p.N + WDB/P -1)/(WDB/P), block = WDB*WAVE;
     switch (M) {
-        case 2:  mM_ksplit<2,P><<<(p.N + WDB/P -1)/(WDB/P), WDB*WAVE, 0, st>>>(p); break;
-        case 3:  mM_ksplit<3,P><<<(p.N + WDB/P -1)/(WDB/P), WDB*WAVE, 0, st>>>(p); break;
-        case 4:  mM_ksplit<4,P><<<(p.N + WDB/P -1)/(WDB/P), WDB*WAVE, 0, st>>>(p); break;
-        case 8:  mM_ksplit<8,P><<<(p.N + WDB/P -1)/(WDB/P), WDB*WAVE, 0, st>>>(p); break;
+        case 2:  mM_ksplit<2,P><<<grid, block, 0, st>>>(p); break;
+        case 3:  mM_ksplit<3,P><<<grid, block, 0, st>>>(p); break;
+        case 4:  mM_ksplit<4,P><<<grid, block, 0, st>>>(p); break;
+        case 5:  mM_ksplit<5,P><<<grid, block, 0, st>>>(p); break;
+        case 6:  mM_ksplit<6,P><<<grid, block, 0, st>>>(p); break;
+        case 7:  mM_ksplit<7,P><<<grid, block, 0, st>>>(p); break;
+        case 8:  mM_ksplit<8,P><<<grid, block, 0, st>>>(p); break;
+        case 9:  mM_ksplit<9,P><<<grid, block, 0, st>>>(p); break;
+        case 10: mM_ksplit<10,P><<<grid, block, 0, st>>>(p); break;
+        case 11: mM_ksplit<11,P><<<grid, block, 0, st>>>(p); break;
+        case 12: mM_ksplit<12,P><<<grid, block, 0, st>>>(p); break;
     }
 }
 template<int P> void run_m1(ParamsM& p, hipStream_t st) {
