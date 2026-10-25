@@ -182,6 +182,25 @@ def _register_act(_env_set, _on_gfx1030) -> None:
               "present) -> stock act path.", flush=True)
 
 
+
+
+def _register_gdn_decode(_env_set, _on_gfx1030):
+    """0.9.7 GDN decode: replace both decode Triton kernels (causal_conv1d_update
+    + fused_recurrent_gated_delta_rule_packed_decode) with two gfx1030 kernels
+    (conv grid (D/64,B) one-thread-per-channel + recurrence grid B*HV
+    register-resident 16-lane row-groups — coalesced float4 state, no LDS) via a
+    CUDA-key torch.library override of qwen_gdn_attention_core. TP-generic (D +
+    v-offset derived at runtime from H/K/HV/V; conv_b=None -> 0.0 bias).
+    Pure-decode only; prefill/spec/use_aiter/shape-miss -> delegate to stock."""
+    try:
+        from alu_attn import gdn_decode as _g
+    except Exception as e:
+        print("[alu-attn] GDN decode: part import failed (%r) -> stock GDN "
+              "decode." % (e,), flush=True)
+        return False
+    return _g.install_gdn_decode_hook(_env_set, _on_gfx1030)
+
+
 def register_alu_plugins() -> None:
     """The base wheel's general_plugins EP (no-arg callable)."""
     helpers = _platform()
@@ -193,6 +212,7 @@ def register_alu_plugins() -> None:
     _register_norm(_env_set, _on_gfx1030)
     _register_gdn_prefill(_env_set, _on_gfx1030)
     _register_act(_env_set, _on_gfx1030)
+    _register_gdn_decode(_env_set, _on_gfx1030)
 
 
 # Alias so the EP can point at either name.
