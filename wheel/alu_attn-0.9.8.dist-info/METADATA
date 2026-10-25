@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: alu_attn
-Version: 0.9.7
+Version: 0.9.8
 Summary: Linux/ROCm FlashAttention HIP kernels for RDNA2/gfx1030
 
 Tier-2: official vLLM platform plugin (vllm.platform_plugins). On
