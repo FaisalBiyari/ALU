@@ -150,7 +150,18 @@ def _make_alu_class():
         def forward_native(self, q, k, v, g, beta, initial_state,
                            output_final_state, cu_seqlens=None,
                            chunk_indices=None, chunk_offsets=None,
-                           use_qk_l2norm_in_kernel=True, core_attn_out=None):
+                           use_qk_l2norm_in_kernel=True, core_attn_out=None,
+                           aiter_prefill_metadata=None):
+            # vLLM 0.32.0 added aiter_prefill_metadata (aiter_flydsl prefill
+            # backend; None on 0.31.0 and on the default backend). The ALU
+            # kernel does not consume it: delegate to stock when present.
+            if aiter_prefill_metadata is not None:
+                return super().forward_native(q, k, v, g, beta, initial_state,
+                                              output_final_state, cu_seqlens,
+                                              chunk_indices, chunk_offsets,
+                                              use_qk_l2norm_in_kernel,
+                                              core_attn_out,
+                                              aiter_prefill_metadata)
             if gate_ok(q, k, v, g, beta, initial_state, cu_seqlens,
                        use_qk_l2norm_in_kernel) and _get_ext() is not None:
                 return alu_gdn_hybrid(q, k, v, g, beta, initial_state,

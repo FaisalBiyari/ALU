@@ -221,7 +221,9 @@ class AluAttentionImpl(TritonAttentionImpl):
         if self.attn_type != AttentionType.DECODER:
             return "only decoder self-attention is supported"
 
-        if meta.use_cascade:
+        # vLLM 0.32.0 removed the use_cascade field from TritonAttentionMetadata
+        # (cascade folded into the builder). getattr keeps 0.31 + 0.32 both safe.
+        if getattr(meta, "use_cascade", False):
             return "cascade attention is not supported"
 
         if not isinstance(meta.causal, bool) or not meta.causal:
