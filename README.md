@@ -1,29 +1,29 @@
-# ALU-Attention 0.9.10 — weight-stationary mid-M GEMM M=13..24 (gfx1030)
+# ALU-Attention 0.9.13 — from-scratch 1-stage remote-read AR "v7b" (gfx1030)
 
-General wheel (0.9.10) = 0.9.9 with the weight-stationary GEMM extended from
-M=2..12 (smallm_ext) up to M=13..24 (new alu_attn/midsm_ext). Installs with stock
-vLLM via official extension points only (zero monkey-patches). gfx1030 default-on;
-OFF via ALU_DISABLE / ALU_DISABLE_GEMM.
+General wheel (0.9.13) = 0.9.12 with the Quick-Reduce AR kernel replaced by
+v7b: 1-stage remote-read all-reduce (per block: local copy -> 1 release flag
+-> remote-read all peers' slots + v_pk_add_f16 reduce -> local write),
+512 threads/block, parity ping-pong (graph-replay safe, end-barrier-free).
+Installs with stock vLLM via official extension points only. gfx1030
+default-on; OFF via ALU_DISABLE / ALU_DISABLE_QUICK_REDUCE.
 
-## 0.9.10 change: midsm_ext kernel (M=13..24)
-Same proven weight-stationary design as smallm_ext (one 32-wide wave per OUTPUT ROW
-computes ALL M dot-products in one pass, reading the weight ONCE), with the M
-dispatch extended to 13..24 (all instantiated). fp16 in/out, fp32 accumulate,
-P in {1,2,4}.
-  export: midsm_ext.midsm_mm(W[N,K] fp16, X[M,K] fp16, M, N, K, P) -> [M,N] fp16
-Sources: alu_midsm.hip (kernel, M templated 13..24), alu_midsm_ext.hip (pybind).
+## Why v7b
+- v5 (0.9.12) pushed data with REMOTE fabric stores = 3.2x slower direction
+  on this box (measured). Stock vLLM 1-stage (local writes + remote reads)
+  is the fastest AR on the box.
+- v7 = that structure from scratch on v5's proven IPC/parity plumbing.
+- v7b = v7 at 512 threads (stock's geometry) = the remote-read MLP fix.
 
-## Verified (2026-10-25, gfx1030 W6800X x4)
-- Correctness: rel-err 3.3e-4..7.6e-4 (fp16-correct), 0 NaN, ALL M=13..24 x all 6
-  Qwen3.8-27B TP4 shapes (midsm_13_24.py + midsm_ptable.py).
-- P-table: P=1 wins all 6 shapes at every M=16..24 (1.32x-3.83x vs F.linear).
-  M=13/14/15 are the design's occupancy cusp (shape-dependent P optimum, no clean
-  single P; M=14 qkv is a 5% loss either way).
-- => The Qwen3.8 add-on (0.9.8) routes M=16..24 -> midsm(P=1); M=13..15 + M=25..127
-  stay on stock F.linear (documented boundary, not a shipped loss).
-- Closes the 13-40 concurrency decode path's low half (M=16..24), which was the last
-  stock-GEMM range in the MTP:0 decode dispatch before this.
+## Verified (2026-10-27, gfx1030 W6800X x4, Qwen3.8-27B)
+- Isolated 4-way (correctness PASS vs NCCL 12 sizes; b2b-300 PASS):
+  10KB: v7b 8.20us | v5 11.64 | prior-stack-kernel 9.69 | stock(in-harness) 18.25.
+  v7b = 1.42x v5, 1.18x prior-stack, fastest at every size 2KB-160KB.
+- E2E ruler APC-off MTP-off mode:3 max-seqs 3 (2 runs) vs 0.9.11 stock-CA bar:
+  1K 30.877/30.902 (bar 30.868)  2K 30.801/30.817 (bar 30.785)
+  4K 30.658/30.669 (bar 30.642)  8K 30.236/30.243 (bar 30.224)
+  => GOAL MET: >= bar at all four contexts, both runs.
+- prior-stack kernel byte-identical (a3f6706a) still bundled as vllm031 (env-switchable).
 
 ## Install
-  pip install wheel/alu_attn-0.9.10-cp313-cp313-linux_x86_64.whl
-Wheel sha256: 3e3cc41ee9f1ac32a5021840922f13b2dbe5d3198df99ffe3dd4252cfdf8b23d
+  pip install wheel/alu_attn-0.9.13-cp313-cp313-linux_x86_64.whl
+Wheel sha256: 6edf5bcd6d1bfd69fc75ca0e8e885b46c18b03f7e1ed4cf8c1661ea77ed28f3c
