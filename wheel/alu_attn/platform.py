@@ -58,6 +58,7 @@ _BASE_PARTS = ("BACKEND", "QUICK_REDUCE", "CUSTOM_AR", "TRITON_PIN")
 # the ALU engine _C is ABI-stable (no map needed). On no match, QuickReduce is
 # disabled (logged) and everything else stays active.
 _QR_SO_MAP = {
+    "0.32": "qr_gfx1030_vllm032.so",
     "0.31": "qr_gfx1030_vllm031.so",
     "0.30": "qr_gfx1030_vllm030.so",
     "0.29": "qr_gfx1030_vllm029.so",
