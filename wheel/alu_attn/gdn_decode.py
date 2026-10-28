@@ -158,10 +158,49 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
             b = b_or_ba[:n]
             a = a_or_z_out[:n]
             co = core_attn_out[:n]
-            # Verified 14-arg signature (matches the passing oracle):
-            # (mixed, a, b, A_log, dt_bias, conv_w, conv_b, conv_state,
-            #  ssm_state, state_idx, out, H, HV, scale). a BEFORE b. The
-            # wrapper reads conv_state strides itself (do NOT pass them).
+            # ---- 0.9.14: NON-FUSED v4 route (fp32-native, DEFAULT) ----
+            # gdn_decode_fused (14-arg) is fp16-ONLY (__half* ssm_state), but the
+            # in-server GDN SSM state is fp32 (mamba mgr upcast) -> it corrupts
+            # the state from decode step 2 (repetition loop). alu_attn._C
+            # .gdn_dec_v4 (stock conv + sync-free recurrence) is fp32-NATIVE
+            # (shim requires fp32) and is verified bit-close to stock at the
+            # production per-rank shape (iso7: state 1.2e-7, out<=1.5e-5, 0 NaN).
+            # Default-ON via ALU_GDN_DECODE_NONFUSED (unset/1); =0 forces the
+            # legacy fused path (which then requires an fp16 SSM state).
+            import os as _os
+            _v4 = None
+            if _os.environ.get("ALU_GDN_DECODE_NONFUSED", "1") != "0":
+                try:
+                    from alu_attn import _C as _alu_C
+                    _v4 = _alu_C.gdn_dec_v4
+                except Exception:
+                    _v4 = None
+            if _v4 is not None:
+                # causal_conv1d_update lives in ops/causal_conv1d (NOT
+                # mamba_utils on 0.32.0); import from the GDN layer module
+                # which re-exports it (same path the add-on class uses).
+                from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
+                    causal_conv1d_update)
+                mixed_c = causal_conv1d_update(
+                    mixed, cs, cw, self.conv1d.bias, self.activation,
+                    conv_state_indices=idx, validate_data=False)
+                _outbuf = co[:n].unsqueeze(1)
+                _v4(mixed_c, a, b, self.A_log, self.dt_bias,
+                    ss, idx, _outbuf, float(Kd ** -0.5))
+                _engaged += 1
+                if _engaged == 1:
+                    print("[alu-attn] gdn_dec_v4 (NON-FUSED, fp32-native) kernel "
+                          "ACTIVE — first pure-decode call (layer=%s, H=%d HV=%d "
+                          "K=V=128, ssm_state=%s)" % (
+                              getattr(self, "prefix", "?"), H, HV,
+                              ss.dtype), flush=True)
+                return None
+            # ---- legacy fused path (ALU_GDN_DECODE_NONFUSED=0, or no v4) ----
+            # NOTE: requires an fp16 SSM state (--mamba-ssm-cache-dtype float16);
+            # with the default fp32 state it corrupts output.
+            # 14-arg fused signature (a BEFORE b): (mixed, a, b, A_log, dt_bias,
+            #  conv_w, conv_b, conv_state, ssm_state, state_idx, out, H, HV,
+            #  scale). The wrapper reads conv_state strides itself.
             ext.gdn_decode_fused(mixed, a, b, self.A_log, self.dt_bias, cw,
                                  self.conv1d.bias, cs, ss, idx, co, H, HV,
                                  float(Kd ** -0.5))
