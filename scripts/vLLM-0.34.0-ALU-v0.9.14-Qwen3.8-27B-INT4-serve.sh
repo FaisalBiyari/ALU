@@ -96,7 +96,7 @@ if "$VENV/bin/python" -c 'import alu_qwen3827' 2>/dev/null; then
   log "Qwen3.8 add-on (alu_qwen3827) present"
 else
   ADDON_WHL=""
-  for w in alu_qwen3827-0.9.9-py3-none-any.whl alu_qwen3827-0.9.8-py3-none-any.whl; do
+  for w in alu_qwen3827-0.9.10-py3-none-any.whl alu_qwen3827-0.9.9-py3-none-any.whl alu_qwen3827-0.9.8-py3-none-any.whl; do
     if [ -f "$SCRIPT_DIR/$w" ]; then ADDON_WHL=$w; break; fi
   done
   if [ -n "$ADDON_WHL" ]; then
