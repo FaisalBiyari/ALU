@@ -1,0 +1,33 @@
+# alu-qwen3827 (0.9.9)
+
+Optional **out-of-tree optimized Qwen3.8-27B** (`Qwen3_5ForConditionalGeneration`)
+add-on for the base `alu-attn` wheel. Tier-2: official vLLM extension points
+only, ZERO monkey-patching, no host vLLM file is ever modified.
+
+## What it does (gfx1030, only when the base alu-attn is active)
+- **GDN decode** — native `_C.gdn_dec` / `gdn_dec_v4` (validated vs stock Triton).
+- **GEMM** — split-N skinny GEMM on the FFN gate_up `(8704,5120)` N-cliff
+  (validated 3.3-4.7x on gfx1030; prefill-only, n>=128; else exact stock path).
+- **Model arch anchor** — `register_model("Qwen3_5ForConditionalGeneration", …)`
+  with a LOUD incompatibility guard (refuses on host-vLLM signature drift).
+
+## Scope notes
+- **GDN prefill (0.9.9, vLLM 0.34+)** — on 0.32 the prefill dispatch was a free
+  FLA function (no hook; the 0.9.8 add-on reported it as out of scope). On 0.34
+  it is a CustomOp (`ChunkGatedDeltaRule`) reachable via the OOT registry — and
+  the prefill ALU kernel already lives in the **base** wheel (0.9.4+: OOT
+  CustomOp swap grafting the `gdn_fwd_h_ext` kernel into the stock chunked
+  prefill). Precedence: the general (base) wheel owns the part; this add-on
+  **defers** and prints a truthful one-boot report (part gate state + predicted
+  base state). It registers no prefill OOT of its own: a competing or no-op OOT
+  would mask the base's kernel-backed OOT (the add-on's EP runs first).
+- Gated by class-name OOT swap is GLOBAL; every part re-checks policy + shape +
+  dtype at call time and delegates to the exact stock path when off.
+- **Policy**: `ALU_DISABLE` (master) + `ALU_DISABLE_GDN_DECODE` /
+  `ALU_DISABLE_GDN_PREFILL` / `ALU_DISABLE_GEMM`; `ALU_FORCE` /
+  `ALU_FORCE_*` for any-GPU. DISABLE wins over FORCE. One boot capability report.
+
+## Install
+Requires the base `alu-attn` wheel (already pulls torch). No vLLM pin — it is an
+optional vLLM plugin, never a hard dependency.
+`pip install alu-qwen3827-*.whl`
