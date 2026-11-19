@@ -30,11 +30,11 @@ def _import_stock_model():
 
 
 def _signature_check(stock_cls, stock_mod) -> list[str]:
-    """Detect stock/R2O drift that would make the optimized path unsafe.
+    """Detect stock/reference-stack drift that would make the optimized path unsafe.
 
     Returns a list of human-readable drift reasons (empty = compatible). The
     optimized GDN/GEMM dispatch assumes the stock ``QwenGatedDeltaNetAttention``
-    still exposes the same decode/prefill surface the R2O 0.11.1 delta targeted.
+    still exposes the same decode/prefill surface the reference 0.11.1 delta targeted.
     """
     reasons: list[str] = []
     try:

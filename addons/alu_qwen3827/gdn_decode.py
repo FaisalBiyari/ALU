@@ -13,14 +13,14 @@
 #   add-on only overrode _forward_core_decode_non_spec (the CUDA / aiter-
 #   unavailable path), which ROCm NEVER calls — so the ALU GDN decode was dead
 #   and stock's slower aiter Triton fused kernel ran instead (the ~30% gap vs the
-#   R2O reference, which ran ALU gdn_dec_v4). 0.9.3 adds the override of the
+#   reference stack, which ran ALU gdn_dec_v4). 0.9.3 adds the override of the
 #   method ROCm actually runs, so the validated ALU gdn_dec_v4 is reachable on
 #   stock. Both overrides share the same kernel + guards; every failing guard
 #   falls through to super() (bit-identical stock), so non-target boxes, ALU-
 #   disable, or unexpected shapes are unchanged.
 #
 # Both overrides route to the native ``_C.gdn_dec`` / ``_C.gdn_dec_v4`` kernel
-# (the validated R2O 0.11.1 delta, already present in the alu-attn base wheel —
+# (the validated reference 0.11.1 delta, already present in the alu-attn base wheel —
 # 0.9.3 adds no kernel, it only makes it reachable).
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ try:
 except Exception as _e:  # noqa: BLE001 - loud, never silent
     _logger.error("alu-qwen3827: _C.gdn_dec import FAILED: %r (GDN decode will use stock)", _e)
 
-# Which kernel to use when GDN decode is enabled. R2O validated "2" (= gdn_dec_v4,
+# Which kernel to use when GDN decode is enabled. The reference stack validated "2" (= gdn_dec_v4,
 # the sync-free v4). Default v4; falls back to v2 (gdn_dec) if v4 is absent.
 _PREF = "v4"
 
@@ -147,7 +147,7 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
         if z_out is not None and z_view is not None:
             z_out.copy_(z_view.reshape(z_out.shape))
 
-        # 2. Stock conv (identical to the non_spec / R2O path).
+        # 2. Stock conv (identical to the non_spec / reference-stack path).
         self_kv_cache = self.kv_cache
         from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
             is_conv_state_dim_first,
@@ -221,7 +221,7 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
         elif _NONSPEC_ACTIVE_N % 2048 == 0:
             _logger.info("alu-qwen3827: GDN non_spec decode ALU call count = %d", _NONSPEC_ACTIVE_N)
 
-        # --- exact stock body up to the dispatch point (mirrors R2O) ---
+        # --- exact stock body up to the dispatch point (mirrors the reference stack) ---
         non_spec_state_indices_tensor = attn_metadata.non_spec_state_indices_tensor  # noqa: E501
         self_kv_cache = self.kv_cache
         from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (

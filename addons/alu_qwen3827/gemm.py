@@ -11,7 +11,7 @@
 # wheel, built from ALU's own csrc — one-wave-per-(row,kslice), P-way in-block
 # K-split, 16B coalesced, fp32 accumulate). That kernel is host-AGNOSTIC (its
 # own .so, no dependency on any vLLM tree's _rocm_C), so the decode GEMM works
-# identically on stock 0.31.0, the R2O tree, or any other tree. The 0.9.1
+# identically on stock 0.31.0, the reference tree, or any other tree. The 0.9.1
 # host-kernel self-test (which REFUSED on stock because stock's 36MB _rocm_C
 # LLMM1 is wrong + wvSplitK crashes) is replaced by a self-test of the ALU
 # kernel itself — which is always correct on this model's shapes, so decode is
@@ -188,7 +188,7 @@ def _gemm_decode_impl(x, weight, bias):
         out = mod.skinny_mm(weight, x.reshape(-1).contiguous(), -1)      # [m] fp32
     else:
         # MTP-verify fallback: stacked single-row calls (P cached per shape).
-        # n==5 marginal on R2O parity -> keep stock for n==5 (refuse), as 0.9.1.
+        # n==5 marginal on reference-stack parity -> keep stock for n==5 (refuse), as 0.9.1.
         if n > 4:
             return None
         rows = [mod.skinny_mm(weight, x.reshape(-1, k_last)[i].contiguous(), -1)
