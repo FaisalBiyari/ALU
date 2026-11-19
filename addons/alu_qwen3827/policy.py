@@ -30,11 +30,28 @@ def _gfx1030() -> bool:
         return False
 
 
+def _base_state() -> tuple:
+    """(present, reason) for the base alu-attn wheel. One-shot per process
+    (the caller caches the whole capability dict).
+
+    0.9.9's report line "base alu-attn on" checked env-gates + gfx1030 only,
+    which read True even when the base wheel was not installed. 0.9.10 makes
+    this a real import check; the reason string keeps the report truthful
+    ("not installed" vs "ALU_DISABLE" vs on).
+    """
+    try:
+        import alu_attn  # noqa: F401
+        return True, ""
+    except Exception:  # noqa: BLE001
+        return False, "base wheel not installed"
+
+
 def resolve_addon_capability() -> dict:
     """Resolve the add-on capability for the current hardware.
 
     Returns a dict of part -> {"enabled": bool, "source": "wheel"|"host"|...}
     for the three add-on parts. The add-on is ON only when:
+      - the base alu-attn wheel is actually importable, AND
       - gfx1030 (or ALU_FORCE master), AND
       - the base wheel's master ALU_DISABLE is NOT set, AND
       - the part's own ALU_DISABLE_<PART> is NOT set.
@@ -45,12 +62,19 @@ def resolve_addon_capability() -> dict:
     gfx1030 = _gfx1030()
     master_disable = _env_int("ALU_DISABLE", "0") not in ("0", "")
     master_force = _env_int("ALU_FORCE", "0") not in ("0", "")
+    base_present, base_reason = _base_state()
 
     hw_active = gfx1030 or master_force
-    # Master off wins over everything (add-on cannot force against base off).
-    base_on = (not master_disable) and hw_active
+    # Master off wins over everything (add-on cannot force against base off);
+    # a missing base wheel means there is nothing for the parts to run on.
+    base_on = (not master_disable) and hw_active and base_present
+    if master_disable and base_present:
+        base_reason = "ALU_DISABLE master"
+    elif not hw_active and base_present:
+        base_reason = "not gfx1030 (ALU_FORCE unset)"
 
-    cap: dict = {"gfx1030": gfx1030, "base_on": base_on}
+    cap: dict = {"gfx1030": gfx1030, "base_on": base_on,
+                 "base_present": base_present, "base_reason": base_reason}
     for part in _ADDON_PARTS:
         dis = _env_int(f"ALU_DISABLE_{part}", "0") not in ("0", "")
         forc = _env_int(f"ALU_FORCE_{part}", "0") not in ("0", "")
@@ -69,10 +93,13 @@ def report_addon_capability() -> None:
     """One-boot add-on capability report (print-based; vLLM filters module
     INFO logs). Called from the add-on's general_plugins EP at import."""
     cap = resolve_addon_capability()
+    base_line = "  base alu-attn on: %s" % ("True" if cap["base_on"] else "False")
+    if cap["base_reason"]:
+        base_line += " (%s)" % cap["base_reason"]
     lines = ["====================================================================",
              "[alu-qwen3827] add-on capability report (alu-qwen3827 wheel)",
              "  GPU arch        : gfx1030 (gfx1030=%s)" % cap["gfx1030"],
-             "  base alu-attn on: %s" % cap["base_on"]]
+             base_line]
     for part in _ADDON_PARTS:
         lines.append("  %-14s %s [source: %s]"
                      % (part, "ON " if cap[part]["enabled"] else "off",
