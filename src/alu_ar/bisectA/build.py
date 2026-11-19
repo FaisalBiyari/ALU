@@ -1,6 +1,6 @@
 import os, setuptools
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension
-HERE = "/sync/github/ALU-Attention/0.9.12/src/alu_ar/bisectA"
+HERE = os.path.dirname(os.path.abspath(__file__))
 ext = CUDAExtension(
     name="qr_gfx1030_alu0912bisA",
     sources=[os.path.join(HERE, "alu_ar_gfx1030_v3.cu")],

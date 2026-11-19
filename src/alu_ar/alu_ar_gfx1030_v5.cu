@@ -2,8 +2,8 @@
 // ALU_AR v5 — from-scratch All-Reduce / Quick-Reduce for AMD gfx1030 (RDNA2)
 // over Infinity Fabric Link Bridge (IFLB / xGMI). ALU Platform kernel.
 //
-// Design (v4 line + the two R2O-recon findings that actually moved the needle):
-//   1) PARITY PING-PONG (R2O's cross-call scheme, made race-free):
+// Design (v4 line + the two reference-stack-recon findings that actually moved the needle):
+//   1) PARITY PING-PONG (the reference stack's cross-call scheme, made race-free):
 //      call N uses data region p = flag&1 and flag array p; call N+1 uses the
 //      other. A region is only overwritten by a call whose index has the SAME
 //      parity, i.e. two calls later — by then every rank's call-N spin has
@@ -12,10 +12,10 @@
 //      Strict-equality flag spins are therefore race-free, and the END
 //      barrier of v4 (3rd round-trip per block) is DELETED. Round-trips:
 //        mode0 (1-phase)      = 1 per block
-//        mode1 (2-shot)       = 2 per block   (== R2O's count)
-//      This also fixes the latent race R2O's own strict-equality design has
+//        mode1 (2-shot)       = 2 per block   (== the reference stack's count)
+//      This also fixes the latent race the reference stack's own strict-equality design has
 //      (its single flag array IS overwritten by the racing rank's next call).
-//   2) SMALLER TILE (8KB vs R2O's 32KB fixed): R2O serves a 10KB message with
+//   2) SMALLER TILE (8KB vs the reference stack's 32KB fixed): the reference stack serves a 10KB message with
 //      ONE 32KB-granularity block (256 threads, half idle, all work in one
 //      CU, 2 serialized round-trips). v5 splits the message into 8KB tiles
 //      -> 2 blocks run on 2 CUs in parallel, each with a shorter serialized
@@ -23,7 +23,7 @@
 //      parallelism matters.
 //   3) FENCE-FREE (v4nf finding): zero __threadfence_system — the uncached
 //      buffer + RELEASE/RELAXED atomics carry ordering (measured: identical
-//      latency to fenced; matches R2O's proven pattern).
+//      latency to fenced; matches the reference stack's proven pattern).
 //   4) v_pk_add_f16 packed reduce (gfx1030-native, 2 fp16 adds/lane).
 //
 // Buffer per rank (hipExtMallocWithFlags UNCACHED), W<=4 (this machine):
@@ -58,7 +58,7 @@ static constexpr int   kMaxWorld = 4;
 static constexpr int   MAX_N     = 200000;     // halves (400KB) >= wheel 320KB
 static constexpr int   KTHREADS  = 256;
 static constexpr int   GSTRIDE   = 8;
-static constexpr int   TILE_E    = 8192;       // halves = 16KB tile (2x smaller than R2O)
+static constexpr int   TILE_E    = 8192;       // halves = 16KB tile (2x smaller than the reference stack)
 static constexpr int   MAX_BLK   = (MAX_N + TILE_E - 1) / TILE_E;   // 25
 static constexpr int   KPAR      = 2;
 

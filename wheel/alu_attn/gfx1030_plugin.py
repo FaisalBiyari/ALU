@@ -5,16 +5,16 @@ Installed as a vLLM ``vllm.platform_plugins`` entry point
 model/platform init. This function:
 
   1. Detects gfx1030 (RDNA2) via the PyTorch/ROCm device arch.
-  2. Sets the full gfx1030-optimized env-var config that the R2O vLLM stack
+  2. Sets the full gfx1030-optimized env-var config that the reference vLLM stack
      reads at model-init time: GDN decode (ALU v4) + GDN prefill, the split-N
      GEMM / skinny / WVSPLITK hooks (1k-prefill 2.35x win), WIDE_UA, SPLITKV,
      the static-winner Triton pin, quick-reduce + custom all-reduce. Each var is
      applied ONLY if the user has not already set it, so manual overrides win.
   3. Points ``VLLM_ROCM_GFX1030_QUICK_REDUCE_SO`` at the quick-reduce ``.so``
-     bundled inside this wheel (drops the dependency on the R2O
+     bundled inside this wheel (drops the dependency on the reference
      ``experimental/gfx1030/quickreduce`` tree).
 
-On non-gfx1030 hardware the plugin is a no-op. On the R2O vLLM tree the
+On non-gfx1030 hardware the plugin is a no-op. On the reference vLLM tree the
 ALU_ATTN backend and its gfx1030 default are already registered in-tree; this
 plugin supplies the runtime env config + the bundled quick-reduce so the entire
 gfx1030 path activates from ``pip install alu-attn`` alone.
@@ -29,7 +29,7 @@ import os
 _logger = logging.getLogger("alu_attn.gfx1030_plugin")
 _CONFIGURED = False
 
-# The full gfx1030 runtime config. Values mirror the R2O 0.11.x canonical
+# The full gfx1030 runtime config. Values mirror the reference-stack canonical
 # serving env (ALU Attention Master Guide, section 1 item 7). Applied only when
 # the variable is not already present, so explicit user env always wins.
 _GFX1030_ENV = {
@@ -85,7 +85,7 @@ def _bundled_quickreduce_so():
 
 
 def _backend_already_registered():
-    """True if this vLLM build already knows the ALU_ATTN backend (R2O tree)."""
+    """True if this vLLM build already knows the ALU_ATTN backend (reference vLLM tree)."""
     try:
         from vllm.v1.attention.backends.registry import AttentionBackendEnum
         return hasattr(AttentionBackendEnum, "ALU_ATTN")

@@ -3,7 +3,7 @@
 // ALU Platform kernel (genuine from-scratch, ALU_AR_* labels).
 //
 // P2P-coherence recipe — matched to the proven-working model on this IFLB/IFB
-// hardware (W6800X-Duo, 4-GPU XGMI ring; verified against R2O's working path):
+// hardware (W6800X-Duo, 4-GPU XGMI ring; verified against the reference stack's working path):
 //   * Comm buffer allocated hipDeviceMallocUncached  -> no L1/L2, so P2P is
 //     coherent WITHOUT cache-bypass intrinsics. (This is the load-bearing piece:
 //     a plain hipMalloc buffer is cached -> peer flag writes go stale -> hang.)
@@ -19,7 +19,7 @@
 //     value, so the spin waits for the new value (a host-baked seq would re-pass
 //     on replay 2 and race). This is the "CUDA graph capture workaround".
 //
-// Topology = 1-phase all-to-all PUSH one-shot (my design; R2O uses 2-phase):
+// Topology = 1-phase all-to-all PUSH one-shot (my design; the reference stack uses 2-phase):
 //   per-rank uncached IPC buffer:
 //     [ recv : W*MAX_N uint16 ]  slot j = rank j's data (PUSHed by rank j)
 //     [ start: W uint32 ]        start[t] = peer t's data-arrived (peer writes, I spin local)
@@ -232,7 +232,7 @@ struct AluArComms {
         if (world>kMaxWorld || world==6 || (world%2!=0)) throw std::invalid_argument("ALU_AR: unsupported world size");
         max_size = qr_max_size.has_value()? qr_max_size.value() : (int64_t(1)<<31);
         ALU_AR_CHECK(hipSetDevice(rank),"hipSetDevice"); hipGetDevice(&rank);
-        // R2O's exact allocation: uncached -> P2P coherent without bypass intrinsics.
+        // the reference stack's exact allocation: uncached -> P2P coherent without bypass intrinsics.
         ALU_AR_CHECK(hipExtMallocWithFlags((void**)&local_buf, (size_t)TOTAL_BUF, hipDeviceMallocUncached),"hipExtMallocWithFlags(uncached)");
         ALU_AR_CHECK(hipMemset(local_buf,0,(size_t)TOTAL_BUF),"hipMemset");
     }

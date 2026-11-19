@@ -66,7 +66,7 @@ __device__ __forceinline__ static void buffer_store_dwordx4(
     int32x4_t data, int32x4_t srsrc, int32_t voffset, int32_t soffset, int32_t aux)
     __asm("llvm.amdgcn.raw.buffer.store.v4i32");
 
-// BufferResource: exact gfx1030 descriptor layout (matches R2O).
+// BufferResource: exact gfx1030 descriptor layout (matches the reference stack).
 union BufferResource {
     int32x4_t descriptor;
     struct { void* address; uint32_t range; uint32_t config; } _s;

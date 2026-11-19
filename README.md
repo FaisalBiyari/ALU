@@ -1,24 +1,228 @@
-# ALU-Attention 0.9.14 — GDN decode fp32-native (v4) routing (gfx1030)
+# ALU Platform
 
-General wheel (0.9.14) = 0.9.13 + ONE pure-Python change to
-alu_attn/gdn_decode.py: the pure-decode override now routes to stock
-causal_conv1d_update + alu_attn._C.gdn_dec_v4 (fp32-NATIVE) instead of
-gdn_decode_fused (fp16-only — it corrupted the fp32 in-server GDN SSM state
-on vLLM 0.32.0 -> repetition loop from token 2). The _C .so is
-BYTE-IDENTICAL to 0.9.13 (sha256 a1537caa...cc26ad): no HIP rebuild.
+**High-performance inference kernels for vLLM on AMD RDNA2 (gfx1030) GPUs.**
 
-Gate: ALU_GDN_DECODE_NONFUSED (unset/1 = v4, default; 0 = legacy fused path,
-which requires an fp16 SSM state). One-shot "gdn_dec_v4 (NON-FUSED,
-fp32-native) kernel ACTIVE" marker on first pure-decode call.
+ALU Platform is a set of pip-installable vLLM plugins that replace the stock
+attention, GEMM, GDN (linear attention), norm/activation, and all-reduce paths
+with purpose-built gfx1030 HIP kernels — on **unmodified, stock vLLM**. No vLLM
+fork, no source edits, no monkey-patching: only vLLM's official out-of-tree
+extension points are used. On gfx1030 hardware the ALU path is **on by default**;
+every component can be explicitly disabled or forced via environment variables,
+and a single boot capability report states exactly what is active and why.
 
-## Verified (2026-10-28, gfx1030 W6800X x4, Qwen3.8-27B, vLLM 0.32.0, TP4)
-- In-server: v4 ACTIVE 4/4 ranks (ssm_state=torch.float32, H=4 HV=12
-  K=V=128), 0 override errors, 3/3 greedy text smoke CLEAN (no loop).
-- Isolated (iso6/iso7, real Qwen3.8 weights, fp32 state, TP4 per-rank):
-  state max_abs 1.2e-7, out <= 1.5e-5, 0 NaN.
-- Pure-stock control (ALU_DISABLE_GDN_DECODE=1): clean text — corruption was
-  100% the ALU fused kernel, not a 0.32.0 regression.
+## Packages
 
-## Install
-  pip install wheel/alu_attn-0.9.14-cp313-cp313-linux_x86_64.whl
-Wheel sha256: abfcabbae0d1442a199f20b84381163dd5fb4683289748786f61cc214d5156ba
+| Package | Scope |
+|---|---|
+| `alu-attn` (this repository) | Base plugin, model-agnostic: ALU attention backend, GEMM kernel family, GDN decode/prefill kernels, fused RMSNorm, SwiGLU activation, QuickReduce + custom all-reduce. Works with any model vLLM supports. |
+| `alu-qwen3827` (optional, distributed alongside) | Add-on for Qwen3.8-27B-class models: shape-tuned GDN decode kernel, GEMM dispatch, optimized model class registration. |
+
+Priority rules: the wheel's components always take precedence over in-tree
+equivalents (an activated out-of-tree platform is chosen before any builtin
+platform; `register_model` overrides explicitly). The general wheel's parts take
+precedence over the add-on where both cover a path.
+
+## Requirements
+
+- AMD RDNA2 GPU, **gfx1030** (validated on 4× Radeon Pro W6800X and W6900X-class
+  nodes, tensor-parallel 1/2/4/8)
+- Linux + ROCm (torch with ROCm support)
+- **Python 3.13** (current wheels are cp313)
+- **vLLM 0.30.0 / 0.31.0 / 0.32.0** (ROCm builds). The ALU engine `_C` is
+  ABI-stable across these versions; the bundled QuickReduce `.so` is mapped per
+  vLLM ABI (`0.32 → qr_gfx1030_vllm032.so`, `0.31 → …vllm031`, `0.30 → …vllm030`,
+  `0.29 → …vllm029`). If no matching `.so` exists, QuickReduce is disabled with a
+  log line and every other component stays active.
+- Installing on a non-gfx1030 system **succeeds** (the plugin has no hard
+  vLLM dependency) and is a no-op: the platform factory returns `None` and the
+  host tree is left untouched.
+
+## Installation
+
+```sh
+# 1) base plugin (any model)
+pip install --no-deps alu_attn-0.9.14-cp313-cp313-linux_x86_64.whl
+
+# 2) optional add-on (Qwen3.8-27B-class models only)
+pip install --no-deps alu_qwen3827-0.9.8-py3-none-any.whl
+```
+
+- `--no-deps` is intentional: the plugin declares no version pin against vLLM so
+  installation always succeeds; compatibility is handled at runtime (platform
+  inheritance, ABI map, capability report).
+- Wheel sha256 (build of record, this repository):
+  `alu_attn-0.9.14-cp313-cp313-linux_x86_64.whl`
+  = `abfcabbae0d1442a199f20b84381163dd5fb4683289748786f61cc214d5156ba`
+- Verify after install:
+
+```sh
+python -c "import vllm, alu_attn; print(vllm.__version__, alu_attn.__version__)"
+```
+
+  Then boot a server and check the boot log for the ALU capability report
+  (one line per component: ON/OFF, source, reason) and the per-component
+  "kernel ACTIVE" markers on first use.
+
+## How it works
+
+### Extension points (official only)
+
+1. **`vllm.platform_plugins` → `alu_attn.platform:platform_qualname`**
+   Loaded while vLLM is still importing, so this module is pure Python and never
+   imports vLLM (a circular import would silently drop the plugin). It detects
+   gfx1030 via torch device properties, resolves the control variables, and
+   returns the qualname `alu_attn.alu_platform.ALUPlatform`. vLLM selects an
+   out-of-tree platform **before** any builtin platform; returning `None`
+   (non-gfx1030 or disabled) falls through to stock detection.
+2. **`ALUPlatform(RocmPlatform)`** inherits the host's ROCm platform — methods we
+   don't override keep working as vLLM evolves. Overridden:
+   - `get_attn_backend_cls` → the wheel's `AluAttentionBackend`
+     (an explicit `--attention-backend` flag always wins over the wheel default)
+   - `get_device_communicator_cls` → `AluCommunicator` (the all-reduce router)
+   - `use_custom_allreduce` → `True` when the custom-AR part is enabled
+   - `check_and_update_config` → sets the stock variable
+     `VLLM_TRITON_FORCE_FIRST_CONFIG=1` (only if the user hasn't set it)
+3. **`vllm.general_plugins` → `alu_attn.plugin:register_alu_plugins`**
+   Runs after `import vllm` completes. Registers the out-of-tree kernel
+   replacements — fused add+RMSNorm, SwiGLU activation, GDN prefill (fwd_h),
+   general GDN decode — and the wheel-first Triton static winners. The parts are
+   **independent**: the master gate plus one sub-variable per part.
+4. **Add-on entry point** (`alu_qwen3827.plugin:register_addon_plugins`):
+   registers the optimized Qwen3.8 model class via the official `register_model`
+   API, the layer-level GDN decode swap, and the `vllm.alu_rocm_gemm` opaque
+   custom op (one FX graph node → torch.compile-safe in all compile modes).
+
+### All-reduce router
+
+`AluCommunicator.all_reduce` routes by message size: **QuickReduce (native ALU
+kernel, ~7 µs) for messages ≤ 327,680 bytes, RCCL above**. It intercepts before
+the stock custom all-reduce, which has a known gfx1030 L2-coherency defect
+(direct peer reads of graph-registered intermediates can observe stale data →
+corrupted logits → repetition loops). The verified QuickReduce regime (FP
+quantization, fp16 kernels, dtype-aware casting) is wired in code, not via
+environment variables.
+
+### Kernels (built from scratch for gfx1030, prebuilt `.so` in the wheel)
+
+- **Attention** — custom decode (`_C.dec`), paged decode (`fd_partial` /
+  `fd_combine`), prefill (`fa_forward_phase80_d256`)
+- **GEMM** — `m1_ksplit` split-K (M=1), weight-stationary small-M (M=2..12,
+  reads the weight once for all M tokens), mid-M weight-stationary (0.9.10
+  line), prefill N-cliff split (2×N decomposition of the FFN gate_up shape)
+- **GDN** — decode v4 (fp32-native recurrent state update; the 0.9.14
+  correctness fix), prefill chunked fwd_h
+- **Norm / activation** — fused add+RMSNorm (`fused_norm_k`, 7–8× vs the
+  compiler-generated path), SwiGLU (`alu_silu_and_mul_kernel`)
+- **All-reduce** — ALU_AR v7b custom AR (one-phase all-to-all push, parity
+  ping-pong, fence-free) + QuickReduce per vLLM ABI
+
+### Behavior guarantees
+
+- **Never breaks the host tree.** Every swap is a registry insert or an official
+  override; a part that fails to register logs OFF and the stock path runs.
+  Nothing is monkey-patched after import.
+- **Default-on, explicit-off.** On gfx1030 the full path is active by default;
+  there is no detection-based step-aside and no silent deactivation.
+- **Loud, never silent.** One capability report per boot lists every component,
+  its state, its source (`wheel`), and the reason for anything skipped. Version
+  drift or ABI mismatches are reported as errors/warnings, not no-ops.
+- **Win-or-keep-stock.** A kernel is only shipped when it beats its stock
+  counterpart, verified three ways: against the stock kernel, against an
+  independent fp32 reference, and a constant-input trap (catches silent
+  no-ops/NaNs). Where the ALU kernel loses (e.g. large-M prefill GEMM), the
+  stock path is kept and the boundary is documented.
+
+## Configuration (environment variables)
+
+All variables are optional. Any of `1/true/yes/on` counts as set; unset =
+default. On gfx1030 the default is **ON for every part**; `ALU_FORCE`/
+`ALU_FORCE_*` can turn a part on on **any** GPU (where no compiled binary exists
+for the arch, the capability report says exactly why — never a silent no-op).
+Where both FORCE and DISABLE are set for the same part, **DISABLE wins**.
+
+**Master gates (both packages):**
+
+| Variable | Effect |
+|---|---|
+| `ALU_DISABLE` | Off the entire plugin: the platform factory returns `None` and vLLM runs exactly as stock. Note: on stock vLLM the ALU platform also carries a gfx1030 boot fix (a cutlass family-capability false positive) — for "stock attention, everything else on" A/B runs use `ALU_DISABLE_BACKEND=1` instead. |
+| `ALU_FORCE` | Force the full ALU path ON regardless of detected GPU. |
+
+**Base-wheel parts (`alu-attn`):**
+
+| Variable pair | Component | Fallback when off |
+|---|---|---|
+| `ALU_DISABLE_BACKEND` / `ALU_FORCE_BACKEND` | ALU attention backend (decode/prefill/paged) | host platform's stock backend |
+| `ALU_DISABLE_QUICK_REDUCE` / `ALU_FORCE_QUICK_REDUCE` | native QuickReduce all-reduce (≤ 327,680 B) | custom AR / RCCL |
+| `ALU_DISABLE_CUSTOM_AR` / `ALU_FORCE_CUSTOM_AR` | custom all-reduce (ALU_AR) | RCCL |
+| `ALU_DISABLE_TRITON_PIN` / `ALU_FORCE_TRITON_PIN` | wheel-first Triton static winners (`VLLM_TRITON_FORCE_FIRST_CONFIG=1`) | stock Triton autotune |
+| `ALU_DISABLE_NORM` / `ALU_FORCE_NORM` | fused add+RMSNorm kernel | stock norm |
+| `ALU_DISABLE_ACT` / `ALU_FORCE_ACT` | from-scratch SwiGLU kernel | stock activation |
+| `ALU_DISABLE_GDN_PREFILL` / `ALU_FORCE_GDN_PREFILL` | GDN prefill fwd_h kernel | stock chunked prefill |
+| `ALU_DISABLE_GDN_DECODE` / `ALU_FORCE_GDN_DECODE` | general GDN decode kernels (conv + recurrence; TP 1/2/4/8; for GDN models without the add-on) | stock GDN decode |
+
+**Add-on parts (`alu-qwen3827`, Qwen3.8-27B-class only):**
+
+| Variable pair | Component | Fallback when off |
+|---|---|---|
+| `ALU_DISABLE_GDN_DECODE` (add-on) / `ALU_FORCE_GDN_DECODE` | Qwen3.8 GDN decode kernel v4 (fp32-native) | general-wheel / stock path |
+| `ALU_DISABLE_GEMM` / `ALU_FORCE_GEMM` | Qwen3.8 GEMM dispatch (skinny M=1, small-M M=2..12, prefill N-cliff split) | stock GEMM |
+
+Known limitation: the general-wheel and add-on GDN-decode parts share the
+`ALU_DISABLE_GDN_DECODE` name and are not independently toggleable.
+
+**Runtime toggles (not policy variables):**
+
+| Variable | Effect |
+|---|---|
+| `ALU_GDN_DECODE_NONFUSED` | 0.9.14+ GDN decode routing. Default (`unset`/`1`): non-fused fp32-native v4 (the shipped correctness path). `0`: legacy fused decode path (requires an fp16 SSM state). |
+| `ALU_DISPATCH_DEBUG` | `1` = per-rank dispatch counters in the log (runtime proof of kernel engagement). Debug aid only; does not change behavior. |
+
+**Legacy in-tree configuration.** The wheel also bundles a legacy plugin module
+(`alu_attn.gfx1030_plugin`) for modified vLLM builds that read the
+`VLLM_ROCM_GFX1030_*` configuration family (GDN dispatch, GEMM hooks, attention
+tunings, QuickReduce selection). Stock vLLM has none of these variables, and the
+current plugin code neither sets nor reads them — on stock vLLM all activation
+is wired in code by the platform class.
+
+## Repository layout
+
+- `wheel/` — the `alu_attn` 0.9.14 package exactly as shipped (Python sources +
+  prebuilt gfx1030 `.so` files), the dist-info, and the wheel artifact
+- `src/alu_ar/` — the custom all-reduce kernel development line (v1 → v7b,
+  one-phase push / hypercube / parity ping-pong designs) with its build
+  scripts; `qr_gfx1030_vllm032.so` is the shipped vLLM-0.32 AR
+- root `alu_midsm*.hip` — mid-M weight-stationary GEMM kernel (0.9.10 line)
+
+## Release history (git tags)
+
+| Tag | Date | Highlights |
+|---|---|---|
+| 0.6.0 | 2026-10-04 | FlashAttention HIP kernels for RDNA2 (gfx1030) |
+| 0.6.2 | 2026-10-05 | vLLM adapter MTP support (KV-shared draft layers) |
+| 0.7.1 | 2026-10-13 | FlashAttention kernels (nsplit schedule, verified rebuild) |
+| 0.8.0 / 0.8.5 | 2026-10-19 | GDN decode primitive line; gdn_prefill v3 kernels (≈2× Triton); GEMM/skinny hooks |
+| 0.8.6 / 0.9.2 | 2026-10-20 | Tier-1 vLLM platform plugin for gfx1030 (env-config + bundled QuickReduce) |
+| 0.9.1 | 2026-10-21 | Tier-2 out-of-tree platform + add-on baseline (official extension points only) |
+| 0.9.3 | 2026-10-24 | Fused RMSNorm + GEMM custom-op wrap (torch.compile-safe in all modes) |
+| 0.9.4 | 2026-10-24 | GDN prefill fwd_h kernel (out-of-tree CustomOp) |
+| 0.9.5 | 2026-10-24 | From-scratch SwiGLU activation kernel |
+| 0.9.7 | 2026-10-25 | GDN decode v3 (coalesced conv + register-resident recurrence) — beats stock in-server; TP 1/2/4/8; weight-stationary small-M GEMM (M=2..12) |
+| 0.9.10 | 2026-10-25 | Mid-M weight-stationary GEMM (M=13..24) |
+| 0.9.11 | 2026-10-26 | vLLM 0.32.0 compatibility (byte-identical `.so` set to 0.9.10) |
+| 0.9.12 | 2026-10-27 | From-scratch ALU_AR v5 QuickReduce; enables custom AR on vLLM 0.32 |
+| 0.9.13 | 2026-10-27 | One-stage remote-read AR v7b (512 threads) |
+| 0.9.14 | 2026-10-28 | GDN decode routed to non-fused v4 (fp32-native) — fixes vLLM 0.32.0 state corruption (fused kernel was fp16-only vs the fp32 in-server SSM state). `_C` byte-identical to 0.9.13. |
+
+## Validation discipline
+
+Every kernel ships only after: three-way numerical verification (stock kernel +
+independent fp32 reference + constant-input trap) at all supported tensor-
+parallel sizes; in-server engagement proof (kernel names present in the GPU
+profiler trace, per rank, with zero fallback warnings); end-to-end benchmarking
+against the stock-vLLM baseline at 1k/64k/245k contexts; and a clean boot with
+the capability report reviewed. Where a from-scratch kernel cannot beat stock
+(documented boundary, e.g. large-M prefill GEMM), the stock path is retained.
+
+## License
+
+Source files carry `SPDX-License-Identifier: Apache-2.0` headers.
