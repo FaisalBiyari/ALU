@@ -95,10 +95,14 @@ esac
 if "$VENV/bin/python" -c 'import alu_qwen3827' 2>/dev/null; then
   log "Qwen3.8 add-on (alu_qwen3827) present"
 else
-  if [ -f "$SCRIPT_DIR/alu_qwen3827-0.9.8-py3-none-any.whl" ]; then
-    log "installing Qwen3.8 add-on wheel from the package"
+  ADDON_WHL=""
+  for w in alu_qwen3827-0.9.9-py3-none-any.whl alu_qwen3827-0.9.8-py3-none-any.whl; do
+    if [ -f "$SCRIPT_DIR/$w" ]; then ADDON_WHL=$w; break; fi
+  done
+  if [ -n "$ADDON_WHL" ]; then
+    log "installing Qwen3.8 add-on wheel from the package ($ADDON_WHL)"
     "$VENV/bin/pip" install --no-deps --force-reinstall \
-      "$SCRIPT_DIR/alu_qwen3827-0.9.8-py3-none-any.whl" >/dev/null \
+      "$SCRIPT_DIR/$ADDON_WHL" >/dev/null \
       || log "WARN: add-on install failed (continuing with the general wheel only)"
   else
     log "NOTE: Qwen3.8 add-on wheel not found next to this script (general wheel only)"
