@@ -3,13 +3,13 @@
 // AMD gfx1030 (RDNA2) over Infinity Fabric Link Bridge (IFLB / xGMI).
 // ALU Platform kernel (genuine from-scratch, ALU_AR_* labels).
 //
-// Design rationale (from prior-stack 0.11.1 recon + v1/v2/v3 measurements on this box):
+// Design rationale (from reference-stack recon + v1/v2/v3 measurements on this box):
 //   * The decode AR band (10KB..123KB for Qwen3.8 TP4, M=1..12) is LATENCY
-//     bound, not bandwidth bound: prior-stack measures 9.5us at 10KB where pure IFLB
-//     store time is <1us. Two serialized flag round-trips (prior-stack's two-shot)
+//     bound, not bandwidth bound: the reference stack measures 9.5us at 10KB where pure IFLB
+//     store time is <1us. Two serialized flag round-trips (the reference stack's two-shot)
 //     dominate. => 1-phase (single round-trip) wins up to the point where its
 //     extra remote volume (3x tile vs 1.5x tile) costs more than one RTT.
-//   * CROSS-CALL SAFETY (the bug prior-stack's kernel has): recv slots are shared
+//   * CROSS-CALL SAFETY (the bug the reference stack's kernel has): recv slots are shared
 //     across calls; a fast rank's next call can overwrite a lagging peer's
 //     still-read data. v4 fixes it with an end-flag published after all
 //     shared-slot reads, and a GATE-IN spin at the START of the next call

@@ -2,7 +2,7 @@
 # gfx1030 GDN chunked-prefill kernels.
 #
 # WHY the wheel supplies this: stock vLLM's VLLM_TRITON_FORCE_FIRST_CONFIG
-# installs a first-VALID-config Autotuner.run with NO winner table. The prior-stack
+# installs a first-VALID-config Autotuner.run with NO winner table. The reference
 # tree adds a 6-kernel static-winner table inside that same host file. The
 # wheel achieves the same outcome wheel-first: it installs its OWN
 # Autotuner.run at the SAME sanctioned control point vLLM itself uses
@@ -17,7 +17,7 @@
 #     config in the list signature-matches (kwargs + num_warps + num_stages),
 #     that config is tried FIRST. Mismatch (0 or >1 matches) -> loud WARNING
 #     + stock first-valid order preserved. Never a wrong config, never silent.
-#   * The 6 winner entries are prior-stack 0.11.x MEASURED tuning data (their
+#   * The 6 winner entries are reference-stack MEASURED tuning data (their
 #     gfx1030 GDN prefill campaign) — data, not code. The mechanism below is
 #     original and strictly simpler (no cross-process cache, no pre_hook
 #     divergence path beyond stock's own).
@@ -36,7 +36,7 @@ _logger = logging.getLogger("alu_attn.triton_winners")
 
 _installed = False
 
-# BEGIN gfx1030 GDN static winners — prior-stack 0.11.x MEASURED values (vLLM 0.30
+# BEGIN gfx1030 GDN static winners — reference-stack MEASURED values (vLLM 0.30
 # Module 04). Matched by CONFIG IDENTITY (kwargs+warps+stages), never by list
 # index: vLLM 0.31 may carry multiple same-name kernels with differently sized
 # config lists.
@@ -174,6 +174,6 @@ def install_winners() -> bool:
     _installed = True
     print("[alu-attn] TRITON_PIN winners installed [source: wheel] — "
           "first-valid + %d static GDN prefill winners "
-          "(prior-stack-measured, config-identity matched)."
+          "(reference-stack-measured, config-identity matched)."
           % len(_GFX1030_GDN_STATIC_WINNERS), flush=True)
     return True

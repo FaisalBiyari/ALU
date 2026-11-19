@@ -7,7 +7,7 @@ inherited untouched) and adds ONE thing: the gfx1030 QuickReduce path using the
 bundled ``qr_gfx1030_vllmXXX.so``.
 
 The gfx1030 QuickReduce logic (external-.so loader, arch gate, measured TP4
-size router QUICK<=327680B / RCCL above, dispatch) is the verified prior-stack 0.11.1
+size router QUICK<=327680B / RCCL above, dispatch) is the verified reference stack
 implementation — see ``alu_attn/quickreduce/quick_all_reduce.py`` (a
 parameter-driven copy; the wheel never reads VLLM_ROCM_GFX1030_* env vars,
 activation is passed in from ``resolve_capability()``).
@@ -31,7 +31,7 @@ from alu_attn.quickreduce.quick_all_reduce import QuickAllReduce as _AluQuickAll
 
 logger = init_logger(__name__)
 
-# Measured TP4 FP16 router boundary on the gfx1030 XGMI clique (prior-stack-verified):
+# Measured TP4 FP16 router boundary on the gfx1030 XGMI clique (reference-stack-verified):
 # QUICK <= 327680 bytes; RCCL above the boundary.
 _QR_BOUNDARY_BYTES = 327680
 
@@ -104,7 +104,7 @@ class AluCommunicator(_HostCudaCommunicator):
                 out = qr_comm.quick_all_reduce(input_)
                 assert out is not None
                 return out
-            # Measured complement: RCCL above the boundary (mirrors prior-stack).
+            # Measured complement: RCCL above the boundary (mirrors the reference stack).
             pynccl_comm: PyNcclCommunicator | None = getattr(self, "pynccl_comm", None)
             if pynccl_comm is None or pynccl_comm.disabled:
                 out = input_.clone()

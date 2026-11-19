@@ -47,7 +47,7 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
         deep_gemm, ...); several of them `import cutlass` (CUDA-only) and
         crash on ROCm.
 
-        prior-stack fixes this in-tree by guarding those call sites with is_cuda();
+        the reference stack fixes this in-tree by guarding those call sites with is_cuda();
         Tier-2 must not edit the host tree, so the false positive is
         suppressed here, at the platform extension point. ALUPlatform is
         definitively ROCm (it only activates on gfx1030), so any NVIDIA

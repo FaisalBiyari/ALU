@@ -4,12 +4,12 @@
 //
 // Evolution:
 //   v1: 1 workgroup, 1-phase all-to-all PUSH + reduce.
-//       Wins prior-stack at <=8KB; latency-bound (256 threads) at >=16KB.
+//       Wins the reference stack at <=8KB; latency-bound (256 threads) at >=16KB.
 //   v2: multi-block (13), 1-phase all-to-all per block, per-block flags.
 //       Fixed v1's large-size latency, but all-to-all = W-1=3 remote pushes
 //       per block per call: 3x the message volume of a ring, and the
 //       off-diagonal (cross-Duo-card) IFLB paths are the slow links.
-//   v3: 2-PHASE HYPERCUBE (my design; same O(W-1) message count as prior-stack's
+//   v3: 2-PHASE HYPERCUBE (my design; same O(W-1) message count as the reference stack's
 //       ring, but phases are concurrent and symmetric — no sequential ring
 //       steps). Each rank pushes to exactly ONE partner per phase and
 //       receives from exactly ONE partner, then sums locally.

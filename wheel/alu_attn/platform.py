@@ -14,11 +14,11 @@ This module holds:
   * the one loud boot capability report,
   * the zero-arg entry-point factory :func:`platform_qualname`.
 
-POLICY (Faisal 10-20): gfx1030 = full path ON by default; nothing changes
+POLICY (2026-10-20): gfx1030 = full path ON by default; nothing changes
 automatically — only via the ALU_DISABLE / ALU_FORCE env-var families. No
 hardware "step-aside". WHEEL ALWAYS PRECEDES the host tree. If both FORCE and
 DISABLE are set for a component, DISABLE wins (off beats forced on). The wheel
-neither sets nor reads any ``VLLM_ROCM_GFX1030_*`` var (those are prior-stack-only);
+neither sets nor reads any ``VLLM_ROCM_GFX1030_*`` var (those are reference-stack-only);
 all activation is wired in code here.
 
 Control variables (presence + truthy value = set):

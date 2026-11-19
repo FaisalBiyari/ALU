@@ -253,7 +253,7 @@ class QuickAllReduce:
             # .so is the FP kernel. Stock's default
             # VLLM_ROCM_QUICK_REDUCE_QUANTIZATION=NONE would disable the
             # experimental path (it reads the regime below and returns), so the
-            # verified prior-stack 0.11.1 30.38 t/s regime is wired in code here and
+            # verified reference stack 30.38 t/s regime is wired in code here and
             # the env-based gates are skipped. The verified run was an fp16
             # model with CAST_BF16_TO_FP16=False; use_fp16_kernels (the
             # bf16->fp16 cast flag passed to the kernel at call time) is chosen
@@ -357,10 +357,10 @@ class QuickAllReduce:
 
         Called from init_quick_all_reduce() when self._gfx1030_experimental is
         set (the bundled gfx1030-compiled .so was loaded). Mirrors the
-        verified prior-stack 0.11.1 gfx1030 QuickReduce setup:
+        verified reference stack gfx1030 QuickReduce setup:
           * dtype gate (fp16/bf16 only) — anything else disables QR loudly;
           * use_fp16_kernels = (model dtype is bf16): fp16 models run the
-            fp16 kernel directly (verified prior-stack run: CAST_BF16_TO_FP16=False),
+            fp16 kernel directly (verified the reference stack run: CAST_BF16_TO_FP16=False),
             bf16 models are cast to the fast fp16 kernel (gfx1030 emulates
             bf16 — never feed the kernel raw bf16);
           * measured TP4 FP16 router boundary: QUICK <= 327680 bytes,
