@@ -1,7 +1,7 @@
-# alu-qwen3827 (0.9.9)
+# alu-qwen3827 (0.9.10)
 
 Optional **out-of-tree optimized Qwen3.8-27B** (`Qwen3_5ForConditionalGeneration`)
-add-on for the base `alu-attn` wheel. Tier-2: official vLLM extension points
+add-on for the base `alu-attn` wheel. Official vLLM extension points
 only, ZERO monkey-patching, no host vLLM file is ever modified.
 
 ## What it does (gfx1030, only when the base alu-attn is active)
@@ -12,6 +12,11 @@ only, ZERO monkey-patching, no host vLLM file is ever modified.
   with a LOUD incompatibility guard (refuses on host-vLLM signature drift).
 
 ## Scope notes
+- **Base presence check (0.9.10)** — the capability report's `base alu-attn on`
+  line now performs a real import check of the base wheel (0.9.9 checked only
+  env-gates + gfx1030, which read True even when the base was not installed).
+  Parts default to off when the base is absent; the report prints the reason
+  (`base wheel not installed` / `ALU_DISABLE master` / `not gfx1030`).
 - **GDN prefill (0.9.9, vLLM 0.34+)** — on 0.32 the prefill dispatch was a free
   FLA function (no hook; the 0.9.8 add-on reported it as out of scope). On 0.34
   it is a CustomOp (`ChunkGatedDeltaRule`) reachable via the OOT registry — and

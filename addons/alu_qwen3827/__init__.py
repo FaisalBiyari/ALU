@@ -1,4 +1,4 @@
-# alu_qwen3827 — OPTIONAL model add-on for alu-attn (Tier-2).
+# alu_qwen3827 — OPTIONAL model add-on for alu-attn.
 #
 # This package is the out-of-tree "optimized Qwen3.8-27B" add-on. It depends on
 # the base `alu-attn` wheel (for the gfx1030 platform/backend/communicator +
@@ -13,5 +13,5 @@
 # other model's behavior.
 from alu_qwen3827.policy import resolve_addon_capability, _logger  # noqa: F401
 
-__version__ = "0.9.9"
+__version__ = "0.9.10"
 __all__ = ["__version__"]
