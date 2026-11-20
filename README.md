@@ -173,8 +173,8 @@ is wired in code by the platform class.
 | 0.6.2 | 2026-10-05 | vLLM adapter MTP support (KV-shared draft layers) |
 | 0.7.1 | 2026-10-13 | FlashAttention kernels (nsplit schedule, verified rebuild) |
 | 0.8.0 / 0.8.5 | 2026-10-19 | GDN decode primitive line; gdn_prefill v3 kernels (≈2× Triton); GEMM/skinny hooks |
-| 0.8.6 / 0.9.2 | 2026-10-20 | Tier-1 vLLM platform plugin for gfx1030 (env-config + bundled QuickReduce) |
-| 0.9.1 | 2026-10-21 | Tier-2 out-of-tree platform + add-on baseline (official extension points only) |
+| 0.8.6 / 0.9.2 | 2026-10-20 | vLLM platform plugin for gfx1030 (env-config + bundled QuickReduce) |
+| 0.9.1 | 2026-10-21 | out-of-tree platform + add-on baseline (official extension points only) |
 | 0.9.3 | 2026-10-24 | Fused RMSNorm + GEMM custom-op wrap (torch.compile-safe in all modes) |
 | 0.9.4 | 2026-10-24 | GDN prefill fwd_h kernel (out-of-tree CustomOp) |
 | 0.9.5 | 2026-10-24 | From-scratch SwiGLU activation kernel |
@@ -199,4 +199,5 @@ prefill GEMM), the stock path is kept.
 
 ## License
 
-Source files carry `SPDX-License-Identifier: Apache-2.0` headers.
+Apache-2.0 (see `LICENSE`). Source files carry `SPDX-License-Identifier: Apache-2.0` headers; all packages and wheels in this repository are licensed under Apache-2.0.
+Copyright 2026 Faisal Biyari.

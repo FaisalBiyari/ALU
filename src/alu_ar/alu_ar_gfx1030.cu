@@ -273,7 +273,7 @@ void qr_all_reduce(fptr_t p, torch::Tensor& in, torch::Tensor& out, int64_t quan
     if(in.scalar_type()!=out.scalar_type()) throw std::runtime_error("ALU_AR: dtype mismatch");
     if(in.numel()!=out.numel()) throw std::runtime_error("ALU_AR: numel mismatch");
     // quant: ONLY the FP regime (0) exists here. Refuse lossy regimes LOUDLY
-    // (never run INT8/INT6/INT4/INT3 silently — Tier-2 policy).
+    // (never run INT8/INT6/INT4/INT3 silently — wheel policy).
     if(quant!=0) throw std::runtime_error("ALU_AR: only FP (quant=0) supported; got regime "
                                            +std::to_string((int)quant) + " — refusing lossy AR");
     auto st = in.scalar_type();

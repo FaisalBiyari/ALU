@@ -29,7 +29,7 @@ class AluAttentionBackend(TritonAttentionBackend):
     def get_name():
         # "CUSTOM" is vLLM's documented third-party backend slot
         # (AttentionBackendEnum.CUSTOM). Stock vLLM has no ALU_ATTN enum member
-        # (that is a reference-stack in-tree addition Tier-2 cannot make); the reverse
+        # (that is a reference-stack in-tree addition the out-of-tree wheel cannot make); the reverse
         # lookup `AttentionBackendEnum[self.attn_backend.get_name()]` in
         # vllm/model_executor/layers/attention/attention.py requires a member
         # that exists in the HOST enum, and CUSTOM is the one that does. The
@@ -788,7 +788,7 @@ class AluAttentionImpl(TritonAttentionImpl):
 
 
 # ---------------------------------------------------------------------------
-# Tier-2 third-party backend registration (official API, no vLLM file edits).
+# Out-of-tree third-party backend registration (official API, no vLLM file edits).
 #
 # `AttentionBackendEnum.CUSTOM` is vLLM's documented slot for third-party
 # backends ("must be registered before use"). The default selection path

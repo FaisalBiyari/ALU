@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""alu_attn.communicator — ALU wheel all-reduce communicator (Tier-2).
+"""alu_attn.communicator — ALU wheel all-reduce communicator (out-of-tree).
 
 Out-of-tree device communicator returned by ``ALUPlatform.get_device_communicator_cls``.
 It subclasses the host vLLM ``CudaCommunicator`` (so every stock AR backend is

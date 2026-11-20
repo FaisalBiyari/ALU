@@ -23,7 +23,7 @@ logger = init_logger(__name__)
 def _load_gfx1030_external_qr(so_path: str):
     """Load the bundled gfx1030 QuickReduce native module by explicit path.
 
-    Tier-2 policy: the wheel never reads VLLM_ROCM_GFX1030_* env vars; the
+    Policy: the wheel never reads VLLM_ROCM_GFX1030_* env vars; the
     caller (AluCommunicator) resolves the bundled .so from the wheel and passes
     its absolute path here.
     """
@@ -249,7 +249,7 @@ class QuickAllReduce:
         regime_str = envs.VLLM_ROCM_QUICK_REDUCE_QUANTIZATION
 
         if self._gfx1030_experimental:
-            # Tier-2 code-wired regime (never env-gated). The bundled gfx1030
+            # Code-wired regime (never env-gated). The bundled gfx1030
             # .so is the FP kernel. Stock's default
             # VLLM_ROCM_QUICK_REDUCE_QUANTIZATION=NONE would disable the
             # experimental path (it reads the regime below and returns), so the
@@ -353,7 +353,7 @@ class QuickAllReduce:
         self.disabled = False
 
     def _finish_gfx1030_init(self):
-        """Finish initializing the gfx1030 QuickReduce router (Tier-2 path).
+        """Finish initializing the gfx1030 QuickReduce router (wheel path).
 
         Called from init_quick_all_reduce() when self._gfx1030_experimental is
         set (the bundled gfx1030-compiled .so was loaded). Mirrors the
