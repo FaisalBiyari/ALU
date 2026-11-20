@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""alu_attn.platform — Tier-2 vLLM platform plugin (detection + EP factory).
+"""alu_attn.platform — out-of-tree vLLM platform plugin (detection + EP factory).
 
 PURE PYTHON — this module MUST NOT import vLLM. vLLM loads the
 ``vllm.platform_plugins`` entry points from inside ``vllm/platforms/__init__.py``
@@ -10,7 +10,7 @@ loading, when vLLM resolves the qualname returned by :func:`platform_qualname`.
 
 This module holds:
   * gfx1030 detection (torch-only),
-  * the ALU_DISABLE / ALU_FORCE capability resolution (the Tier-2 POLICY),
+  * the ALU_DISABLE / ALU_FORCE capability resolution (the ALU capability policy),
   * the one loud boot capability report,
   * the zero-arg entry-point factory :func:`platform_qualname`.
 
@@ -159,7 +159,7 @@ def _qr_binary_available() -> tuple[bool, str]:
 
 
 def resolve_capability() -> dict:
-    """Resolve the full Tier-2 capability for this boot.
+    """Resolve the full ALU capability for this boot.
 
     Returns a dict with one entry per base part
     ({"enabled": bool, "reason": str, "source": "wheel"|"n/a"}) plus ``_meta``.
@@ -228,7 +228,7 @@ def _print_report(cap: dict) -> None:
     state = "ACTIVE" if any(cap[p]["enabled"] for p in _BASE_PARTS) else "INACTIVE"
     lines = [
         "=" * 68,
-        "[alu-attn] Tier-2 capability report (alu-attn wheel)",
+        "[alu-attn] capability report (alu-attn wheel)",
         f"  GPU arch        : {meta['arch'] or 'unknown'} (gfx1030={on1030})",
         f"  host vLLM       : {meta['vllm'] or 'unknown'} (ABI {meta['vllm_abi'] or '?'})",
         f"  platform        : {state}",

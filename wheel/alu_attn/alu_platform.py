@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""alu_attn.alu_platform — the out-of-tree ALUPlatform class (Tier-2).
+"""alu_attn.alu_platform — the out-of-tree ALUPlatform class (out-of-tree).
 
 This module imports vLLM and is imported ONLY after vLLM has finished loading
 (when vLLM resolves the platform qualname returned by
@@ -48,7 +48,7 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
         crash on ROCm.
 
         the reference stack fixes this in-tree by guarding those call sites with is_cuda();
-        Tier-2 must not edit the host tree, so the false positive is
+        The wheel must not edit the host tree, so the false positive is
         suppressed here, at the platform extension point. ALUPlatform is
         definitively ROCm (it only activates on gfx1030), so any NVIDIA
         Blackwell family query (capability//10 >= 10 -> 100/110/120/...) is
