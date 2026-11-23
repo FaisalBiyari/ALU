@@ -13,5 +13,5 @@
 # other model's behavior.
 from alu_qwen3827.policy import resolve_addon_capability, _logger  # noqa: F401
 
-__version__ = "0.9.10"
+__version__ = "0.13.0"
 __all__ = ["__version__"]
