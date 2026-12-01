@@ -125,5 +125,11 @@ echo
 echo "Next step - serve Qwen3.8-27B (fp16):"
 echo "  VENV=$VENV $SCRIPT_DIR/vLLM-0.34.0-ALU-v0.9.14-Qwen3.8-27B-fp16-serve.sh"
 echo
+ADDON_LATEST=$(ls "$SCRIPT_DIR"/alu_qwen3827-*.whl 2>/dev/null | sort -V | tail -1)
 echo "(optional) Qwen3.8-specific add-on wheel, if present next to this script:"
-echo "  $VENV/bin/pip install --no-deps $SCRIPT_DIR/alu_qwen3827-0.9.8-py3-none-any.whl"
+if [ -n "$ADDON_LATEST" ]; then
+  echo "  $VENV/bin/pip install --no-deps $ADDON_LATEST"
+else
+  echo "  download the latest alu_qwen3827-*.whl from GitHub Releases, place it next to this script, then:"
+  echo "  $VENV/bin/pip install --no-deps alu_qwen3827-<version>-py3-none-any.whl"
+fi
