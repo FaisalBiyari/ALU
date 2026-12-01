@@ -217,7 +217,7 @@ step "6: ROCm Triton fork @ $TRITON_BRANCH (validated for vLLM 0.34.0)"
 TRITON_WHL=""
 TRITON_IDX=""
 for IDX in "$ROCM_INDEX" "$ROCM_NIGHTLY_INDEX"; do
-  W=$(timeout 60 curl -sL "$IDX/triton/" 2>/dev/null \
+  W=$(timeout 90 curl -fsSL --retry 3 --retry-delay 5 "$IDX/triton/" 2>/dev/null \
     | grep -oE "triton-3\.8\.0(%2B|\+)git${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"<]*linux[^\"<]*\.whl" | head -1)
   if [ -n "$W" ]; then TRITON_WHL="$W"; TRITON_IDX="$IDX"; break; fi
 done
