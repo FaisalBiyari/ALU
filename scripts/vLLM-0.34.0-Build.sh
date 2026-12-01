@@ -216,6 +216,7 @@ step "6: ROCm Triton fork @ $TRITON_BRANCH (validated for vLLM 0.34.0)"
 # accept either spelling; fall back to a source build only when truly absent.
 TRITON_WHL=""
 TRITON_IDX=""
+echo "triton lookup: want triton-3.8.0(+|%2B)git${TRITON_BRANCH:0:8}.*cp312-cp312.*linux from: $ROCM_INDEX | $ROCM_NIGHTLY_INDEX"
 for IDX in "$ROCM_INDEX" "$ROCM_NIGHTLY_INDEX"; do
   W=$(timeout 90 curl -fsSL --retry 3 --retry-delay 5 "$IDX/triton/" 2>/dev/null \
     | grep -oE "triton-3\.8\.0(%2B|\+)git${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"<]*linux[^\"<]*\.whl" | head -1)
