@@ -163,6 +163,10 @@ if [ ! -x "$VP" ]; then
   uv venv "$VENV" --python 3.12 --seed --managed-python || die "uv venv"
 fi
 "$VP" --version || die "venv python"
+# The venv's bin must be on PATH: pip-installed cmake/ninja (step 4) are invoked
+# as bare programs by subshell builds (triton source fallback, vllm bdist_wheel),
+# where "$VP"-only call sites never put them on PATH on a clean machine.
+export PATH="$VENV/bin:$PATH"
 
 step "2: ROCm SDK $ROCM_SDK_VERSION via TheRock (pip, no system ROCm, no docker)"
 "$VP" -m pip install -U pip || die "pip upgrade"
@@ -207,13 +211,21 @@ SDK_CORE_DIR="$("$VP" -c 'import _rocm_sdk_core, os; print(os.path.dirname(_rocm
 export PYTHONPATH="$SDK_CORE_DIR/share/amd_smi"
 
 step "6: ROCm Triton fork @ $TRITON_BRANCH (validated for vLLM 0.34.0)"
-TRITON_WHL=$(timeout 60 curl -sL "$ROCM_NIGHTLY_INDEX/triton/" 2>/dev/null \
-  | grep -oE "triton-3\.8\.0%2Bgit${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"<]*linux[^\"<]*\.whl" | head -1)
+# The pinned build may live in either index, and the listing may spell the local
+# version separator as '+' or '%2B' depending on index version. Search both,
+# accept either spelling; fall back to a source build only when truly absent.
+TRITON_WHL=""
+TRITON_IDX=""
+for IDX in "$ROCM_INDEX" "$ROCM_NIGHTLY_INDEX"; do
+  W=$(timeout 60 curl -sL "$IDX/triton/" 2>/dev/null \
+    | grep -oE "triton-3\.8\.0(%2B|\+)git${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"<]*linux[^\"<]*\.whl" | head -1)
+  if [ -n "$W" ]; then TRITON_WHL="$W"; TRITON_IDX="$IDX"; break; fi
+done
 if [ -n "$TRITON_WHL" ]; then
-  echo "using prebuilt triton wheel: $TRITON_WHL"
-  "$VP" -m pip install "$ROCM_NIGHTLY_INDEX/triton/$TRITON_WHL" || die "triton wheel install"
+  echo "using prebuilt triton wheel: $TRITON_WHL (from $TRITON_IDX)"
+  "$VP" -m pip install "$TRITON_IDX/triton/$TRITON_WHL" || die "triton wheel install"
 else
-  echo "no prebuilt wheel in the nightly index; building ROCm/triton from source (slow)"
+  echo "no prebuilt wheel matching the pin in either index; building ROCm/triton from source (slow)"
   rm -rf "$WORK_DIR/triton"
   git clone https://github.com/ROCm/triton.git "$WORK_DIR/triton" || die "triton clone"
   ( cd "$WORK_DIR/triton" && git checkout "$TRITON_BRANCH" || exit 1
