@@ -11,7 +11,8 @@
 #   VENV = the venv directory created by vLLM-0.34.0-Build.sh
 #          (default: <where you ran the build>/vllm-0.34.0-rocm-build/.venv)
 #
-# The wheel is discovered next to this script, then in the current directory.
+# The wheel is discovered next to this script, in the current directory, then in the
+# repository's wheel/ directory (clone-to-install works with no extra flags).
 # Gates (refuse unless FORCE=1):
 #   - venv Python must be 3.12.x
 #   - venv vLLM must be 0.34.x   (importlib.metadata, not vllm.__version__)
@@ -40,12 +41,12 @@ FORCE="${FORCE:-0}"
 
 # ------------------------------ wheel discovery ----------------------------
 WHEEL=""
-for d in "$SCRIPT_DIR" "$(pwd)"; do
+for d in "$SCRIPT_DIR" "$(pwd)" "$SCRIPT_DIR/../wheel" "$SCRIPT_DIR/.."; do
   for c in "$d"/alu_attn-0.9.14-cp312-cp312-linux_x86_64.whl; do
     [ -f "$c" ] && { WHEEL="$c"; break 2; }
   done
 done
-[ -n "$WHEEL" ] || die "wheel not found: alu_attn-0.9.14-cp312-cp312-linux_x86_64.whl (looked in $SCRIPT_DIR and $(pwd))"
+[ -n "$WHEEL" ] || die "wheel not found: alu_attn-0.9.14-cp312-cp312-linux_x86_64.whl (looked next to the script, in the current directory, and in the repository wheel/ dir)"
 log "wheel: $WHEEL"
 log "sha256: $(sha256sum "$WHEEL" | cut -d' ' -f1)"
 
