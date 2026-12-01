@@ -270,6 +270,9 @@ WHL=$(ls -t "$WORK_DIR"/dist/vllm-0.34*.whl 2>/dev/null | head -1)
 echo "wheel: $WHL"
 sha256sum "$WHL"
 
+step "10b: install the produced wheel into the build venv"
+"$VP" -m pip install "$WHL" || die "vllm wheel install (the step 11 smoke below assumes it)"
+
 # Make the venv self-contained: uv's activate does not source bin/activate.d/,
 # so append the TheRock SDK runtime env directly to the activate script
 # (lab launcher pattern: devel lib before core). Idempotent on re-run.
