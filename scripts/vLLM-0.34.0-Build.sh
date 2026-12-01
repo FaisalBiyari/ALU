@@ -218,13 +218,13 @@ TRITON_WHL=""
 TRITON_IDX=""
 echo "triton lookup: want triton-3.8.0(+|%2B)git${TRITON_BRANCH:0:8}.*cp312-cp312.*linux from: $ROCM_INDEX | $ROCM_NIGHTLY_INDEX"
 for IDX in "$ROCM_INDEX" "$ROCM_NIGHTLY_INDEX"; do
-  W=$(timeout 90 curl -fsSL --retry 3 --retry-delay 5 "$IDX/triton/" 2>/dev/null \
+  W=$(timeout 90 curl -fsSL --retry 3 --retry-delay 5 "${IDX%/}/triton/" 2>/dev/null \
     | grep -oE "triton-3\.8\.0(%2B|\+)git${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"<]*linux[^\"<]*\.whl" | head -1)
   if [ -n "$W" ]; then TRITON_WHL="$W"; TRITON_IDX="$IDX"; break; fi
 done
 if [ -n "$TRITON_WHL" ]; then
   echo "using prebuilt triton wheel: $TRITON_WHL (from $TRITON_IDX)"
-  "$VP" -m pip install "$TRITON_IDX/triton/$TRITON_WHL" || die "triton wheel install"
+  "$VP" -m pip install "${TRITON_IDX%/}/triton/$TRITON_WHL" || die "triton wheel install"
 else
   echo "no prebuilt wheel matching the pin in either index; building ROCm/triton from source (slow)"
   rm -rf "$WORK_DIR/triton"
