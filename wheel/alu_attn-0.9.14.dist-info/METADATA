@@ -2,11 +2,12 @@ Metadata-Version: 2.4
 Name: alu_attn
 Version: 0.9.14
 Summary: Linux/ROCm FlashAttention HIP kernels for RDNA2/gfx1030
+License: Apache-2.0
+Classifier: Operating System :: POSIX :: Linux
+Requires-Python: >=3.11
+Requires-Dist: torch
 
 Official vLLM platform plugin (vllm.platform_plugins). On
 gfx1030 the wheel's ALU attention backend, gfx1030 QuickReduce and
 custom all-reduce activate by default; control via ALU_DISABLE /
 ALU_FORCE. Zero monkey-patching; never breaks the host tree.
-Classifier: Operating System :: POSIX :: Linux
-Requires-Python: >=3.11
-Requires-Dist: torch
