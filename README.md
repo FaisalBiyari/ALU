@@ -27,27 +27,42 @@ Priority:
 
 - AMD RDNA2 GPU (**gfx1030**). Validated on 4× Radeon Pro W6800X / W6900X-class nodes, TP 1/2/4/8.
 - Linux + ROCm (torch with ROCm support).
-- **Python 3.13** (current wheels are cp313).
-- **vLLM 0.30.0 / 0.31.0 / 0.32.0** (ROCm builds):
-  - The ALU engine `_C` is ABI-stable across all three.
-  - The QuickReduce `.so` is mapped per vLLM ABI: `0.32 → qr_gfx1030_vllm032.so`, `0.31 → …vllm031`, `0.30 → …vllm030`, `0.29 → …vllm029`.
+- **Python 3.12** (the current wheels are cp312, matching the ROCm prebuilt-wheel target).
+- **vLLM 0.30.0 / 0.31.0 / 0.32.0 / 0.34.0** (ROCm builds):
+  - The ALU engine `_C` is ABI-stable across these releases.
+  - The QuickReduce `.so` is mapped per vLLM ABI: `0.34 → qr_gfx1030_vllm034.so` (shipped in the 0.9.14 wheel), `0.32 → …vllm032`, `0.31 → …vllm031`, `0.30 → …vllm030`, `0.29 → …vllm029` (shipped in the matching earlier wheels).
   - No matching `.so`? QuickReduce is off (with a log line), everything else stays on.
 - Non-gfx1030 systems: install succeeds, plugin is a no-op. The host tree is untouched.
 
 ## Installation
 
 ```sh
-# 1) base plugin (any model)
-pip install --no-deps alu_attn-0.9.14-cp313-cp313-linux_x86_64.whl
+# 1) base plugin (any model) - wheel ships in this repository under wheel/
+pip install --no-deps wheel/alu_attn-0.9.14-cp312-cp312-linux_x86_64.whl
 
-# 2) optional add-on (Qwen3.8-27B-class models only)
-pip install --no-deps alu_qwen3827-0.9.8-py3-none-any.whl
+# 2) optional add-on (Qwen3.8-27B-class models only) - from GitHub Releases
+pip install --no-deps alu_qwen3827-0.9.10-py3-none-any.whl
 ```
 
 - `--no-deps` is intentional. The plugin declares no version pin against vLLM, so install always succeeds. Compatibility is handled at runtime.
-- Wheel sha256 (build of record, this repository):
-  `alu_attn-0.9.14-cp313-cp313-linux_x86_64.whl`
-  = `abfcabbae0d1442a199f20b84381163dd5fb4683289748786f61cc214d5156ba`
+- Wheel sha256 (build of record, this repository and the GitHub Release):
+  `alu_attn-0.9.14-cp312-cp312-linux_x86_64.whl`
+  = `cc04e2603a95285337e4a52bd5d7397be4fc95336da96fecdc7f08fb440d10e8`
+  `alu_qwen3827-0.9.10-py3-none-any.whl`
+  = `11dc678aa0b90fba53ba32148baad396869be24fde9ffa6124624f02dd439b28`
+- The 0.9.14 wheel was rebuilt 2026-11-20 from these exact sources under a neutral build staging path (same kernels, same flags, same torch). The rebuilt binary is the build of record.
+
+### End to end with the repo scripts
+
+```sh
+./scripts/vLLM-0.34.0-Build.sh                      # stock vLLM 0.34.0 from source, no docker (~1-2 h)
+VENV=./vllm-0.34.0-rocm-build/.venv ./scripts/ALU-v0.9.14-Install.sh
+VENV=./vllm-0.34.0-rocm-build/.venv MODEL=/path/to/Qwen3.8-27B \
+    ./scripts/vLLM-0.34.0-ALU-v0.9.14-Qwen3.8-27B-fp16-serve.sh
+```
+
+- The install script finds the wheel in `wheel/` automatically and self-verifies the install (imports, engine ops, all kernel extensions, QuickReduce, capability report).
+- Model note: the Qwen3.8-27B checkpoints referenced by the serve scripts are not hosted on the public Hub; point `MODEL=` at your own copy.
 - Verify after install:
 
 ```sh
@@ -161,9 +176,15 @@ is wired in code by the platform class.
 
 ## Repository layout
 
-- `wheel/`: the `alu_attn` 0.9.14 package exactly as shipped (Python sources + prebuilt gfx1030 `.so` files), the dist-info, and the wheel artifact
-- `src/alu_ar/`: the custom all-reduce kernel development line (v1 → v7b) with its build scripts; `qr_gfx1030_vllm032.so` is the shipped vLLM-0.32 AR
-- root `alu_midsm*.hip`: mid-M weight-stationary GEMM kernel (0.9.10 line)
+- `wheel/`: the `alu_attn` 0.9.14 package exactly as shipped (the cp312 wheel artifact, its expanded Python sources + prebuilt gfx1030 `.so` files, and the dist-info). The expanded tree matches the wheel byte for byte, with one disclosed exception in Known issue below.
+- `src/alu_ar/`: the custom all-reduce kernel development line (sources v1 → v7b + build recipes). Compiled intermediates are not committed; the `.gitignore` keeps them out.
+- `addons/alu_qwen3827/`: the optional Qwen3.8-27B add-on source (wheel distributed via GitHub Releases)
+- `scripts/`: build (stock vLLM 0.34.0 from source), install, and serve entry points, all parameterized and self-verifying
+- root `.hip` files: standalone kernel sources, one per shipped kernel: `alu_skinny_v2_hip` + `alu_skinny_smallm` (split-N skinny GEMM), `alu_smallm_ext` / `alu_midsm` + `alu_midsm_ext` (weight-stationary small-M and mid-M GEMM), `alu_fusednorm_hip` (fused add+RMSNorm), `alu_siluact_hip` (SwiGLU), `gdn_fwd_h_hip` (GDN prefill)
+
+## Known issue (0.9.14 wheel binary)
+
+The shipped wheel embeds a pre-fix copy of `flash_attn_interface.py`: `_kv_can_be_strided` references `BR` without defining it (latent `NameError`). It is only reachable through the flash-attn compatible wrapper API, not through the vLLM plugin paths (attention, GEMM, GDN, AR), which call the engine ops directly; every in-repo validation run uses the plugin paths. The fix (`BR = 32`, matching the D-split kernel tile) is in the repository tree and lands in the wheel with the next release.
 
 ## Release history (git tags)
 
