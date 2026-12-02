@@ -122,6 +122,24 @@ code, not env vars.
 - **Norm / activation**: fused add+RMSNorm (`fused_norm_k`, 7-8× vs the compiler-generated path), SwiGLU (`alu_silu_and_mul_kernel`)
 - **All-reduce**: ALU_AR v7b custom AR (one-phase all-to-all push, parity ping-pong, fence-free) + QuickReduce per vLLM ABI
 
+## Measured performance (0.9.14, Qwen3.8-27B fp16 TP=4, C=1, temp=0, fresh prompts)
+
+Same vLLM 0.34.0+rocm100 venv, same scripts, A/B via `ALU_DISABLE_BACKEND=1`
+(stock attention, everything else identical). Median of 3 (small ctx) / 2 (240k) reps.
+
+| scenario | 4× W6800X (XGMI, QuickReduce) | | 4× V620 (PCIe, auto-NCCL) | |
+|---|---|---|---|---|
+| | **ALU** | stock attn | **ALU** | stock attn |
+| decode ~1.1k (t/s)   | **13.5** | 8.4  | **15.8** | 9.4  |
+| prefill 8.6k (t/s)   | **1074** | 907  | **1516** | 998  |
+| prefill 17k (t/s)    | **1011** | 697  | **1475** | 761  |
+| prefill ~249k (t/s)  | **510**  | wedged† | **706**  | wedged† |
+| decode ~249k (t/s)   | **11.6** | —    | **13.4** | —    |
+
+† Stock Triton attention did not complete a 249k-token prefill in >30 min on either
+rig (repeated JIT recompiles for long-sequence variants); the ALU attention backend
+does it in ~6–8 min. Long-context is where this plugin matters most.
+
 ## Configuration (environment variables)
 
 All variables are optional. Any of `1/true/yes/on` counts as set; unset =
@@ -134,7 +152,7 @@ Where both FORCE and DISABLE are set for the same part, **DISABLE wins**.
 
 | Variable | Effect |
 |---|---|
-| `ALU_DISABLE` | Off the entire plugin: the platform factory returns `None` and vLLM runs exactly as stock. Note: on stock vLLM the ALU platform also carries a gfx1030 boot fix (a cutlass family-capability false positive). For "stock attention, everything else on" A/B runs, use `ALU_DISABLE_BACKEND=1` instead. |
+| `ALU_DISABLE` | Off the entire plugin: the platform factory returns `None` and vLLM runs exactly as stock. **Do not use this for A/B on gfx1030**: stock vLLM 0.34 does not boot on gfx1030 (a cutlass family-capability false positive hangs the workers — the ALU platform carries the fix), verified 2026-12-02 on two rigs. For "stock attention, everything else on" A/B use `ALU_DISABLE_BACKEND=1` (boots normally; expect slow first-run Triton JIT and pathological long-context behavior — see Measured performance). |
 | `ALU_FORCE` | Force the full ALU path ON regardless of detected GPU. |
 
 **Base-wheel parts (`alu-attn`):**
