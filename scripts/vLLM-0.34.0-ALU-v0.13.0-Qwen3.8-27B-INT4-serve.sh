@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 ###############################################################################
-# vLLM-0.34.0-ALU-v0.9.14-Qwen3.8-27B-INT4-serve.sh
+# vLLM-0.34.0-ALU-v0.13.0-Qwen3.8-27B-INT4-serve.sh
 #
 # Serve Qwen3.8-27B GPTQ-4bit (bits=4, group_size=32; activations fp16) with
-# stock vLLM 0.34.0 (ROCm) + ALU 0.9.14 on AMD RDNA2 (gfx1030) GPUs.
+# stock vLLM 0.34.0 (ROCm) + ALU 0.13.0 on AMD RDNA2 (gfx1030) GPUs.
 #
 # Pre-requisites (see the package README):
 #   1. vLLM-0.34.0-Build.sh  -> created the venv
-#   2. ALU-v0.9.14-Install.sh -> installed the ALU wheel into that venv
+#   2. ALU-v0.13.0-Install.sh -> installed the ALU wheel into that venv
 #
 # Usage:
-#   VENV=/path/to/venv ./vLLM-0.34.0-ALU-v0.9.14-Qwen3.8-27B-fp16-serve.sh
+#   VENV=/path/to/venv ./vLLM-0.34.0-ALU-v0.13.0-Qwen3.8-27B-fp16-serve.sh
 #
 # Environment overrides (all optional):
 #   VENV    venv path (REQUIRED) from the build script
@@ -60,6 +60,11 @@ PIDFILE="${LOG}.pid"
 SITE=$("$VENV/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])') \
   || die "venv python broken"
 
+# SDK runtime env for every pre-launch venv-python probe: alu_attn's import
+# chain needs the TheRock lib dirs on LD_LIBRARY_PATH (same env the server
+# itself gets in the launch block below).
+SDK_ENV="env -u LD_PRELOAD -u PYTHONPATH -u PYTHONHOME ROCM_HOME=$SITE/_rocm_sdk_devel LD_LIBRARY_PATH=$SITE/_rocm_sdk_devel/lib:$SITE/_rocm_sdk_core/lib:$SITE/lib"
+
 # ------------------------------ preflight ----------------------------------
 # port-busy guard (never kill another server)
 "$VENV/bin/python" - "$PORT" <<'PY' || die "port $PORT is already in use - stop the other server or set PORT=<other>"
@@ -87,12 +92,12 @@ case "$VLLMVER" in
 esac
 
 # ALU installed?
-"$VENV/bin/python" -c 'import alu_attn' 2>/dev/null \
-  || die "alu_attn not installed in this venv - run ALU-v0.9.14-Install.sh first"
+$SDK_ENV "$VENV/bin/python" -c 'import alu_attn; from alu_attn.w4a16 import plugin as _p; import os as _os; assert _os.path.exists(_p.SO)' 2>/dev/null \
+  || die "alu_attn not installed in this venv - run ALU-v0.13.0-Install.sh first"
 
 # Qwen3.8 add-on (shape-tuned kernels): auto-install if the wheel ships next
 # to this script and is not present yet
-if "$VENV/bin/python" -c 'import alu_qwen3827' 2>/dev/null; then
+if $SDK_ENV "$VENV/bin/python" -c 'import alu_qwen3827' 2>/dev/null; then
   log "Qwen3.8 add-on (alu_qwen3827) present"
 else
   ADDON_WHL=""

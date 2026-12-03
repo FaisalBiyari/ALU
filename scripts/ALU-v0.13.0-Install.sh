@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 ###############################################################################
-# ALU-v0.9.14-Install.sh
+# ALU-v0.13.0-Install.sh
 #
-# Install the ALU 0.9.14 general wheel (alu_attn) into the vLLM 0.34.0 /
+# Install the ALU 0.13.0 general wheel (alu_attn) into the vLLM 0.34.0 /
 # Python 3.12 venv built by vLLM-0.34.0-Build.sh.
 #
 # Usage:
-#   VENV=/path/to/venv ./ALU-v0.9.14-Install.sh
+#   VENV=/path/to/venv ./ALU-v0.13.0-Install.sh
 #
 #   VENV = the venv directory created by vLLM-0.34.0-Build.sh
 #          (default: <where you ran the build>/vllm-0.34.0-rocm-build/.venv)
@@ -41,11 +41,11 @@ FORCE="${FORCE:-0}"
 # ------------------------------ wheel discovery ----------------------------
 WHEEL=""
 for d in "$SCRIPT_DIR" "$(pwd)"; do
-  for c in "$d"/alu_attn-0.9.14-cp312-cp312-linux_x86_64.whl; do
+  for c in "$d"/alu_attn-0.13.0-cp312-cp312-linux_x86_64.whl; do
     [ -f "$c" ] && { WHEEL="$c"; break 2; }
   done
 done
-[ -n "$WHEEL" ] || die "wheel not found: alu_attn-0.9.14-cp312-cp312-linux_x86_64.whl (looked in $SCRIPT_DIR and $(pwd))"
+[ -n "$WHEEL" ] || die "wheel not found: alu_attn-0.13.0-cp312-cp312-linux_x86_64.whl (looked in $SCRIPT_DIR and $(pwd))"
 log "wheel: $WHEEL"
 log "sha256: $(sha256sum "$WHEEL" | cut -d' ' -f1)"
 
@@ -54,11 +54,13 @@ log "checking target venv: $VENV"
 SITE=$("$VENV/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])') \
   || die "venv python broken"
 
-PYVER=$("$VENV/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+SDK_ENV="env -u LD_PRELOAD -u PYTHONPATH -u PYTHONHOME ROCM_HOME=$SITE/_rocm_sdk_devel LD_LIBRARY_PATH=$SITE/_rocm_sdk_devel/lib:$SITE/_rocm_sdk_core/lib:$SITE/lib"
+
+PYVER=$($SDK_ENV "$VENV/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
 [ "$PYVER" = "3.12" ] || { [ "$FORCE" = "1" ] || die "venv Python is $PYVER, this wheel is cp312 (FORCE=1 to override)"; }
 log "python: $PYVER OK"
 
-VLLMVER=$("$VENV/bin/python" -c 'import importlib.metadata as m; print(m.version("vllm"))' 2>/dev/null) \
+VLLMVER=$($SDK_ENV "$VENV/bin/python" -c 'import importlib.metadata as m; print(m.version("vllm"))' 2>/dev/null) \
   || die "vLLM not installed in this venv (run vLLM-0.34.0-Build.sh first)"
 case "$VLLMVER" in
   0.34*) log "vllm: $VLLMVER OK" ;;
@@ -95,6 +97,9 @@ for m in ("skinny", "fusednorm_ext", "gdn_fwd_h_ext", "gdn_decode_ext",
           "smallm_ext", "midsm_ext", "siluact_ext"):
     importlib.import_module("alu_attn." + m)
 print("  kernel extensions OK (skinny, fusednorm, gdn_fwd_h, gdn_decode, smallm, midsm, siluact)")
+from alu_attn.w4a16 import plugin as _w4p
+assert os.path.exists(_w4p.SO), f"w4a16 replacement ext missing: {_w4p.SO}"
+print("  w4a16 GPTQ replacement ext present OK")
 
 import alu_attn.platform as plat
 assert plat._QR_SO_MAP.get("0.34") == "qr_gfx1030_vllm034.so", plat._QR_SO_MAP
@@ -122,7 +127,13 @@ PY
 log "installed and verified."
 echo
 echo "Next step - serve Qwen3.8-27B (fp16):"
-echo "  VENV=$VENV $SCRIPT_DIR/vLLM-0.34.0-ALU-v0.9.14-Qwen3.8-27B-fp16-serve.sh"
+echo "  VENV=$VENV $SCRIPT_DIR/vLLM-0.34.0-ALU-v0.13.0-Qwen3.8-27B-fp16-serve.sh"
 echo
 echo "(optional) Qwen3.8-specific add-on wheel, if present next to this script:"
-echo "  $VENV/bin/pip install --no-deps $SCRIPT_DIR/alu_qwen3827-0.9.8-py3-none-any.whl"
+ADDON_HINT=$(ls "$SCRIPT_DIR"/alu_qwen3827-*.whl 2>/dev/null | sort -V | tail -1)
+if [ -n "$ADDON_HINT" ]; then
+  echo "  $VENV/bin/pip install --no-deps $ADDON_HINT"
+else
+  echo "  (download alu_qwen3827-<ver>-py3-none-any.whl from the release, then:"
+  echo "   $VENV/bin/pip install --no-deps alu_qwen3827-<ver>-py3-none-any.whl)"
+fi

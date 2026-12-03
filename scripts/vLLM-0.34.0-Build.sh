@@ -207,13 +207,20 @@ SDK_CORE_DIR="$("$VP" -c 'import _rocm_sdk_core, os; print(os.path.dirname(_rocm
 export PYTHONPATH="$SDK_CORE_DIR/share/amd_smi"
 
 step "6: ROCm Triton fork @ $TRITON_BRANCH (validated for vLLM 0.34.0)"
-TRITON_WHL=$(timeout 60 curl -sL "$ROCM_NIGHTLY_INDEX/triton/" 2>/dev/null \
-  | grep -oE "triton-3\.8\.0%2Bgit${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"<]*linux[^\"<]*\.whl" | head -1)
+TRITON_WHL=""
+TRITON_FROM=""
+for IDX in "$ROCM_INDEX" "$ROCM_NIGHTLY_INDEX"; do
+  W=$(timeout 60 curl -sL "$IDX/triton/" 2>/dev/null \
+    | grep -oE "triton-3\.8\.0%2Bgit${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"<]*linux[^\"<]*\.whl" | head -1)
+  if [ -n "$W" ]; then TRITON_WHL=$W; TRITON_FROM=$IDX; break; fi
+done
 if [ -n "$TRITON_WHL" ]; then
-  echo "using prebuilt triton wheel: $TRITON_WHL"
-  "$VP" -m pip install "$ROCM_NIGHTLY_INDEX/triton/$TRITON_WHL" || die "triton wheel install"
+  echo "using prebuilt triton wheel: $TRITON_WHL (from $TRITON_FROM)"
+  "$VP" -m pip install "$TRITON_FROM/triton/$TRITON_WHL" || die "triton wheel install"
 else
-  echo "no prebuilt wheel in the nightly index; building ROCm/triton from source (slow)"
+  echo "WARN: no prebuilt wheel in stable/nightly; building from source."
+  echo "      NOTE: a source-built libtriton can abort bare 'import vllm' with"
+  echo "      LLVM option clashes; the step-11 smoke check is a hard gate."
   rm -rf "$WORK_DIR/triton"
   git clone https://github.com/ROCm/triton.git "$WORK_DIR/triton" || die "triton clone"
   ( cd "$WORK_DIR/triton" && git checkout "$TRITON_BRANCH" || exit 1
@@ -257,6 +264,11 @@ WHL=$(ls -t "$WORK_DIR"/dist/vllm-0.34*.whl 2>/dev/null | head -1)
 echo "wheel: $WHL"
 sha256sum "$WHL"
 
+step "10b: install the built vLLM wheel into the venv"
+"$VP" -m pip install --no-deps "$WHL" || die "pip install $WHL"
+"$VP" -m pip show vllm >/dev/null 2>&1 || die "vllm not visible to pip after install"
+echo "installed: $("$VP" -m pip show vllm | awk '/^Version/{print $2}')"
+
 # Make the venv self-contained: uv's activate does not source bin/activate.d/,
 # so append the TheRock SDK runtime env directly to the activate script
 # (lab launcher pattern: devel lib before core). Idempotent on re-run.
@@ -273,9 +285,13 @@ ACT
   echo "activate updated: 'source $VENV/bin/activate' now sets the SDK runtime env"
 fi
 
-step "11: import smoke (no server is launched)"
-"$VP" -c "import vllm, torch; print('vllm', vllm.__version__); print('torch', torch.__version__); print('cuda_available', torch.cuda.is_available())" \
-  || echo "WARN: import smoke issue (check the log; the GPU may not be visible in this session)"
+step "11: import smoke (neutral cwd + SDK env: TheRock libs must lead LD path)"
+SITE_DIR=$("$VP" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+( cd / && env -u LD_PRELOAD -u PYTHONPATH -u PYTHONHOME \
+    ROCM_HOME="$SITE_DIR/_rocm_sdk_devel" \
+    LD_LIBRARY_PATH="$SITE_DIR/_rocm_sdk_devel/lib:$SITE_DIR/_rocm_sdk_core/lib:$SITE_DIR/lib" \
+    "$VP" -c "import vllm, torch; print('vllm', vllm.__version__); print('torch', torch.__version__); print('cuda_available', torch.cuda.is_available())" ) \
+  || die "import smoke FAILED - vllm is not usable from this venv"
 
 step "stack summary"
 echo "  vllm tag        : $VLLM_TAG ($(git -C "$SRC" rev-parse --short HEAD 2>/dev/null))"

@@ -46,7 +46,7 @@ __all__ = [
 ]
 
 # Native ALU Attention package version.
-__version__ = "0.10.0rc1"
+__version__ = "0.13.0"
 
 # Version advertised when this package stands in for flash_attn. This is part of the drop-in API
 # contract, not a claim of authorship: downstream libraries feature-gate behavior by version

@@ -201,36 +201,6 @@ def _register_gdn_decode(_env_set, _on_gfx1030):
     return _g.install_gdn_decode_hook(_env_set, _on_gfx1030)
 
 
-def _register_w4a16(_env_set, _on_gfx1030):
-    """W4A16 GPTQ 4-bit linear kernel (ALU 0.10.0, from-scratch, gfx1030).
-    Registers AluW4A16K at index 0 of the ROCM MPLinearKernel list so it
-    beats stock TritonW4A16 (which on gfx1030 runs ~9-17% of peak).
-    decode M<=32 -> split-K LDS decode kernel; M>=33 -> tiled GEMM.
-    Gated: master ALU_DISABLE, sub ALU_DISABLE_W4A16."""
-    try:
-        from alu_attn import w4a16 as _w
-    except Exception as e:  # noqa: BLE001
-        print("[alu-attn] W4A16 part: module import failed (%r) -> stock "
-              "W4A16 kernel." % (e,), flush=True)
-        return False
-    return _w.install_w4a16_hook(_env_set, _on_gfx1030)
-
-
-def _register_gemv(_env_set, _on_gfx1030):
-    """GEMV part (ALU 0.10.0, from-scratch, gfx1030): replaces the rocBLAS
-    path for M=1 fp16 unquantized linears (lm_head et al) with the ALU
-    warp-per-row GEMV. Wraps rocm_unquantized_gemm (bound at model-build
-    time); non-eligible calls fall through bit-identically.
-    Gated: master ALU_DISABLE, sub ALU_DISABLE_GEMV."""
-    try:
-        from alu_attn import gemv as _g
-    except Exception as e:  # noqa: BLE001
-        print("[alu-attn] GEMV part: module import failed (%r) -> stock "
-              "fp16 GEMM." % (e,), flush=True)
-        return False
-    return _g.install_gemv_hook(_env_set, _on_gfx1030)
-
-
 def register_alu_plugins() -> None:
     """The base wheel's general_plugins EP (no-arg callable)."""
     helpers = _platform()
@@ -244,7 +214,16 @@ def register_alu_plugins() -> None:
     _register_act(_env_set, _on_gfx1030)
     _register_gdn_decode(_env_set, _on_gfx1030)
     _register_w4a16(_env_set, _on_gfx1030)
-    _register_gemv(_env_set, _on_gfx1030)
+
+
+def _register_w4a16(_env_set, _on_gfx1030) -> None:
+    """W4A16 linear-kernel replacement (0.13.0); gates inside."""
+    try:
+        from alu_attn.w4a16 import plugin as _w4p
+        _w4p.register()
+    except Exception as e:  # never break the other parts
+        print(f"[alu-w4a16] registration FAILED (continuing without it): "
+              f"{e}", flush=True)
 
 
 # Alias so the EP can point at either name.
