@@ -415,6 +415,28 @@ class AluAttentionImpl(TritonAttentionImpl):
                 f"{reason}"
             )
 
+        # ALU_PREFILL_TRITON_MAX (0.13.1): SMALL/MID prefill batches delegate
+        # to the HOST Triton computation by handing this one forward to the
+        # inherited TritonAttentionImpl. Rationale (bench-full 12-04, quad):
+        # host-triton beats _C.fwd_varlen below ~64K query tokens (1K: 1398
+        # vs 1152) while ALU wins deep context (240K: 562 vs 552) — the knob
+        # keeps the win on both ends. default -1 = disabled = ALU owns every
+        # batch (0.13.0 behavior). Decode (DEC) batches never touch this.
+        _pt_max = int(__import__("os").environ.get("ALU_PREFILL_TRITON_MAX", "-1"))
+        if (
+            _pt_max >= 0
+            and int(attn_metadata.num_actual_tokens) <= _pt_max
+            and bool(
+                getattr(attn_metadata, "alu_all_fresh_prefill", False)
+                or getattr(attn_metadata, "alu_single_prefill", False)
+            )
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            return super().forward(
+                layer, query, key, value, kv_cache, attn_metadata,
+                output, output_scale, output_block_scale,
+            )
+
         # ALU_DISPATCH_DEBUG (0.6.3 concurrency dev): per-step dispatch
         # counter, printed to stderr every 1000 forwards per worker.
         # Inert unless the env var is set to "1". It resolves the actual
