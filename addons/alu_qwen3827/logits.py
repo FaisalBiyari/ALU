@@ -36,11 +36,11 @@ class AluLogitsProcessorMixin:
             and hidden_states.dim() == 2
             and hidden_states.size(0) <= 4
             and hidden_states.is_contiguous()
-            and getattr(lm_head, "dtype", None) == torch.float16
         ):
             weight = getattr(lm_head, "weight", None)
             if (
                 weight is not None
+                and weight.dtype == torch.float16
                 and weight.dim() == 2
                 and weight.size(1) == hidden_states.size(1)
                 and weight.size(0) % 4 == 0
