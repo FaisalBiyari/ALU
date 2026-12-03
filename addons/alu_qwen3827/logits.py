@@ -1,0 +1,74 @@
+# alu_qwen3827.logits — ALU lm_head dispatch via the official PluggableLayer
+# swap (LogitsProcessor is @PluggableLayer.register("logits_processor") on
+# vLLM 0.34). Motivation (measured 12-04 kineto, fp16 Qwen3.8-27B TP4):
+# the stock head path is eager and takes the fp32-out `torch.mm` branch =
+# 6.3 ms/step rocBLAS (MT128x256) for the [1,5120]x[5120,N_rank] decode
+# GEMM, while every other layer GEMM runs on the ALU m1_ksplit family
+# (~96 us at (8704,5120)). Same kernel, one official swap away.
+#
+# Contract:
+#   * Registered ONLY through op_registry_oot (never touches a host file);
+#     a host-provided OOT entry of the same class name wins.
+#   * Eligibility is decided at RUNTIME (real M, dtypes, guards). Anything
+#     but a tiny-M fp16 bias-less decode step falls through to
+#     super()._apply_head — the exact stock path (chunking, head_dtype,
+#     fp32-out mm, quantized heads: all untouched).
+#   * Output dtype matches the stock head path exactly: the ALU kernel
+#     accumulates fp32, writes fp16, and the result is cast to self.head_dtype. Only rounding (fp16 logits ~1e-3) differs; identical to
+#     what the R2O reference stack shipped in production.
+from __future__ import annotations
+
+import torch
+
+from alu_qwen3827 import gemm as _gemm_mod
+from alu_qwen3827.gemm import _cap
+
+
+class AluLogitsProcessorMixin:
+    """lm_head ALU dispatch for tiny-M decode steps (see module docstring)."""
+
+    def _apply_head(self, lm_head, hidden_states, embedding_bias):
+        if (
+            _gemm_mod._decode_op_ok
+            and _cap()["GEMM"]["enabled"]
+            and embedding_bias is None
+            and hidden_states.dtype == torch.float16
+            and hidden_states.dim() == 2
+            and hidden_states.size(0) <= 4
+            and hidden_states.is_contiguous()
+            and getattr(lm_head, "dtype", None) == torch.float16
+        ):
+            weight = getattr(lm_head, "weight", None)
+            if (
+                weight is not None
+                and weight.dim() == 2
+                and weight.size(1) == hidden_states.size(1)
+                and weight.size(0) % 4 == 0
+                and weight.size(1) % 8 == 0
+                and weight.size(1) <= 8192
+                and weight.is_contiguous()
+            ):
+                # M=1 -> skinny; M=2..4 -> smallm (inside the leaf op).
+                # head_dtype fp32 equivalence: cast the fp16 result back.
+                out = torch.ops.vllm.alu_qwen3827_decode(hidden_states, weight)
+                return out.to(getattr(self, "head_dtype", torch.float32))
+        return super()._apply_head(lm_head, hidden_states, embedding_bias)
+
+
+def make_oot_logits_processor(stock_cls):
+    class _AluLogitsProcessor(AluLogitsProcessorMixin, stock_cls):
+        pass
+
+    _AluLogitsProcessor.__name__ = stock_cls.__name__
+    _AluLogitsProcessor.__qualname__ = stock_cls.__qualname__
+    return _AluLogitsProcessor
+
+
+def register_logits_processor() -> None:
+    from vllm.model_executor.custom_op import op_registry_oot
+    from vllm.model_executor.layers.logits_processor import LogitsProcessor
+
+    cname = LogitsProcessor.__name__
+    if cname in op_registry_oot:
+        return  # host-provided OOT wins (never clobber)
+    op_registry_oot[cname] = make_oot_logits_processor(LogitsProcessor)

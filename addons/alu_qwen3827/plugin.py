@@ -88,6 +88,12 @@ def register_addon_plugins() -> None:
             registered.append("GEMM")
         except Exception as e:  # noqa: BLE001
             print("[alu-qwen3827] GEMM register FAILED: %r (part off, rest continue)" % (e,), flush=True)
+        try:
+            from alu_qwen3827.logits import register_logits_processor
+            register_logits_processor()   # lm_head ALU dispatch rides the GEMM part
+            registered.append("LOGITS(GEMM)")
+        except Exception as e:  # noqa: BLE001
+            print("[alu-qwen3827] LOGITS register FAILED: %r (head stays stock)" % (e,), flush=True)
 
     if cap["GDN_PREFILL"]["enabled"]:
         try:
