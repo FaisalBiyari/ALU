@@ -63,6 +63,9 @@ export MAX_JOBS
 
 VENV="$WORK_DIR/.venv"
 VP="$VENV/bin/python"
+# venv bin on PATH for the whole script (cmake/ninja installed by step 4 are
+# needed by setup.py when this runs under a minimal service PATH)
+export PATH="$VENV/bin:$PATH"
 SRC="$WORK_DIR/vllm-src"
 
 ts()  { date -u +"%F %T"; }
@@ -210,13 +213,13 @@ step "6: ROCm Triton fork @ $TRITON_BRANCH (validated for vLLM 0.34.0)"
 TRITON_WHL=""
 TRITON_FROM=""
 for IDX in "$ROCM_INDEX" "$ROCM_NIGHTLY_INDEX"; do
-  W=$(timeout 60 curl -sL "$IDX/triton/" 2>/dev/null \
-    | grep -oE "triton-3\.8\.0%2Bgit${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"<]*linux[^\"<]*\.whl" | head -1)
+  W=$(timeout 60 curl -sL "${IDX%/}/triton/" 2>/dev/null \
+    | grep -oE "triton-3\.8\.0%2Bgit${TRITON_BRANCH:0:8}[^\"<]*-cp312-cp312-[^\"]*linux[^\"<]*\.whl" | head -1)
   if [ -n "$W" ]; then TRITON_WHL=$W; TRITON_FROM=$IDX; break; fi
 done
 if [ -n "$TRITON_WHL" ]; then
   echo "using prebuilt triton wheel: $TRITON_WHL (from $TRITON_FROM)"
-  "$VP" -m pip install "$TRITON_FROM/triton/$TRITON_WHL" || die "triton wheel install"
+  "$VP" -m pip install "${TRITON_FROM%/}/triton/$TRITON_WHL" || die "triton wheel install"
 else
   echo "WARN: no prebuilt wheel in stable/nightly; building from source."
   echo "      NOTE: a source-built libtriton can abort bare 'import vllm' with"
