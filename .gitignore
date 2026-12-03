@@ -1,0 +1,22 @@
+# Build products: this repository commits sources plus the prebuilt gfx1030 .so
+# files under wheel/. Everything produced by src/alu_ar/build*.py or a local
+# HIP/torch extension rebuild stays out of git.
+build/
+temp.linux*/
+lib.linux*/
+*.o
+*.ninja
+*.ninja_log
+CMakeFiles/
+CMakeCache.txt
+*.egg-info/
+__pycache__/
+*.pyc
+
+# vLLM build workspace created by scripts/vLLM-0.34.0-Build.sh
+vllm-0.34.0-rocm-build/
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store

@@ -164,20 +164,21 @@ def _needs_qv_path(q, v, qv):
 # ------------------------- input layout -------------------------
 # Public API layout is (B,S,H,D), while the kernel consumes [B,H,S,D]. An older wrapper called
 # .transpose(1,2).contiguous() on q, k, and v for every invocation, creating three full copies even
-# though the kernel supports arbitrary strides as long as stride_d==1. Measurements in
-# lab/sweep_strides.py and lab/sweep_rule_check.py showed bit-for-bit identical output. Copies cost
-# 9–30% of public-call time; strided K/V reads cost 0–10%, with the penalty driven by reread
-# multiplicity rather than total K/V size. The policy below is deliberately conservative and only
-# enables strided K/V in regions where a win was measured reliably.
+# though the kernel supports arbitrary strides as long as stride_d==1. Stride sweeps showed
+# bit-for-bit identical output. Copies cost 9-30% of public-call time; strided K/V reads cost
+# 0-10%, with the penalty driven by reread multiplicity rather than total K/V size. The policy
+# below is deliberately conservative and only enables strided K/V in regions where a win was
+# measured reliably.
 _BYTES_128MB = 128 * 2 ** 20
 
 
 def _kv_can_be_strided(SQ, D, Hq, Hkv, causal, kv_bytes):
     # Kernel q tile; see launch_cfg / launch_d512 in fa_forward.hip. D512 uses the
     # D-split kernel (BR=32) so the conservative reread bound keeps strided K/V off by default.
+    BR = 32
     reread = math.ceil(SQ / BR) * (Hq / Hkv) / (2 if causal else 1)
     if reread <= 32:
-        return True     # Measured win across all sampled cells, sometimes 20–40%.
+        return True     # Measured win across all sampled cells, sometimes 20-40%.
     if reread <= 64 and kv_bytes >= _BYTES_128MB:
         return True     # At multiplicity 64, large K/V copy cost exceeds the stride penalty.
     return False        # Remain conservative outside the measured winning regions.
