@@ -281,8 +281,18 @@ def _skinny_decode_op_impl(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
             return torch.nn.functional.linear(x, w)
         P = _pick_smallm_p(M, N, K, w, x)
         return mod.smallm_mm(w, x, M, N, K, P)
-    # M >= 5: stock (n==5 refused since 0.9.1; larger M is prefill territory,
-    # handled by the split path or the base wheel).
+    # M >= 5: prefill territory. The N-cliff split lives INSIDE this op
+    # (0.9.12): apply()'s traced _gemm_split_impl is never reached once the
+    # decode leaf gate fronts the layer, and ONLY here is the real M known at
+    # replay time. gate_up (8704,5120): two half-N F.linear (rocBLAS M=1024
+    # N-cliff fix). M = 5..127 stays stock (n==5 refused since 0.9.1).
+    if M >= 128 and (N, K) in _SPLIT_SHAPES:
+        h = N // 2
+        return torch.cat(
+            (torch.nn.functional.linear(x, w[:h], None),
+             torch.nn.functional.linear(x, w[h:], None)),
+            dim=-1,
+        )
     return torch.nn.functional.linear(x, w)
 
 

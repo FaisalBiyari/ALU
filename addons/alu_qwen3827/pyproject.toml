@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alu-qwen3827"
-version = "0.9.10"
+version = "0.9.12"
 description = "Optional out-of-tree optimized Qwen3.8-27B (Qwen3_5) add-on for alu-attn: GDN decode ALU kernel, split-N skinny GEMM, and (vLLM 0.34+) the truthful GDN prefill defer-report (base wheel owns the prefill ALU kernel), via the official vLLM extension points (OOT pluggable layers + register_model). No monkey-patching."
 readme = "README.md"
 requires-python = ">=3.11"
