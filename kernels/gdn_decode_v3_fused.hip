@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // gdn_decode_v3_fused.hip — Gated-Delta-Net (GDN) single-token DECODE for gfx1030.
 //
 // FULLY FUSED primitive (0.8.1): width-4 causal conv1d + gating + delta-rule

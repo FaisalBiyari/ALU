@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """bert_padding — compatibility with `flash_attn.bert_padding`.
 
 Many projects that simply import flash_attn also use unpad_input/pad_input from this module to

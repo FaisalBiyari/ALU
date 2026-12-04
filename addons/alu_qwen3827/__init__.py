@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_qwen3827 — OPTIONAL model add-on for alu-attn.
 #
 # This package is the out-of-tree "optimized Qwen3.8-27B" add-on. It depends on
@@ -14,5 +14,5 @@
 # other model's behavior.
 from alu_qwen3827.policy import resolve_addon_capability, _logger  # noqa: F401
 
-__version__ = "0.9.15"
+__version__ = "0.9.16"
 __all__ = ["__version__"]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Shared host/device decode ABI. Keep a single definition to prevent layout drift.
 //
 // 0.7.x note: `int* ns_row` was added in 0.7.0 (decode split schedule) immediately after

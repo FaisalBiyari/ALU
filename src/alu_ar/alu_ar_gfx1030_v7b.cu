@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // ============================================================================
 // ALU_AR v7 — from-scratch All-Reduce / Quick-Reduce for AMD gfx1030 (RDNA2)
 // over Infinity Fabric Link Bridge (IFLB / xGMI). ALU Platform kernel.

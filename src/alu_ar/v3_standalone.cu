@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // ALU_AR v3 standalone W=4 launcher (no torch.distributed, no NCCL).
 // Allocates 4 uncached IPC buffers, opens handles, launches the kernel for a
 // given N. Run with 4 MPI-free ranks: use hipIpcGetMemHandle + file exchange?

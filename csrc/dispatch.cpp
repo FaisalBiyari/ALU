@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include "alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 // dispatch.cpp — host-side torch wrapper around the HIP kernels: fa_forward_launch for forward and
 // alu_attn_backward_launch for backward. Exposes torch.ops.alu_attn.{fwd,bwd}. ROCm intentionally

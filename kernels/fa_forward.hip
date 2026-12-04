@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include "../csrc/alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 // fa_forward.hip — exact FlashAttention-2 forward for gfx1030 (RX 6800 XT), inference path.
 // MAIN LEVER vs the champion (flash_prefill3, memory-bound at 94% HBM): GQA REUSE — one workgroup

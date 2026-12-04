@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // alu_siluact — from-scratch gfx1030 SwiGLU activation (silu_and_mul).
 //
 //   x: (M, 2d) fp16 ROW-MAJOR, gate/up INTERLEAVED PER ROW:

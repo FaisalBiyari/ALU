@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """Name- and behavior-compatible `flash_attn.modules.mha` wrappers over ALU Attention kernels.
 
 Upstream provides ready-to-use attention layers that call flash_attn_* functions internally. This

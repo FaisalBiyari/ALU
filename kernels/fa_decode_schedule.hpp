@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Host-only scheduling math, shared with CPU regression tests. No GPU runtime dependency.
 #pragma once
 // 0.7.1 note: unchanged from 0.6.2. The 0.7.0 nsplit schedule lives in the device kernels

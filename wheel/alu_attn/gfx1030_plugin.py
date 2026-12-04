@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """gfx1030_plugin — vLLM platform plugin for ALU Attention (RDNA2 / gfx1030).
 
 Installed as a vLLM ``vllm.platform_plugins`` entry point

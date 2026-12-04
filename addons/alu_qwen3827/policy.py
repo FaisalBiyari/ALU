@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_qwen3827.policy — add-on capability resolution (pure Python, no vLLM).
 #
 # Mirrors the base alu-attn POLICY surface but only for the add-on parts

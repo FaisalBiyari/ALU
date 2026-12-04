@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """ALU Attention backend for AMD RDNA2 (gfx1030).
 
 ALU Attention is the default MHA backend for gfx1030. It runs standard causal

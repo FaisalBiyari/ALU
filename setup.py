@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """Build the Linux/ROCm extension from this complete source checkout."""
 from pathlib import Path
 import runpy
@@ -30,7 +30,7 @@ dependencies = [str(p) for base in (ROOT / "kernels", HERE / "csrc")
 setup(
     name="alu_attn",
     version="0.13.1",
-    license="GPL-3.0-or-later",
+    license="GPL-3.0-only",
     author="Faisal Biyari",
     package_dir={"": "wheel"},
     description="Linux/ROCm FlashAttention HIP kernels for RDNA2/gfx1030",

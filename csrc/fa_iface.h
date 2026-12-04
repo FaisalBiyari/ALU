@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Host/HIP ABI declarations. Struct layouts must match their kernel definitions.
 // Stream handles cross this C-linkage boundary as opaque pointers.
 #pragma once

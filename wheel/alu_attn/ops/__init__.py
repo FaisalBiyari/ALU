@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """Name-compatible `flash_attn.ops` implemented in pure torch without Triton.
 
 Triton is not available for ROCm gfx1030 in this project, so these functions use ordinary torch

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // alu_midsm.hip — weight-stationary skinny GEMM EXTENDED to M=2..24 (from scratch,
 // gfx1030). Same proven design as alu_skinny_smallm.hip (one 32-wide wave per output
 // row n; all M dot-products per wave; weight read ONCE; P-way K-split; fp16 out),

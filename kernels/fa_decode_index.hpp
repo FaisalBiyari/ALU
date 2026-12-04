@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // The same request mapping and mask bounds run on the GPU and in host-side tests.
 #pragma once
 #include "fa_decode_params.hpp"

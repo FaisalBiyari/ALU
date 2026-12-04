@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // gdn_decode_v4.hip — GDN single-token DECODE, v4: SYNC-FREE, all-registers.
 //
 // v2 (gdn_dec) stages q/k into LDS and computes the q/k L2-norm as a 2-stage

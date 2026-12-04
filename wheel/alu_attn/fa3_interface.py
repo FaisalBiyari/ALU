@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """FA-3 argument ordering for the top-level `flash_attn_interface` package used by hopper/.
 
 FA-2 and FA-3 use DIFFERENT positional argument orders:

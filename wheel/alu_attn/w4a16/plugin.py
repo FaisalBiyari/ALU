@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # vLLM general-plugin entry: load ALU w4a16 ext, register op + kernel.
 # Attached purely via official extension points:
 #   * vllm.general_plugins entry point (wheel alu_attn.plugin EP calls

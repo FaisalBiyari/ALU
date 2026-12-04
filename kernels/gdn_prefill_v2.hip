@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // gdn_prefill_v2.hip — GDN PREFILL v2: house __builtin_amdgcn_fdot2 GEMMs +
 // half2/bank-spread LDS staging (BT=64). Same algorithm/ABI as gdn_prefill.hip
 // (v1 scalar scaffold, validated). v2 = the performance version: fp16 fdot2

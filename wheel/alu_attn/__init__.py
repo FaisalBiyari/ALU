@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """alu_attn — drop-in flash-attn implementation for AMD RDNA2/gfx1030 on ROCm.
 
 Exact FlashAttention (forward, backward, and decode) on HIP `v_dot2_f32_f16` kernels with a
@@ -47,7 +47,7 @@ __all__ = [
 ]
 
 # Native ALU Attention package version.
-__version__ = "0.13.2"
+__version__ = "0.13.3"
 
 # Version advertised when this package stands in for flash_attn. This is part of the drop-in API
 # contract, not a claim of authorship: downstream libraries feature-gate behavior by version

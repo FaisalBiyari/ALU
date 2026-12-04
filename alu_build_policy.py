@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """ALU Attention compiler policy. Loaded by setup.py without importing the GPU package.
 
 No finite-only arithmetic, unsafe reassociation, or blanket fast-math is allowed.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_attn.siluact — 0.9.5: ALU-native SwiGLU activation (silu_and_mul) for
 # gfx1030, as a graph-safe opaque torch op.
 #

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """alu_attn.platform — out-of-tree vLLM platform plugin (detection + EP factory).
 
 PURE PYTHON — this module MUST NOT import vLLM. vLLM loads the

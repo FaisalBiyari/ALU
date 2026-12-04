@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // ============================================================================
 // ALU_AR v4 — from-scratch size-adaptive All-Reduce / Quick-Reduce for
 // AMD gfx1030 (RDNA2) over Infinity Fabric Link Bridge (IFLB / xGMI).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // gdn_prefill.hip — GDN PREFILL, ALU port of chunk_gated_delta_rule_fwd_kernel_h
 // (vllm FLA chunk_delta_h.py). Correct-first v1: 256 threads (16x16), state h
 // in registers, per-chunk 2 GEMMs (v = w@hT, h += vT@k) + intra-chunk gate.

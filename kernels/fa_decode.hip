@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include "../csrc/alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 // fa_decode.hip — FlashAttention decode with KV cache for gfx1030, inference path.
 // Features: split-KV (parallelism over context -> hundreds of workgroups to fill the GPU), PAGED KV

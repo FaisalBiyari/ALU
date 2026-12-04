@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include <torch/extension.h>
 #include "../../kernels/gdn_decode.hip"
 extern "C" void* alu_current_stream(long long dev);

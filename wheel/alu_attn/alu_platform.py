@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """alu_attn.alu_platform — the out-of-tree ALUPlatform class (out-of-tree).
 
 This module imports vLLM and is imported ONLY after vLLM has finished loading

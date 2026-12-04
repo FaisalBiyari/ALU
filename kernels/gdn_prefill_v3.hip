@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // gdn_prefill_v3.hip — GDN PREFILL v3: VS=32 (4 V-slices) -> 2x active CUs.
 // BT=64 (integration-compatible: the WY chain shares FLA_CHUNK_SIZE=64, and h
 // [B,NT,H,V,K] must match chunk_fwd_o's chunking — so BT is FIXED at 64; the

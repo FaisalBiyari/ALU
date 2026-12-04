@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include "../csrc/alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 // backward.hip — FlashAttention-2 BACKWARD for gfx1030 (RX 6800 XT), dtype-generic (fp16/bf16/fp32).
 // FA-2 scheme WITHOUT ATOMICS => determinism by construction (bit-for-bit reproducible; deterministic=True/False

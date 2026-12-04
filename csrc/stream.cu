@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #include "alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 // stream.cu — obtain the current PyTorch stream and device CU count in a translation unit
 // compiled by the ROCm/HIP toolchain. PyTorch's ROCm build intentionally exposes the CUDA-spelling

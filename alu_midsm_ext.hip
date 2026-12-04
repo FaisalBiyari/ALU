@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // alu_midsm_ext.hip — pybind for the M=2..24 weight-stationary GEMM (alu_midsm.hip).
 #include "alu_midsm.hip"
 #include <torch/extension.h>

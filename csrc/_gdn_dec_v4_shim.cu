@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // _gdn_dec_v4_shim.cu — torch shim for the sync-free all-registers GDN decode
 // (v4). Same ABI as gdn_dec (v2); the kernel is faster because it drops LDS
 // staging + 3 __syncthreads by computing the q/k L2-norm in a single in-register

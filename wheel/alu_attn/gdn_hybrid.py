@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_attn.gdn_hybrid — rev 0.9.4: from-scratch gfx1030 GDN-chunked-prefill
 # fwd_h (the 54% stage) swapped into stock's 6-stage GDN prefill glue, via an
 # OOT CustomOp (official extension point, no monkey-patch, no host edits).

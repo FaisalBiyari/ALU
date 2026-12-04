@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_qwen3827.gemm — OOT pluggable linear: skinny GEMM for Qwen3.8-27B on
 # gfx1030, now FULLY ALU-OWNED (0.9.2), TORCH.COMPILE-CORRECT (0.13.0).
 #

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // alu_skinny_v2.hip — ALU-native skinny GEMM (M=1 decode dot out = x @ W^T),
 // gfx1030. ORIGINAL design (not a port): one 32-wide wave per (row, k-slice);
 // P-way in-block K-split (P in {1,2,4}); 16B coalesced W+x loads; fp32

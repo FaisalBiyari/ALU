@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // fa_common.hpp — shared types, bf16 conversion, Philox dropout, and fp64 CPU oracle for gates.
 // gfx1030 hardware path only: v_dot2_f32_f16 via __builtin_amdgcn_fdot2, exp2f, __shfl_xor(width=16).
 #pragma once

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // _gdn_prefill_shim.cu — torch shim for the ALU GDN PREFILL (chunk_h port) v3.
 // Drop-in for the Triton chunk_gated_delta_rule_fwd_h kernel (packed-B, fp16,
 // natural-log g). Launches gdn_prefill_k64_v3 (VS=32, 48 WGs @B=1).

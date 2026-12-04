@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # ALU Platform W4A16 linear kernel — from-scratch gfx10-series (RDNA2) binding.
 # Wraps ONLY ALU-owned kernels (alu_w4a16.hip: from-scratch, ALU-owned).
 # Implements the vLLM v0.34 MPLinearKernel interface so it can be

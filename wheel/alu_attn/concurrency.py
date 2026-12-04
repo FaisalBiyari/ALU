@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """Pure host-side capacity and scheduling math for ALU Attention.
 
 64 is the initial qualification target, not an architectural batch-size limit.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 #ifndef GDN_DECODE_HIP
 #define GDN_DECODE_HIP
 

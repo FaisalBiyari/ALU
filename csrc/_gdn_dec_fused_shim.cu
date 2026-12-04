@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // _gdn_dec_fused_shim.cu — torch shim for the FULLY FUSED GDN decode primitive
 // (width-4 causal conv1d + gating + delta-rule state-update in ONE launch).
 //

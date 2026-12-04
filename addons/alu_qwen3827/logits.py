@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_qwen3827.logits — ALU lm_head dispatch via the official PluggableLayer
 # swap (LogitsProcessor is @PluggableLayer.register("logits_processor") on
 # vLLM 0.34). Motivation (measured 12-04 kineto, fp16 Qwen3.8-27B TP4):

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """Packed, paged attention for continuous batching and linear MTP verification.
 
 This is an attention primitive, not a request scheduler or a speculative sampler.

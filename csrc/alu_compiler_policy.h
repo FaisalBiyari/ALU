@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // ALU Attention Linux compiler contract. Included before project and PyTorch code.
 #pragma once
 #define ALU_COMPILER_POLICY_ID "alu-linux-cxx20-precise-v2"

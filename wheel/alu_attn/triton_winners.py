@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_attn.triton_winners — rev-C: wheel-first static Triton winners for the
 # gfx1030 GDN chunked-prefill kernels.
 #

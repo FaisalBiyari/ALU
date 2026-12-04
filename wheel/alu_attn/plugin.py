@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_attn.plugin — vllm.general_plugins entry point for the GENERAL wheel
 # (rev 0.9.5). Called by vLLM AFTER `import vllm` completes (so the platform is
 # resolved and stock's own env_override install() has already run). Registers

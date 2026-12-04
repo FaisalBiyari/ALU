@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_qwen3827.gdn_decode — OOT pluggable layer: GDN decode via the ALU kernel.
 #
 # Out-of-tree replacement for the in-tree

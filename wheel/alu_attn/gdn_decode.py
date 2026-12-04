@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 # alu_attn.gdn_decode — 0.9.6 GDN decode override (general wheel).
 #
 # Replaces BOTH stock decode Triton kernels (causal_conv1d_update +

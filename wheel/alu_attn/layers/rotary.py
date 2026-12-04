@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 """Pure-torch compatibility with `flash_attn.layers.rotary`.
 
 Upstream uses a Triton kernel; this module implements the same behavior with ordinary torch
