@@ -1,0 +1,37 @@
+ALU
+===
+
+Upstream attribution
+--------------------
+Portions of ALU are derived from the RDNA2 attention implementation
+flash-attention-rdna2 by 2kiss:
+
+    https://github.com/2kiss/flash-attention-rdna2
+    Copyright 2026 2kiss
+    Licensed under the Apache License, Version 2.0.
+
+The complete upstream license, including its copyright notice, is preserved
+verbatim in LICENSES/Apache-2.0.txt. ALU's initial commit
+6f2e349f0dd53b9b8d257207747b201e8469ddba
+explicitly documented this lineage in its NOTICE.
+
+ALU changes include native GQA 3/6 decode for rank-local TP1/2/4/8 layouts,
+paged-KV stride handling, current-stream execution, CU-aware decode split
+planning, packed-request indexing, caller-owned scratch buffers, vLLM
+integration, head_dim 512 support, and subsequent ALU kernel and dispatch
+work. This description records project lineage; it is not a claim of exclusive
+authorship, independently verified performance, or patent clearance.
+
+Licensing
+---------
+The combined ALU distribution is licensed under GPL-3.0-only (see LICENSE).
+The Apache-2.0 terms and notices applicable to inherited material remain
+preserved. This does not revoke any rights previously granted under Apache-2.0,
+or change the licenses of external dependencies. See docs/PURITY.md for
+the known source map and limitations of the provenance review.
+
+External integration
+--------------------
+ALU interfaces with vLLM, PyTorch and ROCm. Their respective licenses apply
+to their own code. Interface compatibility alone does not establish that
+an implementation is original or that third-party code is absent.

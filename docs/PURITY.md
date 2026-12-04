@@ -1,16 +1,74 @@
----
-tags: [alu]
-created: 2026-12-04
----
+# Source provenance and attribution
 
-# PURITY
+This document replaces the previous blanket originality ("PURITY") claim.
+ALU began as a derivative of the Apache-2.0 RDNA2 attention implementation
+[2kiss/flash-attention-rdna2](https://github.com/2kiss/flash-attention-rdna2).
+The original ALU NOTICE at commit
+[`6f2e349f0dd5`](https://github.com/FaisalBiyari/ALU/blob/6f2e349f0dd53b9b8d257207747b201e8469ddba/NOTICE)
+records that relationship. ALU subsequently added and modified kernels,
+dispatch paths, integrations and build tooling. Attribution to upstream does
+not diminish the work on those additions.
 
-ALU code is written from scratch specifically for ALU. Rules applied since 2026-12-02:
+## Licenses
 
-- No code copied from vLLM, flash-attention, AITER, composable-kernel, or ROCm samples — only their **public interfaces** are re-implemented.
-- Compatibility modules (`flash_attn_interface.py`, `bert_padding.py`, `layers/`, `modules/`, `ops/`, `paged.py`) reproduce upstream **behavior and argument order** in original code (pure-torch or ALU-kernel backed). Verified by line-count and content divergence against upstream (e.g. ALU norm wrappers: 20–121 lines vs upstream 473).
-- The QuickReduce wrapper (`quickreduce/quick_all_reduce.py`) is a from-scratch reimplementation over the official vLLM backend hook.
-- Kernels (`kernels/`, `csrc/`, `src/alu_ar/`, top-level `*.hip`) are original designs. One historical A/B variant implementing an external FA-2 proposal (`fa2_gfx1030.hip`) was explored in 2026 and **is not shipped and not in this tree** — the shipped attention path is `fa_forward_phase80` from `kernels/fa_forward.hip`.
-- Verification method per release: string-sweep for attribution markers, upstream-file divergence diff, wheel-members-vs-tree byte check (`scripts/verify_artifact_lineage.py`).
+- The combined ALU distribution is GPL-3.0-only; see [LICENSE](../LICENSE).
+- The original upstream license and copyright notice are preserved verbatim in
+  [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt).
+- [NOTICE](../NOTICE) records project attribution. Inherited files identify their
+  upstream relationship and applicable license notices.
+- Previously granted Apache-2.0 rights are not revoked by subsequent licensing
+  changes. External dependencies retain their own licenses.
 
---- Last updated: 2026-12-04
+## Known inherited source map
+
+The following is a conservative, non-exhaustive map. File mappings identify
+lineage rather than asserting that every line or later addition is upstream code.
+
+| ALU path | Upstream path |
+| --- | --- |
+| `kernels/backward.hip`, `fa_common.hpp`, `fa_decode.hip`, `fa_forward.hip` | Corresponding files under `kernels/` |
+| `kernels/fa_decode_gate.inc`, `fa_forward_gate.inc` | Corresponding gate files under `kernels/` |
+| `kernels/fa_common_hip.hpp` | Generated hipify counterpart of `kernels/fa_common.hpp` |
+| `csrc/_bwd_shim.cu`, `_dec_shim.cu`, `_fwd_shim.cu`, `dispatch.cpp`, `fa_iface.h`, `stream.cu` | Corresponding files under `package/csrc/` |
+| `wheel/alu_attn/__init__.py`, `bert_padding.py`, `fa3_interface.py`, `flash_attn_interface.py`, `torch_op.py` | Corresponding files under `package/fable_attn/` |
+| `wheel/alu_attn/layers/`, `modules/`, `ops/` | Corresponding compatibility modules under `package/fable_attn/` |
+| `setup.py` | Historical build layout under `package/setup.py`; substantially changed |
+
+## Evidence and limitations
+
+On 2026-12-05, the initial ALU snapshot and current source were compared with
+upstream snapshot
+[`28ff81534f33`](https://github.com/2kiss/flash-attention-rdna2/tree/28ff81534f33d8ee6a7f8702f079d053130ceef5).
+The upstream snapshot is a comparison reference, not a verified original import
+commit. The original ALU license text matches that upstream snapshot exactly.
+
+Shared contiguous source sequences remain in attention kernels, the native
+dispatcher, and compatibility modules. The historical `fa2_gfx1030.hip` variant
+is not present in the current tree, but remains in repository history.
+Different line counts, renamed symbols, removal of attribution markers,
+and wheel-to-tree comparisons do not establish independent authorship.
+
+This review has not established exhaustive third-party provenance. It has
+not cleared every QuickReduce, GEMM, GDN, W4A16 or other later implementation
+against all relevant upstream projects. It has not verified existing wheels,
+archives, or historical binary releases. No assertion of clean-room
+implementation or legal clearance is made.
+
+## Release requirements
+
+Before public distribution:
+
+- Preserve relevant upstream copyright, patent, trademark and attribution
+  notices and identify changes to inherited source.
+- Review later additions and build inputs for further inherited code; record
+  the source revision and applicable terms for each identified dependency.
+- Include LICENSE, NOTICE and the upstream license in rebuilt distributions
+  that contain inherited material. Inspect wheel/ZIP contents, not just the
+  source repository.
+- Confirm the corresponding source and build instructions for distributed
+  binaries and any applicable GPLv3 source obligations.
+- Review historical tags and downloadable artifacts separately. Do not
+  silently replace artifacts under the same version.
+
+`scripts/verify_artifact_lineage.py` checks selected wheel consistency
+properties; it is not an authorship, copyright, or legal compliance test.

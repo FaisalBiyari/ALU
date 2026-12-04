@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Portions inherited from 2kiss/flash-attention-rdna2 (kernels/backward.hip).
+// Upstream copyright: Copyright 2026 2kiss; Apache-2.0.
+// Modified by ALU contributors; ALU distribution under GPL-3.0-only.
+// Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 #include "../csrc/alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 // backward.hip — FlashAttention-2 BACKWARD for gfx1030 (RX 6800 XT), dtype-generic (fp16/bf16/fp32).
 // FA-2 scheme WITHOUT ATOMICS => determinism by construction (bit-for-bit reproducible; deterministic=True/False

@@ -1,7 +1,7 @@
 # ALU
 
 Attention, GEMM, GDN, norm, activation, W4A16 and all-reduce kernels for **vLLM on AMD RDNA2 (gfx1030/gfx1032)**.
-100% written from scratch. No vLLM fork — official plugin entry points only. Ships as two wheels.
+ALU builds on the Apache-2.0 RDNA2 attention implementation [2kiss/flash-attention-rdna2](https://github.com/2kiss/flash-attention-rdna2), with additional ALU kernels, dispatch, and model-specific optimizations. It is an out-of-tree vLLM integration using plugin entry points and selected runtime overrides, not a vLLM source fork. Ships as two wheels.
 
 Verified on Qwen3.8-27B (fp16 + GPTQ-INT4), gemma-4-31B-it, and Muse Glimmer, TP1–TP8, 255K ctx: decode 31.7 t/s @ 4×W6800X, primed-traffic prefill +11% vs the tuned-fork reference, deep-context (64K–255K) ahead at every point.
 
@@ -51,4 +51,4 @@ Kernel policy (`alu_build_policy.py`) forbids fast-math reassociation — builds
 
 ## License
 
-**GPLv3.** Derivative or linked distribution must be open source under the same license.
+ALU is distributed as a combined work under [GPL-3.0-only](LICENSE). Inherited code from 2kiss/flash-attention-rdna2 was originally licensed under Apache-2.0; its original license and applicable notices remain in [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt) and [NOTICE](NOTICE). See [source provenance](docs/PURITY.md) for the known lineage, review scope, and outstanding release checks. Earlier releases and upstream code retain the rights granted under their respective original licenses.

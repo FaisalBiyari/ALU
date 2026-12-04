@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Portions inherited from 2kiss/flash-attention-rdna2 (package/csrc/fa_iface.h).
+// Upstream copyright: Copyright 2026 2kiss; Apache-2.0.
+// Modified by ALU contributors; ALU distribution under GPL-3.0-only.
+// Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 // Host/HIP ABI declarations. Struct layouts must match their kernel definitions.
 // Stream handles cross this C-linkage boundary as opaque pointers.
 #pragma once

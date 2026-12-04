@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Portions inherited from 2kiss/flash-attention-rdna2 (kernels/fa_common.hpp).
+// Upstream copyright: Copyright 2026 2kiss; Apache-2.0.
+// Modified by ALU contributors; ALU distribution under GPL-3.0-only.
+// Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 // fa_common.hpp — shared types, bf16 conversion, Philox dropout, and fp64 CPU oracle for gates.
 // gfx1030 hardware path only: v_dot2_f32_f16 via __builtin_amdgcn_fdot2, exp2f, __shfl_xor(width=16).
 #pragma once
