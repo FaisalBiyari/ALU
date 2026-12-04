@@ -3,7 +3,7 @@
 Attention, GEMM, GDN, norm, activation, W4A16 and all-reduce kernels for **vLLM on AMD RDNA2 (gfx1030/gfx1032)**.
 100% written from scratch. No vLLM fork — official plugin entry points only. Ships as two wheels.
 
-Verified on Qwen3.8-27B (fp16 + GPTQ-INT4), TP1–TP8, 255K ctx: decode 31.7 t/s @ 4×W6800X, primed-traffic prefill +11% vs the tuned-fork reference, deep-context (64K–255K) ahead at every point.
+Verified on Qwen3.8-27B (fp16 + GPTQ-INT4), gemma-4-31B-it, and Muse Glimmer, TP1–TP8, 255K ctx: decode 31.7 t/s @ 4×W6800X, primed-traffic prefill +11% vs the tuned-fork reference, deep-context (64K–255K) ahead at every point.
 
 ## What you get
 
@@ -11,6 +11,10 @@ Verified on Qwen3.8-27B (fp16 + GPTQ-INT4), TP1–TP8, 255K ctx: decode 31.7 t/s
 |---|---|---|
 | Engine | `alu_attn` wheel | FA2-class attention (d256 fp16), skinny/N-cliff GEMM splits, fp32-native GDN decode, fused prefill scan, fused norm/act, QuickReduce TP all-reduce (≤320 KB), W4A16 GPTQ |
 | Add-on | `alu_qwen3827` wheel | Qwen3.8-27B routing: which kernel for which shape, incl. lm_head decode swap |
+
+## Benchmarks
+
+To be added later.
 
 ## Requirements
 
@@ -45,10 +49,6 @@ pip install dist/alu_attn-*.whl dist/alu_qwen3827-*.whl
 Requires ROCm ≥ 6.4 devel (hipcc), torch installed, gfx1030 GPU present at build time.
 Kernel policy (`alu_build_policy.py`) forbids fast-math reassociation — builds are bit-reproducible by design.
 
-## Purity
-
-Every line here was written for ALU — kernels, wrappers, and the flash-attn/vLLM-compatible API shims (behavior-compatible re-implementations; see `docs/PURITY.md`). Nothing is copied or vendored from vLLM, flash-attention, AITER, or ROCm samples.
-
 ## License
 
-**GPL-3.0-or-later.** Derivative or linked distribution must be open source under the same license.
+**GPLv3.** Derivative or linked distribution must be open source under the same license.
