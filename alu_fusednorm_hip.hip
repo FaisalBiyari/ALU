@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // alu_fusednorm.hip — ALU-native fused (add +) RMSNorm for gfx1030/RDNA2.
 // Built FROM SCRATCH (no import of stock/triton/reference-stack kernels). One block per
 // output row; 8-wide (16B) coalesced fp16 loads; fp32 ACCUMULATE; fp16 out.

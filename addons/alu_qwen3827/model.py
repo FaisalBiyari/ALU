@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # alu_qwen3827.model — arch anchor + loud version-drift guard.
 #
 # Registers the optimized arch for Qwen3.8-27B (config architectures:

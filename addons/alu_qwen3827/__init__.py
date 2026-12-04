@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # alu_qwen3827 — OPTIONAL model add-on for alu-attn.
 #
 # This package is the out-of-tree "optimized Qwen3.8-27B" add-on. It depends on

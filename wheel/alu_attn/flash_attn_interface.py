@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Drop-in flash-attn API over the alu_attn._C HIP kernels (gfx1030 / RX 6800 XT).
 
 The public API provides flash-attn-compatible entry points for the supported configurations.

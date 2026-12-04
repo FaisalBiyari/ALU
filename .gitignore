@@ -20,3 +20,7 @@ vllm-0.34.0-rocm-build/
 .vscode/
 .idea/
 .DS_Store
+src/alu_ar/build*/
+*.whl
+*.o
+workbench/

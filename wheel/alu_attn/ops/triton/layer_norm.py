@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Pure-torch compatibility with `flash_attn.ops.triton.layer_norm`.
 
 Upstream uses Triton kernels for fused LayerNorm/RMSNorm with residuals. Triton is not available

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # alu_attn.fusednorm — rev-C: ALU-native fused (add+)RMSNorm for gfx1030.
 #
 # The stock vLLM GemmaRMSNorm.forward_native is ~6 ATen launches (add, pow,

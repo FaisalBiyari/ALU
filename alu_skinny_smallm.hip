@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // alu_skinny_smallm.hip — ORIGINAL from-scratch small-M skinny GEMM for
 // gfx1030 (RDNA2). Multi-concurrency decode: out[m,n] = sum_k x[m,k]*W[n,k],
 // M rows (M = concurrent decode batch, small: 2..16), N features, K=5120.

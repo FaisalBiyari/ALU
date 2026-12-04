@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """alu_attn — drop-in flash-attn implementation for AMD RDNA2/gfx1030 on ROCm.
 
 Exact FlashAttention (forward, backward, and decode) on HIP `v_dot2_f32_f16` kernels with a

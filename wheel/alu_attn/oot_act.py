@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # alu_attn.oot_act — 0.9.5: OOT CustomOp replacement routing vLLM's SwiGLU
 # activation (SiluAndMul) to the ALU-native gfx1030 kernel.
 #

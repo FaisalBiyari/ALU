@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
+// HIP translation unit for the native PyTorch extension; no standalone main.
+#include <torch/extension.h>
+#include "../../kernels/backward.hip"

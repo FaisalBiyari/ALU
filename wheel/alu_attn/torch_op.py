@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Register the rank-local `torch.ops.alu_attn.forward` compatibility operator.
 
 Framework integrations can call this operator without depending on the pybind API.

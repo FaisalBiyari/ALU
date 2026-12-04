@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # alu_qwen3827.gdn_prefill — GDN chunked-prefill part (vLLM 0.34+): report +
 # defer to the base wheel.
 #

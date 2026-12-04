@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // ============================================================================
 // alu_w4a16.hip — ALU v0.10.0: from-scratch W4A16 GPTQ GEMM kernels, gfx1030.
 //

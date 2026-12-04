@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """flash_attn.layers compatibility modules.
 
 Third-party code imports these directly (for example, `from flash_attn.layers.rotary import

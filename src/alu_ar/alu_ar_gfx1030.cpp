@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // ============================================================================
 // ALU_AR — from-scratch All-Reduce / Quick-Reduce for AMD gfx1030 (RDNA2)
 // ALU Platform kernel. Genuine from-scratch 1-phase all-to-all PUSH one-shot,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // alu_smallm_ext.hip — pybind for the weight-stationary small-M skinny GEMM
 // (includes alu_skinny_smallm.hip's kernels; SMALLM_NO_MAIN guards the test).
 #define SMALLM_NO_MAIN

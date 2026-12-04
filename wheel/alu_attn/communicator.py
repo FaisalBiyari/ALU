@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 """alu_attn.communicator — ALU wheel all-reduce communicator (out-of-tree).
 
 Out-of-tree device communicator returned by ``ALUPlatform.get_device_communicator_cls``.

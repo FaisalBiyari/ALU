@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # alu_qwen3827.plugin — the vllm.general_plugins entry point for the add-on.
 #
 # Called by vLLM at startup AFTER the platform is resolved. For each add-on

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # alu_attn.oot_norm — rev-C: OOT CustomOp replacements routing vLLM's
 # RMSNorm-family forwards to the ALU-native gfx1030 fused kernel.
 #

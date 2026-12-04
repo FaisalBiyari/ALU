@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """flash_attn.modules — ready-to-use layers over ALU Attention kernels with upstream-compatible names."""
 from . import mha
 

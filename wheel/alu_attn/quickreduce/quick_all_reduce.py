@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: Copyright contributors to the ALU project
 """alu_attn.quickreduce.quick_all_reduce -- ALU's own QuickReduce host wrapper.
 

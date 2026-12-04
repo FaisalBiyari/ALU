@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """flash_attn.ops.rms_norm — wrappers around ops.triton.layer_norm matching flash-attn."""
 import torch
 from .triton.layer_norm import RMSNorm, rms_norm_fn

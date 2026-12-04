@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // gdn_fwd_h2 — GDN (Gated-Delta-Net) chunked-prefill STATE-UPDATE kernel,
 // REV2: register-resident state + packed fp16 dot (fdot2) + 48 workgroups.
 //
