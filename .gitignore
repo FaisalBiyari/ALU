@@ -24,3 +24,8 @@ src/alu_ar/build*/
 *.whl
 *.o
 workbench/
+
+# legacy dev-built QR binaries (pre-scrub era); shipped binaries live under wheel/alu_attn/
+src/alu_ar/*.so
+# stale dist-info examples
+wheel/*.dist-info/

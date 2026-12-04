@@ -29,7 +29,7 @@ dependencies = [str(p) for base in (ROOT / "kernels", HERE / "csrc")
 
 setup(
     name="alu_attn",
-    version="0.13.1",
+    version="0.13.3",
     license="GPL-3.0-only",
     author="Faisal Biyari",
     package_dir={"": "wheel"},

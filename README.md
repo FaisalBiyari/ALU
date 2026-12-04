@@ -26,12 +26,12 @@ To be added later.
 ## Install (binaries)
 
 ```bash
-pip install alu_attn-0.13.1-cp312-cp312-linux_x86_64.whl \
-            alu_qwen3827-0.9.14-py3-none-any.whl
-bash vLLM-0.34.0-ALU-v0.13.1-Qwen3.8-27B-fp16-serve.sh
+pip install alu_attn-0.13.3-cp312-cp312-linux_x86_64.whl \
+            alu_qwen3827-0.9.16-py3-none-any.whl
+bash vLLM-0.34.0-ALU-v0.13.3-Qwen3.8-27B-fp16-serve.sh
 ```
 
-Wheels + scripts: [Releases](https://github.com/FaisalBiyari/ALU/releases). One-shot installer: `ALU-v0.13.1-Install.sh`.
+Wheels + scripts: [Releases](https://github.com/FaisalBiyari/ALU/releases). One-shot installer: `ALU-v0.13.3-Install.sh`.
 Prove it engaged: server log must show the `[alu-attn]` capability report and `QUICK_REDUCE` in the all-reduce dispatch order.
 
 ## Build from scratch
