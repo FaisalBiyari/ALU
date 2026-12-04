@@ -23,15 +23,15 @@ python3 scripts/check_public_release_privacy.py --repo /path/to/mirror.git \
 Replace the example paths and count. Repeat the asset check for each release.
 Optionally pass `--private-terms /path/to/private-terms.txt` to check exact
 internal hostnames, paths, usernames or other private literals. Keep this file
-outside the repository. Each non-comment line must contain at least four
-bytes; matching is case-sensitive. Audit reports must also stay private.
+outside the repository. Each nonblank, non-comment line must contain at least four
+bytes; shorter terms mark the scan incomplete. Matching is case-sensitive. Audit reports must also stay private.
 
 ## Interpret the results
 
 The standard-library scanner reads reachable Git object bytes (including commit
-and tag metadata), tree filenames, supplied assets and ZIP members, including
+and tag metadata), ref names, tree filenames, supplied assets and ZIP members, including
 nested wheels. It does not execute artifacts or extract files onto disk.
-It prints object IDs, asset hashes, member/entry ordinals, rule names and
+It prints object IDs, asset hashes, ref/member/entry ordinals, rule names and
 counts, never matched values or filenames. For a Git blob finding, use
 `git log --all --find-object=OBJECT_ID` locally to identify its history.
 An asset SHA-256 can be matched with a local checksum; archive member ordinals
@@ -50,6 +50,19 @@ not disassemble code, recover obfuscated/encoded secrets or clear all
 compressed binary sections. Regular expressions can have false positives and
 false negatives. This scanner supplements, not replaces, a maintained
 secret-scanning tool and manual inspection.
+
+## Test the scanner
+
+Run the standard-library integration tests using synthetic Git repositories and
+archives (no GPU, external package, or real credential is needed):
+
+```bash
+python3 -m unittest discover -s tests -p 'test_public_release_privacy.py' -v
+```
+
+The tests cover clean history, deleted historical files, private ref names,
+nested ZIP/wheel archives, incomplete asset inventories, shallow clones,
+short private terms, and redacted output.
 
 ## Release decisions
 

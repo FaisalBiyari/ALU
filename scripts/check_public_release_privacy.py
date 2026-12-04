@@ -135,6 +135,9 @@ def scan_git(repo, audit):
     if git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true":
         audit.gap("git", "shallow-clone")
     hash_bytes = {b"sha1": 20, b"sha256": 32}[git(repo, "rev-parse", "--show-object-format").strip()]
+    refs = git(repo, "for-each-ref", "--format=%(refname)").splitlines()
+    for i, ref in enumerate(refs, 1):
+        audit.scan_name(ref, f"git-ref-{i}")
     oids = sorted(set(git(repo, "rev-list", "--objects", "--all", "--no-object-names").splitlines()))
     if not oids:
         audit.gap("git", "no-reachable-objects")
@@ -226,8 +229,13 @@ def main():
     audit = Audit(args.max_mib * 1024 * 1024, [])
     try:
         if args.private_terms:
-            audit.terms = [line for line in args.private_terms.read_bytes().splitlines()
-                           if len(line) >= 4 and not line.startswith(b"#")]
+            for line in args.private_terms.read_bytes().splitlines():
+                if not line.strip() or line.startswith(b"#"):
+                    continue
+                if len(line) < 4:
+                    audit.gap("private-terms", "term-too-short")
+                else:
+                    audit.terms.append(line)
         scan_git(args.repo, audit)
         if args.assets is not None:
             scan_assets(args.assets, args.expected_assets, audit)
