@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Portions inherited from 2kiss/flash-attention-rdna2 (kernels/fa_forward.hip).
+// Upstream copyright: Copyright 2026 2kiss; Apache-2.0.
+// Modified by ALU contributors; ALU distribution under GPL-3.0-only.
+// Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 #include "../csrc/alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 // fa_forward.hip — exact FlashAttention-2 forward for gfx1030 (RX 6800 XT), inference path.
 // MAIN LEVER vs the champion (flash_prefill3, memory-bound at 94% HBM): GQA REUSE — one workgroup

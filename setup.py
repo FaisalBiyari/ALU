@@ -31,6 +31,7 @@ setup(
     name="alu_attn",
     version="0.13.3",
     license="GPL-3.0-only",
+    license_files=["LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt"],
     author="Faisal Biyari",
     package_dir={"": "wheel"},
     description="Linux/ROCm FlashAttention HIP kernels for RDNA2/gfx1030",

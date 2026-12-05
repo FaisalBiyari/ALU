@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Portions inherited from 2kiss/flash-attention-rdna2 (kernels/fa_decode_gate.inc).
+// Upstream copyright: Copyright 2026 2kiss; Apache-2.0.
+// Modified by ALU contributors; ALU distribution under GPL-3.0-only.
+// Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 // fa_decode_gate.inc — standalone decode gate (fp64 oracle): paged, GQA, rotary, window, append,
 // dtype, cache_leftpad, LSE, softcap, alibi, multiple new tokens per call, all head_dim values.
 //

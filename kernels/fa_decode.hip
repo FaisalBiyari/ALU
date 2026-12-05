@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Portions inherited from 2kiss/flash-attention-rdna2 (kernels/fa_decode.hip).
+// Upstream copyright: Copyright 2026 2kiss; Apache-2.0.
+// Modified by ALU contributors; ALU distribution under GPL-3.0-only.
+// Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 #include "../csrc/alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 // fa_decode.hip — FlashAttention decode with KV cache for gfx1030, inference path.
 // Features: split-KV (parallelism over context -> hundreds of workgroups to fill the GPU), PAGED KV

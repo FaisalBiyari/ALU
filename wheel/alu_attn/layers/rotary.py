@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Portions inherited from 2kiss/flash-attention-rdna2 (package/fable_attn/layers/rotary.py).
+# Upstream copyright: Copyright 2026 2kiss; Apache-2.0.
+# Modified by ALU contributors; ALU distribution under GPL-3.0-only.
+# Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 """Pure-torch compatibility with `flash_attn.layers.rotary`.
 
 Upstream uses a Triton kernel; this module implements the same behavior with ordinary torch
