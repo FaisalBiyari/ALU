@@ -27,7 +27,7 @@ FIXED_NAMES = frozenset({"qr_gfx1030_vllm034", "alu_w4a16_ext"})
 SUPPORT_FILES = (
     "setup.py", "alu_build_policy.py", "alu_build_manifest.py", "README.md",
     "LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "docs/PURITY.md",
-    "docs/BUILD.md", "docs/VERSIONING.md", "docs/HARDWARE.md", "docs/ENVIRONMENT.md", "MANIFEST.in",
+    "docs/BUILD.md", "docs/VERSIONING.md", "docs/HARDWARE.md", "docs/ENVIRONMENT.md", "docs/NUMERICS.md", "MANIFEST.in",
 )
 LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"\n]+)"', re.MULTILINE)
 

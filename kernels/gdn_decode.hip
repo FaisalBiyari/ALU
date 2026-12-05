@@ -22,7 +22,7 @@
 // Inputs (exact vLLM packed-decode contract):
 //   mixed_qkv [B, 2*H*K + HV*V] fp16   (q|k|v packed; q/k have H heads, v has HV)
 //   a, b     [B, HV] fp16              (pre-gate "x" and "beta-raw")
-//   A_log, dt_bias [HV] fp16           (per-layer decay params)
+//   A_log, dt_bias [HV] fp16/fp32      (per-layer decay params)
 //   ssm_state [slots, HV, V, K] fp32   (the recurrent state, read + written back)
 //   ssm_idx   [B] int32                (state slot per token)
 //   out       [B, HV, V] fp16          (core attention output)
@@ -61,8 +61,10 @@ struct GdnDecParams {
     const _Float16* mixed_qkv;    // [B, 2*H*K + HV*V]
     const _Float16* a;            // [B, HV]
     const _Float16* b;            // [B, HV]
-    const _Float16* A_log;        // [HV]
-    const _Float16* dt_bias;      // [HV]
+    const void*     A_log;        // [HV], FP16 or FP32
+    const void*     dt_bias;      // [HV], FP16 or FP32
+    bool            A_log_fp32;
+    bool            dt_bias_fp32;
     _Float16*       out;          // [B, 1, HV, V]
     float*          ssm_state;    // [slots, HV, V, K] fp32
     const int*      ssm_idx;      // [B]
@@ -79,6 +81,11 @@ struct GdnDecParams {
     long            stride_out;    // token stride of out
     long            stride_slot;   // slot stride of ssm_state (elements)
 };
+
+__device__ __forceinline__ float gdn_decay_value(const void* values, int i, bool fp32) {
+    return fp32 ? static_cast<const float*>(values)[i]
+                : static_cast<float>(static_cast<const _Float16*>(values)[i]);
+}
 
 __device__ __forceinline__ float gdn_softplus(float x, float thr){
     return (x <= thr) ? log1pf(expf(x)) : x;
@@ -129,8 +136,8 @@ void gdn_dec(GdnDecParams p)
         vlds[t] = (float)(*reinterpret_cast<const _Float16*>(mq + 2*p.H*K + hv*V + vs*16 + t));
     if(t == 0){
         float x    = (float)(*reinterpret_cast<const _Float16*>(p.a + (size_t)i_tok*p.stride_a + hv))
-                   + (float)(*reinterpret_cast<const _Float16*>(p.dt_bias + hv));
-        float g    = -expf((float)(*reinterpret_cast<const _Float16*>(p.A_log + hv)))
+                   + gdn_decay_value(p.dt_bias, hv, p.dt_bias_fp32);
+        float g    = -expf(gdn_decay_value(p.A_log, hv, p.A_log_fp32))
                    * gdn_softplus(x, 20.0f);
         gate[0] = expf(g);
         gate[1] = 1.0f / (1.0f + expf(-(float)(*reinterpret_cast<const _Float16*>(p.b + (size_t)i_tok*p.stride_b + hv))));

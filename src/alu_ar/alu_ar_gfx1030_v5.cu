@@ -350,14 +350,18 @@ void qr_open_handles(fptr_t p, const std::vector<torch::Tensor>& hs){ auto* c=fp
 void qr_all_reduce(fptr_t p, torch::Tensor& in, torch::Tensor& out, int64_t quant, bool cast, int64_t stream=0){
     auto* c=fp(p);
     if(in.scalar_type()!=out.scalar_type()) throw std::runtime_error("ALU_AR: dtype mismatch");
-    if(in.numel()!=out.numel()) throw std::runtime_error("ALU_AR: numel mismatch");
+    if(in.sizes()!=out.sizes()) throw std::runtime_error("ALU_AR: shape mismatch");
+    if(!in.is_cuda() || !out.is_cuda() || in.device()!=out.device() || !in.is_contiguous() || !out.is_contiguous())
+        throw std::runtime_error("ALU_AR: contiguous tensors on one GPU required");
     if(quant!=0) throw std::runtime_error("ALU_AR: only FP (quant=0) supported");
     auto st = in.scalar_type();
-    bool is_bf16=(st==torch::ScalarType::BFloat16); bool is_fp16=(st==torch::ScalarType::Half);
-    if(!is_bf16&&!is_fp16) throw std::runtime_error("ALU_AR: fp16/bf16 only");
+    // Both v5 reduction modes implement FP16 arithmetic on raw payload bits.
+    // BF16 must use the host collective until a real BF16 implementation is qualified.
+    if(st!=torch::ScalarType::Half || cast)
+        throw std::runtime_error("ALU_AR v5: FP16 only, no BF16 reinterpretation or cast");
     hipStream_t s = stream ? (hipStream_t)stream
                            : (hipStream_t)c10::cuda::getCurrentCUDAStream().stream();
-    c->allreduce(in.data_ptr(),out.data_ptr(),out.numel(),is_bf16,s); }
+    c->allreduce(in.data_ptr(),out.data_ptr(),out.numel(),false,s); }
 int64_t qr_max_size(){ return (int64_t(1)<<31); }
 torch::Tensor qr_bufview(fptr_t p, int64_t j, int64_t n){
     auto* c=fp(p);

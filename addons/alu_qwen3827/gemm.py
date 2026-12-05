@@ -64,6 +64,7 @@ import os
 import torch
 
 from alu_attn.hardware import env_set
+from alu_attn.numerics import relative_max_error
 from alu_qwen3827.policy import resolve_addon_capability
 
 _logger = logging.getLogger("alu_qwen3827.gemm")
@@ -168,7 +169,7 @@ def _verify_skinny_kernel(device: torch.device) -> dict:
         try:
             out = mod.skinny_mm16(w, x, -1)       # autotunes P (warms cache) + runs
             ref = x.float() @ w.float().T         # [N] fp32
-            rel = (out.float() - ref).abs().max().item() / ref.abs().max().item()
+            rel = relative_max_error(out, ref)
             if rel >= _VERIFY_REL_TOL:
                 ok = False
                 detail.append("skinny_mm16 N=%d K=%d rel=%.1e (>=tol)" % (N, K, rel))
@@ -222,7 +223,7 @@ def _verify_smallm_kernel(device: torch.device) -> dict:
             try:
                 out = mod.smallm_mm(w, x, M, N, K, P)
                 ref = x.float() @ w.float().T
-                rel = (out.float() - ref).abs().max().item() / ref.abs().max().item()
+                rel = relative_max_error(out, ref)
                 if rel >= _VERIFY_REL_TOL:
                     ok = False
                     detail.append("smallm_mm M=%d N=%d K=%d rel=%.1e (>=tol)" % (M, N, K, rel))
@@ -272,14 +273,14 @@ def _skinny_decode_op_impl(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     if M == 1:
         v = _skinny_verify
         mod = _get_skinny()
-        if (v is not None and not v["ok"]) or mod is None:
+        if v is None or not v["ok"] or mod is None:
             return torch.nn.functional.linear(x, w)
         # [N] fp16; P autotuned (cached) — capture-safe heuristic when cold.
         return mod.skinny_mm16(w, x.reshape(-1), -1).unsqueeze(0)
     if M <= 4:
         v = _smallm_verify
         mod = _get_smallm()
-        if (v is not None and not v["ok"]) or mod is None:
+        if v is None or not v["ok"] or mod is None:
             return torch.nn.functional.linear(x, w)
         P = _pick_smallm_p(M, N, K, w, x)
         return mod.smallm_mm(w, x, M, N, K, P)

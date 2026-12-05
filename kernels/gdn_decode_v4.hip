@@ -67,8 +67,8 @@ void gdn_dec_v4(GdnDecParams p)
 
     // ---- gate (per value head; scalar loads are L2-cached, redundant per thr) ----
     const float x    = (float)(*reinterpret_cast<const _Float16*>(p.a + (size_t)i_tok*p.stride_a + hv))
-                     + (float)(*reinterpret_cast<const _Float16*>(p.dt_bias + hv));
-    const float g    = -expf((float)(*reinterpret_cast<const _Float16*>(p.A_log + hv)))
+                     + gdn_decay_value(p.dt_bias, hv, p.dt_bias_fp32);
+    const float g    = -expf(gdn_decay_value(p.A_log, hv, p.A_log_fp32))
                      * gdn_softplus(x, 20.0f);
     const float eg   = expf(g);
     const float beta = 1.0f / (1.0f + expf(-(float)(*reinterpret_cast<const _Float16*>(p.b + (size_t)i_tok*p.stride_b + hv))));

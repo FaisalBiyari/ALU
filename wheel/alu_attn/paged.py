@@ -14,6 +14,7 @@ from typing import Optional
 import torch
 
 from .concurrency import DecodePlan, plan_decode
+from .hardware import env_set
 
 
 @dataclass
@@ -87,6 +88,8 @@ def paged_attention(q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tenso
     Use lab/concurrency_canary.py on the target GPU before deployment. Unlike the
     compatibility API, this path does not silently copy/cast query or cache tensors.
     """
+    if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
+        raise ValueError("ALU BF16 attention requires explicit FP16-narrowing opt-in")
     from . import _C
     if getattr(_C, "DECODE_ABI_VERSION", 0) < 3:
         raise RuntimeError("ALU Attention decode ABI 3 is required; rebuild the native extension")

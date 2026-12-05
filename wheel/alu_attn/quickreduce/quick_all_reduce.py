@@ -44,7 +44,6 @@ import torch.distributed as dist
 from alu_attn.hardware import disabled_by, eligible_device_index
 
 from vllm.distributed.parallel_state import in_the_same_node_as
-from vllm.distributed.utils import is_weak_contiguous
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
 
@@ -58,8 +57,8 @@ _BOUNDARY_BYTES = 327_680
 # value must stay in sync with the kernel's regime enum (FP = 0).
 _REGIME_FP = 0
 
-_WORLD_SIZES = (2, 4, 8)
-_WIRE_DTYPES = (torch.float16, torch.bfloat16)
+_WORLD_SIZES = (2, 4)  # tracked v5 native constructor supports only these sizes
+_WIRE_DTYPES = (torch.float16,)  # v5's reduction arithmetic is FP16, not BF16
 # One alignment unit required by the kernel's vectorized IPC access.
 _ALIGN_BYTES = 16
 
@@ -163,7 +162,6 @@ class QuickAllReduce:
         self._gfx1030_experimental = False
         self._native: _NativeQR | None = None
         self._ipc_ptr = 0
-        self._cast_bf16 = False
 
         review = _Verdict()
         blocker = disabled_by("QUICK_REDUCE")
@@ -207,12 +205,9 @@ class QuickAllReduce:
 
         dtype = _model_dtype()
         if dtype is not None and dtype not in _WIRE_DTYPES:
-            review.reject(f"model dtype {dtype} not fp16/bf16")
+            review.reject(f"model dtype {dtype}: native v5 QuickReduce is FP16-only; use stock collectives")
             self._explain(review)
             return
-        # gfx1030 has no native bf16 datapath; bf16 models are cast into the
-        # fp16 kernel instead of being fed emulated bf16 (measured faster).
-        self._cast_bf16 = dtype == torch.bfloat16
 
         try:
             self._native = _NativeQR(gfx1030_so_path)
@@ -227,11 +222,10 @@ class QuickAllReduce:
         self.disabled = False
         logger.warning_once(
             "ALU QuickReduce (gfx1030) active: kernel=%s | router: mine at "
-            "<= %d bytes (FP regime, bf16->fp16 cast=%s); the communicator "
-            "routes everything larger to the host stack.",
+            "<= %d bytes (FP16-only, no BF16 conversion); the communicator "
+            "routes other tensors to the host stack.",
             Path(self._native.path).name,
             _BOUNDARY_BYTES,
-            self._cast_bf16,
         )
 
     # ------------------------------------------------------------------ init
@@ -297,7 +291,7 @@ class QuickAllReduce:
         payload = inp.numel() * inp.element_size()
         if payload % _ALIGN_BYTES or payload > _BOUNDARY_BYTES:
             return False
-        return is_weak_contiguous(inp)
+        return inp.is_contiguous()
 
     def quick_all_reduce(self, inp: torch.Tensor, *, out: torch.Tensor | None = None):
         """Out-of-place reduction of ``inp`` across the tensor-parallel group.
@@ -309,11 +303,11 @@ class QuickAllReduce:
             raise RuntimeError("QuickReduce input is ineligible or belongs to a different device")
         if out is None:
             out = torch.empty_like(inp)
-        elif out.device != self.device:
-            raise RuntimeError("QuickReduce output belongs to a different device")
+        elif out.device != self.device or out.dtype != inp.dtype or out.shape != inp.shape or not out.is_contiguous():
+            raise RuntimeError("QuickReduce output must match input shape, dtype and device and be contiguous")
         assert self._native is not None and self._ipc_ptr
         self._native.reduce(
-            self._ipc_ptr, inp, out, _REGIME_FP, self._cast_bf16
+            self._ipc_ptr, inp, out, _REGIME_FP, False
         )
         return out
 

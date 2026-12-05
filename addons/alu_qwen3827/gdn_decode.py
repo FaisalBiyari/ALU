@@ -31,6 +31,7 @@ import os
 import torch
 
 from alu_attn.hardware import env_set
+from alu_attn.numerics import gdn_decode_reason
 from alu_qwen3827.policy import resolve_addon_capability
 
 _logger = logging.getLogger("alu_qwen3827.gdn_decode")
@@ -44,11 +45,13 @@ from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (  # noqa:
 
 _ALU_GDN = None
 _ALU_GDN_V4 = None
+_DECAY_FP32_OK = False
 try:
     import alu_attn as _alu_pkg
 
     _ALU_GDN = _alu_pkg._C.gdn_dec
     _ALU_GDN_V4 = getattr(_alu_pkg._C, "gdn_dec_v4", None)
+    _DECAY_FP32_OK = getattr(_alu_pkg._C, "GDN_DECAY_DTYPE_ABI", 0) == 1
 except Exception as _e:  # noqa: BLE001 - loud, never silent
     _logger.error("alu-qwen3827: _C.gdn_dec import FAILED: %r (GDN decode will use stock)", _e)
 
@@ -77,6 +80,14 @@ def _cap() -> dict:
 
 def _fn():
     return _ALU_GDN_V4 if (_PREF == "v4" and _ALU_GDN_V4 is not None) else _ALU_GDN
+
+
+def _precision_reason(mixed, a, b, layer, state, idx, out):
+    reason = gdn_decode_reason(mixed, a, b, layer.A_log, layer.dt_bias,
+                               state, idx, out)
+    if not _DECAY_FP32_OK and (layer.A_log.dtype == torch.float32 or layer.dt_bias.dtype == torch.float32):
+        return "native GDN decay dtype ABI missing; rebuild engine"
+    return reason
 
 
 def _log_active(prefix):
@@ -144,11 +155,6 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
         mixed_qkv, z_view, b, a = self.prepare_gdn_attention_core_inputs(
             qkvz, ba, num_actual
         )
-        # The aiter path fills a pre-allocated z buffer that _output_projection
-        # reads; copy the unpacked z into it (tiny at decode, n<=max-num-seqs).
-        if z_out is not None and z_view is not None:
-            z_out.copy_(z_view.reshape(z_out.shape))
-
         # 2. Stock conv (identical to the non_spec / reference-stack path).
         self_kv_cache = self.kv_cache
         from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
@@ -165,6 +171,15 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
         conv_weights = self.conv1d.weight.view(
             self.conv1d.weight.size(0), self.conv1d.weight.size(2)
         )
+        state_idx = state_idx_full[:num_actual]
+        out_buf = core_attn_out[:num_actual].unsqueeze(1)
+        reason = _precision_reason(mixed_qkv[:num_actual], a[:num_actual], b[:num_actual],
+                                   self, ssm_state, state_idx, out_buf)
+        if reason:
+            return super()._forward_core_decode_aiter(qkvz, ba, z_out, core_attn_out, attn_metadata)
+        if z_out is not None and z_view is not None:
+            z_out.copy_(z_view.reshape(z_out.shape))
+        # Stateful convolution begins here. A later failure must not replay it.
         mixed_qkv_non_spec = causal_conv1d_update(
             mixed_qkv[:num_actual],
             conv_state,
@@ -174,21 +189,12 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
             conv_state_indices=state_idx_full[:num_actual],  # type: ignore[index]
             validate_data=False,
         )
-        out_buf = core_attn_out[:num_actual].unsqueeze(1)
-
-        try:
-            fn(
-                mixed_qkv_non_spec, a[:num_actual], b[:num_actual], self.A_log,
-                self.dt_bias, ssm_state, state_idx_full[:num_actual],  # type: ignore[index]
-                out_buf, self.head_k_dim ** -0.5,
-            )
-            _log_active(getattr(self, "prefix", "?"))
-            return
-        except Exception as _e:  # noqa: BLE001 - safety net (kernel validated)
-            _logger.warning(
-                "alu-qwen3827: ALU aiter gdn decode failed (%r); stock path for this step", _e,
-            )
-            return super()._forward_core_decode_aiter(qkvz, ba, z_out, core_attn_out, attn_metadata)
+        fn(
+            mixed_qkv_non_spec, a[:num_actual], b[:num_actual], self.A_log,
+            self.dt_bias, ssm_state, state_idx, out_buf, self.head_k_dim ** -0.5,
+        )
+        _log_active(getattr(self, "prefix", "?"))
+        return
 
     def _forward_core_decode_non_spec(
         self,
@@ -212,17 +218,6 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
                 mixed_qkv=mixed_qkv, b=b, a=a,
                 core_attn_out=core_attn_out, attn_metadata=attn_metadata,
             )
-        global _NONSPEC_ACTIVE_N
-        _NONSPEC_ACTIVE_N += 1
-        if _NONSPEC_ACTIVE_N == 1:
-            _logger.warning(
-                "[alu-qwen3827] GDN decode (non_spec path): ALU %s kernel ACTIVE "
-                "(first decode call; pid=%d, layer=%s)",
-                _PREF, os.getpid(), getattr(self, "prefix", "?"),
-            )
-        elif _NONSPEC_ACTIVE_N % 2048 == 0:
-            _logger.info("alu-qwen3827: GDN non_spec decode ALU call count = %d", _NONSPEC_ACTIVE_N)
-
         # --- exact stock body up to the dispatch point (mirrors the reference stack) ---
         non_spec_state_indices_tensor = attn_metadata.non_spec_state_indices_tensor  # noqa: E501
         self_kv_cache = self.kv_cache
@@ -239,6 +234,15 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
         ssm_state = self_kv_cache[1]
         num_actual_tokens = attn_metadata.num_actual_tokens
 
+        state_idx = non_spec_state_indices_tensor[:num_actual_tokens]
+        out_buf = core_attn_out[:num_actual_tokens].unsqueeze(1)
+        reason = _precision_reason(mixed_qkv[:num_actual_tokens], a[:num_actual_tokens],
+                                   b[:num_actual_tokens], self, ssm_state, state_idx, out_buf)
+        if reason:
+            return super()._forward_core_decode_non_spec(
+                mixed_qkv=mixed_qkv, b=b, a=a,
+                core_attn_out=core_attn_out, attn_metadata=attn_metadata,
+            )
         mixed_qkv = mixed_qkv[:num_actual_tokens]
         b = b[:num_actual_tokens]
         a = a[:num_actual_tokens]
@@ -255,33 +259,20 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
             conv_state_indices=non_spec_state_indices_tensor[:num_actual_tokens],  # type: ignore[index]
             validate_data=False,
         )
-        out_buf = core_attn_out[:num_actual_tokens].unsqueeze(1)
-        state_idx = non_spec_state_indices_tensor[:num_actual_tokens]  # type: ignore[index]
-
-        try:
-            fn(
-                mixed_qkv_non_spec, a, b, self.A_log, self.dt_bias,
-                ssm_state, state_idx, out_buf, self.head_k_dim ** -0.5,
-            )
-            return
-        except Exception as _e:  # noqa: BLE001 - fall through to stock (never silent)
+        # Do not fall back after convolution/state mutation has started.
+        fn(
+            mixed_qkv_non_spec, a, b, self.A_log, self.dt_bias,
+            ssm_state, state_idx, out_buf, self.head_k_dim ** -0.5,
+        )
+        global _NONSPEC_ACTIVE_N
+        _NONSPEC_ACTIVE_N += 1
+        if _NONSPEC_ACTIVE_N == 1:
             _logger.warning(
-                "alu-qwen3827: _C gdn decode failed (%r); using stock Triton for this step",
-                _e,
+                "[alu-qwen3827] GDN decode (non_spec path): ALU %s kernel ACTIVE "
+                "(first decode call; pid=%d, layer=%s)",
+                _PREF, os.getpid(), getattr(self, "prefix", "?"),
             )
-            from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
-                fused_recurrent_gated_delta_rule_packed_decode,
-            )
-            fused_recurrent_gated_delta_rule_packed_decode(
-                mixed_qkv=mixed_qkv_non_spec,
-                a=a,
-                b=b,
-                A_log=self.A_log,
-                dt_bias=self.dt_bias,
-                scale=self.head_k_dim ** -0.5,
-                initial_state=ssm_state,
-                out=out_buf,
-                ssm_state_indices=state_idx,  # type: ignore[arg-type]
-                use_qk_l2norm_in_kernel=True,
-            )
-            return
+        elif _NONSPEC_ACTIVE_N % 2048 == 0:
+            _logger.info("alu-qwen3827: GDN non_spec decode ALU call count = %d", _NONSPEC_ACTIVE_N)
+
+        return

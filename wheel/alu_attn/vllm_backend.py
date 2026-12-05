@@ -7,7 +7,8 @@ native ALU HIP kernels.
 
 The Triton backend classes are inherited only for vLLM metadata construction
 and the existing KV-cache update contract; Triton attention computation is
-not used by this backend's forward path.
+used for explicitly delegated paths, including BF16 unless its range-limited
+FP16 conversion is opted into.
 """
 
 import torch
@@ -393,6 +394,12 @@ class AluAttentionImpl(TritonAttentionImpl):
     ):
         if attn_metadata is None:
             return output.fill_(0)
+
+        # Backstop if the selector did not expose the model dtype. No native
+        # cache update/attention has been launched by ALU on this path.
+        if query.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
+            return super().forward(layer, query, key, value, kv_cache, attn_metadata,
+                                   output, output_scale, output_block_scale)
 
         reason = self._unsupported_reason(
             layer,

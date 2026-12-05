@@ -24,12 +24,26 @@ extern "C" int alu_last_launch_error();
 
 static int dt_of(const torch::Tensor& t){
     if (t.scalar_type()==torch::kHalf)     return 0;
-    if (t.scalar_type()==torch::kBFloat16) return 1;
+    if (t.scalar_type()==torch::kBFloat16) {
+        TORCH_CHECK(alu::env_flag("ALU_ALLOW_BF16_FP16_ATTENTION"),
+                    "ALU BF16 attention narrows values to FP16; explicitly opt in with "
+                    "ALU_ALLOW_BF16_FP16_ATTENTION=1 or use the host attention path");
+        return 1;
+    }
+    TORCH_CHECK(t.scalar_type()==torch::kFloat32, "attention requires FP16, BF16 or FP32");
     return 2; // float32
 }
+static void check_attention_precision(const torch::Tensor& q, const torch::Tensor& t,
+                                      const char* name, bool fp32 = false) {
+    TORCH_CHECK(q.is_cuda() && t.device()==q.device(), name, " must be on query GPU");
+    TORCH_CHECK(t.scalar_type()==(fp32 ? torch::kFloat32 : q.scalar_type()),
+                name, " has incompatible dtype");
+}
+
 static int bf16_shift(const torch::Tensor& t, int dt){
     if (dt!=1) return 0;
     float m = t.abs().max().item<float>();
+    TORCH_CHECK(std::isfinite(m), "BF16 backward scaling requires finite inputs");
     if (m<=0.f) return 0;
     int e; std::frexp(m,&e);   // m in [2^(e-1),2^e)
     return 13 - e;
@@ -47,19 +61,22 @@ static std::vector<torch::Tensor> fwd(
     int64_t attn_chunk, c10::optional<torch::Tensor> out_opt)
 {
     TORCH_CHECK(q.is_cuda() && k.is_cuda() && v.is_cuda(), "GPU tensors are required");
+    check_attention_precision(q,k,"key"); check_attention_precision(q,v,"value");
+    if(alibi.has_value()) check_attention_precision(q,*alibi,"alibi",true);
     c10::DeviceGuard device_guard(q.device());
     TORCH_CHECK(q.dim()==4 && k.dim()==4 && v.dim()==4, "expected [B,H,S,D]");
     const int B=q.size(0), Hq=q.size(1), SQ=q.size(2), D=q.size(3);
     const int Hk=k.size(1), SK=k.size(2);
-    TORCH_CHECK(Hq%Hk==0, "Hq must be divisible by Hk (GQA)");
+    TORCH_CHECK(Hk>0 && Hq%Hk==0, "Hq must be divisible by positive Hk (GQA)");
     const int dt = dt_of(q), gqa = Hq/Hk;
+    TORCH_CHECK(dt!=2 || dropout_p==0.0, "FP32 native forward does not implement dropout");
     // out can be supplied by the wrapper in (B,S,H,D) layout so callers receive a CONTIGUOUS tensor,
     // matching real flash-attn, rather than a transposed view on which .view() fails. The kernel
     // accepts arbitrary output strides through separate stride fields.
     auto out = out_opt.has_value() ? *out_opt : torch::empty_like(q);
     if (out_opt.has_value()) {
         TORCH_CHECK(out.sizes()==q.sizes(), "out must have q shape [B,H,SQ,D]");
-        TORCH_CHECK(out.scalar_type()==q.scalar_type(), "out must have the same dtype as q");
+        check_attention_precision(q,out,"output");
         TORCH_CHECK(out.stride(3)==1, "out: the last dimension must be contiguous");
     }
     auto lse = torch::empty({B,Hq,SQ}, q.options().dtype(torch::kFloat32));
@@ -95,10 +112,17 @@ static std::vector<torch::Tensor> bwd(
     double scale, bool causal, int64_t win_left, int64_t win_right, double softcap,
     c10::optional<torch::Tensor> alibi, double dropout_p, int64_t seed)
 {
+    check_attention_precision(q,k,"key"); check_attention_precision(q,v,"value");
+    check_attention_precision(q,dout,"output gradient"); check_attention_precision(q,out,"output");
+    check_attention_precision(q,lse,"LSE",true);
+    if(alibi.has_value()) check_attention_precision(q,*alibi,"alibi",true);
+    TORCH_CHECK(q.dim()==4 && k.dim()==4 && v.dim()==4, "expected [B,H,S,D]");
+    TORCH_CHECK(k.size(1)>0 && q.size(1)%k.size(1)==0, "invalid GQA head counts");
     c10::DeviceGuard device_guard(q.device());
     const int B=q.size(0), Hq=q.size(1), SQ=q.size(2), D=q.size(3);
     const int Hk=k.size(1), SK=k.size(2);
     const int dt = dt_of(q), gqa = Hq/Hk;
+    TORCH_CHECK(dt!=2 || D<=224, "FP32 native backward supports head dimension at most 224");
     auto dq = torch::empty_like(q), dk = torch::empty_like(k), dv = torch::empty_like(v);
     auto dsum = torch::empty({B,Hq,SQ}, q.options().dtype(torch::kFloat32));
     const float* al = alibi.has_value() ? alibi->data_ptr<float>() : nullptr;
@@ -116,6 +140,10 @@ static std::vector<torch::Tensor> bwd(
     pr.dropout=(dropout_p>0)?1:0; pr.drop_seed=(unsigned long long)seed;
     pr.dropout_p=(float)dropout_p; pr.keep_scale=(dropout_p>0)?(float)(1.0/(1.0-dropout_p)):1.f;
     pr.shQ=bf16_shift(q,dt); pr.shK=bf16_shift(k,dt); pr.shV=bf16_shift(v,dt); pr.shdO=bf16_shift(dout,dt);
+    if(dt==1) {
+        for(int shift : {pr.shQ,pr.shK,pr.shV,pr.shdO,pr.shQ+pr.shK,pr.shdO+pr.shV})
+            TORCH_CHECK(shift>=-126 && shift<=126, "BF16 backward scaling exceeds safe FP32 exponent range");
+    }
     alu_attn_backward_launch(pr, dt, st);
     return {dq, dk, dv};
 }
@@ -133,11 +161,15 @@ static torch::Tensor fwd_varlen(
     c10::optional<torch::Tensor> seqused_q, c10::optional<torch::Tensor> seqused_k)
 {
     TORCH_CHECK(q.is_cuda() && k.is_cuda() && v.is_cuda(), "GPU tensors are required");
+    check_attention_precision(q,k,"key"); check_attention_precision(q,v,"value");
+    if(alibi.has_value()) check_attention_precision(q,*alibi,"alibi",true);
     c10::DeviceGuard device_guard(q.device());
     TORCH_CHECK(q.dim()==3 && k.dim()==3 && v.dim()==3, "varlen expects [total, H, D]");
+    TORCH_CHECK(q.is_contiguous() && k.is_contiguous() && v.is_contiguous(), "varlen assumes contiguous q/k/v storage");
     const int Hq=q.size(1), D=q.size(2), Hk=k.size(1);
-    TORCH_CHECK(Hq%Hk==0, "Hq must be divisible by Hk (GQA)");
+    TORCH_CHECK(Hk>0 && Hq%Hk==0, "Hq must be divisible by positive Hk (GQA)");
     const int dt = dt_of(q);
+    TORCH_CHECK(dt!=2 || dropout_p==0.0, "FP32 native varlen forward does not implement dropout");
     const int batch = (int)cu_q.numel() - 1;
 
     // With seqused_q, the kernel does not write rows beyond the effective length. empty_like would
@@ -393,6 +425,7 @@ std::vector<torch::Tensor> gdn_prefill(
     c10::optional<torch::Tensor> ht);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
+    m.attr("GDN_DECAY_DTYPE_ABI") = 1;
     m.attr("COMPILER_POLICY_ID") = ALU_COMPILER_POLICY_ID;
     m.attr("CXX_STANDARD") = 20;
     m.doc() = "alu_attn FlashAttention HIP kernels (fwd/bwd) for gfx1030";

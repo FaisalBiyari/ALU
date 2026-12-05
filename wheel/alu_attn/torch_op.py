@@ -25,6 +25,9 @@ def _forward(q, k, v, scale, causal):
         return empty
     if q.dtype not in (torch.float16, torch.bfloat16) or not q.is_cuda:
         return empty
+    from .hardware import env_set
+    if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
+        return empty
     if q.shape[-1] != k.shape[-1] or q.shape[-1] > 512:   # kernel-instantiated head dims (concurrency.py)
         return empty
     if q.shape[1] % k.shape[1]:

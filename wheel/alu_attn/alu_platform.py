@@ -74,6 +74,11 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
             return super().get_attn_backend_cls(
                 selected_backend, attn_selector_config, num_heads
             )
+        import torch
+        from alu_attn.hardware import env_set
+        if getattr(attn_selector_config, "dtype", None) == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
+            _logger.info("ALU platform: BF16 attention retains host precision by default.")
+            return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
         if cap["BACKEND"]["enabled"]:
             _logger.info(
                 "ALU platform: selecting wheel attention backend (wheel precedence)."

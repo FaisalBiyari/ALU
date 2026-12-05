@@ -63,7 +63,7 @@ python scripts/build_addon_wheel.py --output-dir dist/source-build
 The clean-build wrapper compiles the ten native engine extensions rather than
 reusing tracked binaries. Both build commands check wheel contents, metadata,
 license files, entry points and RECORD hashes before saving an artifact.
-See [build requirements and validation](docs/BUILD.md).
+See [build requirements and validation](docs/BUILD.md) and [numerical precision and qualification](docs/NUMERICS.md).
 The source-build recipe produces the development pair, pending end-to-end ROCm
 qualification. Install the two development wheels together in a separate test
 environment; do not replace or mix them with existing release assets.

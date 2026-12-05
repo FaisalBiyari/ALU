@@ -39,6 +39,7 @@ a mechanism for undoing registered operators in a running worker.
 4. Otherwise use the automatic/override architecture eligibility policy.
 5. Required native libraries, import/ABI, tensor shape/dtype, and collective
    topology checks still apply. Force is not a promise that a kernel works.
+   See [numerical precision](NUMERICS.md) for additional dtype-specific rules.
 
 The common boolean parser retains the engine's established convention:
 unset, empty, 0, false, no and off (case-insensitive after trimming) are false;
@@ -78,7 +79,7 @@ its results. Raw imports and external native callers can bypass Python policy.
 ## QuickReduce
 
 QuickReduce advertises the bundled vLLM 0.34 library. Groups remain limited
-to local sizes 2, 4 and 8. Before IPC allocation, participating ranks exchange
+to local sizes 2 and 4 in the tracked v5 source. TP8 and BF16 tensors use the host collective instead. Before IPC allocation, participating ranks exchange
 selected-device eligibility and require distinct physical devices and a
 connected peer clique, including TP2. Force and HSA overrides do not waive
 these constraints. These checks assume all ranks enter the same collectives;

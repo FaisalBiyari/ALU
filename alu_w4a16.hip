@@ -67,7 +67,7 @@ union W4u16 { uint32_t u; half2 h; };
 __forceinline__ __device__ void w4_prep_zero(
     uint32_t z, half2 (&z1z16)[2], const half2 &y16)
 {
-    z &= 0x1Fu;  // BUG12: z is z_stored+zero_offset in [1,16] — needs 5 bits;
+    z &= 0x1Fu;  // z is in [0,16] with validated offset 0 or 1; needs 5 bits;
                  // the old 0xF mask folded z_true=16 (stored 15) to 0.
     W4u16 z1;
     z1.u = 0xE400u | z;                         // low lane: half(-1024 - z) EXACT
@@ -709,7 +709,18 @@ int env_int(const char* name, int dflt) {
 // Verified empirically: with +1 the per-group DC mean is ~0; without it it
 // drifts by one quantization step (see check_zeros.py). Override only for
 // GPTQ v2 checkpoints (ALU_W4A16_ZERO_OFFSET=0).
-static int g_zero_offset() { return env_int("ALU_W4A16_ZERO_OFFSET", 1); }
+static int resolve_zero_offset(int explicit_offset) {
+    if (explicit_offset == -1) {
+        const char* raw = std::getenv("ALU_W4A16_ZERO_OFFSET");
+        if (!raw || !*raw) return 1;
+        TORCH_CHECK(std::strcmp(raw, "0") == 0 || std::strcmp(raw, "1") == 0,
+                    "ALU_W4A16_ZERO_OFFSET must be 0 or 1");
+        return raw[0] - '0';
+    }
+    TORCH_CHECK(explicit_offset == 0 || explicit_offset == 1,
+                "W4A16 zero_offset must be 0 or 1");
+    return explicit_offset;
+}
 
 } // namespace
 
@@ -765,7 +776,8 @@ PrefillCfg pick_prefill(int M, int N, int K) {
 }
 
 torch::Tensor alu_w4a16_decode(torch::Tensor x, torch::Tensor bqw,
-                               torch::Tensor bqs, torch::Tensor bsc) {
+                               torch::Tensor bqs, torch::Tensor bsc, int zero_offset) {
+    zero_offset = resolve_zero_offset(zero_offset);
     TORCH_CHECK(x.is_contiguous() && x.dtype() == torch::kFloat16,
                 "x: fp16 contiguous [M,K]");
     TORCH_CHECK(bqw.dtype() == torch::kInt32 && bqw.is_contiguous(),
@@ -822,7 +834,7 @@ torch::Tensor alu_w4a16_decode(torch::Tensor x, torch::Tensor bqw,
     if (cfg.m_count == MC && cfg.threads == TH && cfg.split == SP) {       \
         dim3 grid(N / (TH * 4), (M + MC - 1) / MC, K / SP);                \
         alu_w4a16_decode_kernel<MC, 4, TH, SP, MCH><<<grid, TH, 0, stream>>>( \
-            a, bwq, bqz, bs, cp, c32p, M, N, K, K / 32, g_zero_offset());  \
+            a, bwq, bqz, bs, cp, c32p, M, N, K, K / 32, zero_offset);  \
         break;                                                             \
     }
     for (;;) {
@@ -864,7 +876,8 @@ torch::Tensor alu_w4a16_decode(torch::Tensor x, torch::Tensor bqw,
 }
 
 torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
-                                torch::Tensor bqs, torch::Tensor bsc) {
+                                torch::Tensor bqs, torch::Tensor bsc, int zero_offset) {
+    zero_offset = resolve_zero_offset(zero_offset);
     TORCH_CHECK(x.is_contiguous() && x.dtype() == torch::kFloat16,
                 "x: fp16 contiguous [M,K]");
     const int M = x.size(0), K = x.size(1), N = bqw.size(1);
@@ -927,7 +940,7 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
         const long words = (long)(K / 8) * N;
         const dim3 dgrid((unsigned)((words + 255) / 256));
         alu_w4a16_dequant_kernel<<<dgrid, 256, 0, stream>>>(
-            bwq, bqz, bs, (half*)W.data_ptr(), K, N, g_zero_offset());
+            bwq, bqz, bs, (half*)W.data_ptr(), K, N, zero_offset);
         at::mm_out(c, x, W);
         return c;
     }
@@ -944,7 +957,7 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
         TORCH_CHECK(K % 128 == 0, "prefill-v2: K %% 128 == 0 (got ", K, ")");
         dim3 grid(N / 512, (M + 7) / 8);
         alu_w4a16_prefill_v2_kernel<8, false><<<grid, 128, 0, stream>>>(
-            a, bwq, bqz, bs, cp, M, N, K, g_zero_offset());
+            a, bwq, bqz, bs, cp, M, N, K, zero_offset);
         return c;
     }
 
@@ -956,7 +969,7 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
         dim3 grid((M + MT - 1) / MT, N / (TH * 4), SPLIT ? cfg.split : 1); \
         alu_w4a16_prefill_kernel<MT, 4, TH, KC, SPLIT>                 \
             <<<grid, TH, 0, stream>>>(                                     \
-                a, bwq, bqz, bs, cp, c32p, M, N, K, K / 32, kps, g_zero_offset()); \
+                a, bwq, bqz, bs, cp, c32p, M, N, K, K / 32, kps, zero_offset); \
         break;                                                             \
     }
     for (;;) {
@@ -1015,10 +1028,10 @@ torch::Tensor alu_w4a16_shuffle(torch::Tensor x) {
 // would retrace under dynamic shapes). M is fixed per CUDA-graph capture,
 // so the C++ runtime dispatch is capture-safe.
 torch::Tensor alu_w4a16_gemm(torch::Tensor x, torch::Tensor bqw,
-                             torch::Tensor bqs, torch::Tensor bsc) {
+                             torch::Tensor bqs, torch::Tensor bsc, int zero_offset) {
     if (x.size(0) <= 32)
-        return alu_w4a16_decode(x, bqw, bqs, bsc);
-    return alu_w4a16_prefill(x, bqw, bqs, bsc);
+        return alu_w4a16_decode(x, bqw, bqs, bsc, zero_offset);
+    return alu_w4a16_prefill(x, bqw, bqs, bsc, zero_offset);
 }
 
 torch::Tensor alu_fp16_gemv(torch::Tensor x, torch::Tensor w);  // alu_gemv.hip
@@ -1027,9 +1040,13 @@ torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w,
                          torch::Tensor bias);                    // alu_gemv.hip
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-    m.def("decode",  &alu_w4a16_decode,  "ALU W4A16 decode (M<=32)");
-    m.def("prefill", &alu_w4a16_prefill, "ALU W4A16 prefill (M>=33)");
-    m.def("gemm",    &alu_w4a16_gemm,    "ALU W4A16 unified (dispatches on M)");
+    m.attr("W4A16_ZERO_OFFSET_ABI") = 1;
+    m.def("decode",  &alu_w4a16_decode,  "ALU W4A16 decode (M<=32)",
+          py::arg("x"), py::arg("bqw"), py::arg("bqs"), py::arg("bsc"), py::arg("zero_offset") = -1);
+    m.def("prefill", &alu_w4a16_prefill, "ALU W4A16 prefill (M>=33)",
+          py::arg("x"), py::arg("bqw"), py::arg("bqs"), py::arg("bsc"), py::arg("zero_offset") = -1);
+    m.def("gemm",    &alu_w4a16_gemm,    "ALU W4A16 unified (dispatches on M)",
+          py::arg("x"), py::arg("bqw"), py::arg("bqs"), py::arg("bsc"), py::arg("zero_offset") = -1);
     m.def("shuffle", &alu_w4a16_shuffle, "load-time in-word shuffle");
     m.def("gemv",    &alu_fp16_gemv,     "ALU fp16 M=1 GEMV (unquantized linears)");
     m.def("ba_gemv", &alu_ba_gemv,       "ALU fp16 small-N GEMV (GDN in_proj_ba)");

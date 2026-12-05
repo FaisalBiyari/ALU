@@ -16,7 +16,7 @@
 //  * K/V half8 (128-bit) coalesced loads; Q tiles remain resident in LDS (loaded once).
 //  * lazy rescale: skip acco corr multiplication when max does not move (lossless).
 //  * dtype-generic <fp16,bf16>: bf16 uses the SAME v_dot2 — per-tile pow2 scaling brings bf16
-//    into fp16 range WITHOUT mantissa loss (7-bit bf16 subset of 10-bit fp16); power-of-two unfolding is exact.
+//    into fp16 range. Conversion is exact only for values representable after scaling; BF16 exponent range can be lost.
 //  * features: causal (bottom-right when SQ!=SK), sliding window, softcap, alibi, GQA, batch, arbitrary strides
 //    (dim contiguous), varlen (cu_seqlens), O and LSE(fp32) outputs, dropout (Philox, p=0 is free).
 // fp32 path uses a separate kernel (fa_forward_fp32) below, correctness 1e-5 (fdot2 is fp16 only).
@@ -41,7 +41,7 @@ struct FwdParams {
     float dropout_p; unsigned long long philox_seed;
     const int* cu_q; const int* cu_k;   // varlen (nullptr => dense)
     int batch;
-    // bf16-range pow2 scales (lossless): fp16 value = bf16 value * sc_*. Default 1.
+    // bf16-range pow2 scales (range-limited FP16 conversion): fp16 value = bf16 value * sc_*. Default 1.
     // bf16 mantissa (7 bits) is a subset of fp16 (10), so conversion is exact; sc shifts exponent into fp16 range.
     float sc_q, sc_k, sc_v;
     // --- flash-attn compatibility fields; all disabled by zero/nullptr ---
@@ -60,7 +60,7 @@ __global__ __launch_bounds__(256)
 void fa_forward_k(FwdParams p)
 {
     typedef typename DT::T T;
-    constexpr bool SCALED = DT::is_bf16;   // bf16: inline conversion + per-tensor pow2 scale (lossless, fp16 speed)
+    constexpr bool SCALED = DT::is_bf16;   // bf16: inline conversion + per-tensor pow2 scale (not full BF16 range)
     constexpr int QPT=BR/16, KPT=BC/16, DPT=HD/16, HH=HD/2, BCH=BC/2;
     constexpr float LOG2E=1.442695041f;
 

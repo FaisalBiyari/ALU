@@ -44,6 +44,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <torch/extension.h>
+#include <c10/core/DeviceGuard.h>
 #include <ATen/ATen.h>
 #include <c10/hip/HIPStream.h>
 
@@ -245,11 +246,29 @@ static void gdn_fwd_h(torch::Tensor k, torch::Tensor w, torch::Tensor u,
                       c10::optional<torch::Tensor> ht)
 {
     TORCH_CHECK(k.is_cuda() && k.dtype() == torch::kFloat16, "k: cuda fp16");
+    for (const auto& t : {k, w, u, h, vn})
+        TORCH_CHECK(t.device() == k.device() && t.scalar_type() == torch::kHalf && t.is_contiguous(),
+                    "GDN fwd_h k/w/u/h/vn must be contiguous same-device FP16");
+    TORCH_CHECK(g.device() == k.device() && g.scalar_type() == torch::kFloat32 && g.is_contiguous(),
+                "GDN fwd_h g must be contiguous same-device FP32");
+    if (h0) TORCH_CHECK(h0->device() == k.device() && h0->scalar_type() == torch::kFloat32 && h0->is_contiguous(),
+                       "GDN fwd_h h0 must be contiguous same-device FP32");
+    if (ht) TORCH_CHECK(ht->device() == k.device() && ht->scalar_type() == torch::kFloat32 && ht->is_contiguous(),
+                       "GDN fwd_h ht must be contiguous same-device FP32");
+    TORCH_CHECK(k.dim() == 3 && w.dim() == 3 && u.dim() == 3 && h.dim() == 4 && vn.dim() == 3,
+                "GDN fwd_h tensor ranks mismatch");
+    c10::DeviceGuard guard(k.device());
     int T  = k.size(0);
     int Hk = k.size(1);
     int Hv = u.size(1);
     TORCH_CHECK(k.size(2) == KDM && u.size(2) == VDM, "K=V=128");
-    TORCH_CHECK(Hv % Hk == 0, "Hv % Hk == 0");
+    TORCH_CHECK(T > 0 && Hk > 0 && Hv > 0 && Hv % Hk == 0, "invalid GDN head layout");
+    TORCH_CHECK(w.size(0)==T && w.size(1)==Hv && w.size(2)==KDM && u.size(0)==T &&
+                g.numel()==(int64_t)T*Hv && vn.sizes()==u.sizes(), "GDN fwd_h input/output shape mismatch");
+    TORCH_CHECK(h.size(1)==Hv && h.size(2)==VDM && h.size(3)==KDM, "GDN h shape mismatch");
+    for (const auto& state : {h0, ht})
+        if (state) TORCH_CHECK(state->dim()==3 && state->size(0)==Hv && state->size(1)==VDM && state->size(2)==KDM,
+                               "GDN FP32 state must have shape [Hv,V,K]");
 
     const float* h0p = h0 ? h0->data_ptr<float>() : nullptr;
     float*       htp = ht ? ht->data_ptr<float>() : nullptr;

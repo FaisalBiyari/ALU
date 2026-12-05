@@ -9,7 +9,7 @@
 // (block_table + page_size), on-the-fly rotary (neox / interleaved) for q, appending new_k/new_v to cache
 // (with rotary on k), GQA, sliding window, head_dim {64,128,256}, dtype {fp16,bf16,fp32}.
 // Decode is KV-bandwidth-bound (one query) => do math in fp32 after load conversion: accurate and simple,
-// bf16 converts losslessly inline (7-bit mantissa fits in fp32). No quantization.
+// BF16 dot products narrow operands to FP16; this does not preserve the full BF16 exponent range.
 // Structural references: flash_split.hip (split-KV) + flash_decode.hip (online softmax by tiles).
 // Build and run: bash tools/build_kernel_gates.sh
 #include "fa_common.hpp"

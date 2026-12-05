@@ -6,6 +6,7 @@
 // Two launches = the same launch count as stock's own 2-kernel decode path, and
 // eliminates the single-fused kernel's cross-block conv_state data race.
 #include <torch/extension.h>
+#include "csrc/alu_gdn_precision.hpp"
 #include <torch/torch.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <hip/hip_runtime.h>
@@ -20,15 +21,21 @@ torch::Tensor gdn_decode_fused(
     torch::Tensor state_idx, torch::Tensor out,
     int64_t H, int64_t HV, double scale)
 {
+    TORCH_CHECK(out.dim() == 3, "legacy GDN output must be [B,HV,V]");
+    alu_check_gdn_recurrence(mixed, a_tok, b_tok, A_log, dt_bias, ssm_state,
+                             state_idx, out.unsqueeze(1), true, false);
+    c10::optional<torch::Tensor> bias;
+    if (!conv_b.is_none()) bias = py::cast<torch::Tensor>(conv_b);
+    alu_check_gdn_conv(mixed, ssm_state, conv_state, conv_w, bias);
+    TORCH_CHECK(H > 0 && HV == out.size(1) && mixed.size(1) == 2 * H * 128 + HV * 128,
+                "legacy GDN head counts mismatch");
+    c10::DeviceGuard guard(mixed.device());
     const int B = (int)mixed.size(0);
-    auto stream = at::cuda::getCurrentCUDAStream().stream();
+    auto stream = at::cuda::getCurrentCUDAStream(mixed.get_device()).stream();
     // conv_b may be None (bias-less conv1d, e.g. Qwen3.8): pass nullptr -> the
     // kernel treats the bias term as 0.0 (exactly stock's behavior for no bias).
     const __half* conv_b_ptr = nullptr;
-    if (!conv_b.is_none()) {
-        torch::Tensor cb = py::cast<torch::Tensor>(conv_b);
-        conv_b_ptr = (const __half*)cb.data_ptr();
-    }
+    if (bias.has_value()) conv_b_ptr = (const __half*)bias->data_ptr();
     // K/V head-dims derived from the ssm_state [slots, HV, V, K] (NOT hardcoded):
     // TP-invariant for Qwen3.8, but the general wheel reads them from the tensor
     // (the kernel has a K=V=128 backstop for its 128x128 LDS).
@@ -60,6 +67,7 @@ torch::Tensor gdn_decode_fused(
 }
 
 PYBIND11_MODULE(gdn_decode_ext, m) {
+    m.attr("GDN_LEGACY_PRECISION_ABI") = 1;
     m.def("gdn_decode_fused", &gdn_decode_fused,
           "ALU GDN decode (conv + delta-rule), TP-generic");
 }

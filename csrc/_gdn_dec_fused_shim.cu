@@ -18,6 +18,7 @@
 // allocations during capture go to the graph pool) and the counter is zeroed
 // with a captured hipMemsetAsync before each launch.
 #include <torch/extension.h>
+#include "alu_gdn_precision.hpp"
 #include "../kernels/gdn_decode_v3_fused.hip"
 extern "C" void* alu_current_stream(long long dev);
 
@@ -30,7 +31,11 @@ std::vector<torch::Tensor> gdn_dec_fused(
     torch::Tensor out, double scale)
 {
     TORCH_CHECK(mixed_qkv.is_cuda(), "gdn_dec_fused requires HIP tensors");
+    alu_check_gdn_recurrence(mixed_qkv, a, b, A_log, dt_bias, ssm_state, ssm_idx, out, false, false);
     c10::DeviceGuard guard(mixed_qkv.device());
+    alu_check_gdn_conv(mixed_qkv, ssm_state, conv_state, conv_w, conv_bias);
+    TORCH_CHECK(conv_idx.device() == mixed_qkv.device() && conv_idx.scalar_type() == torch::kInt32 &&
+                conv_idx.is_contiguous(), "GDN convolution indices must be contiguous same-device int32");
     TORCH_CHECK(mixed_qkv.scalar_type()==torch::kHalf, "gdn_dec_fused supports fp16 io only");
     TORCH_CHECK(ssm_state.scalar_type()==torch::kFloat32, "ssm_state must be fp32");
     TORCH_CHECK(mixed_qkv.dim()==2, "mixed_qkv must be [B,D] (RAW, pre-conv)");

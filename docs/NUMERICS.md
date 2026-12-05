@@ -1,0 +1,95 @@
+# Numerical precision contracts (development)
+
+This document describes the development sources, not a claim that the
+published wheels contain these changes. Rebuild the matching engine and
+add-on on the qualified ROCm/PyTorch/vLLM stack. CPU tests exercise policy
+and reference arithmetic, not HIP execution.
+
+## Route selection
+
+| Component | Precision contract |
+| --- | --- |
+| Attention FP16 | Existing optimized paths; reduced-precision input/output with FP32 math where implemented. |
+| Attention BF16 | Stock vLLM by default. Direct ALU API rejects without explicit narrowing opt-in. |
+| Attention FP32 | Native supported paths; forward/varlen dropout is rejected; backward head dimension must be at most 224. |
+| QuickReduce v5 | Contiguous FP16 tensors only; local group sizes 2 and 4. BF16 and unsupported group sizes use the host collective. |
+| Modern GDN v2/v4 | FP16 activations/output, FP32 recurrent state, independently FP16 or FP32 decay parameters. |
+| Separate legacy GDN extension | FP16 state, activations, decay vectors and convolution storage. |
+| GDN prefill | FP16 activations/intermediates where implemented; FP32 recurrent state. |
+| Add-on logits | Stock for FP32 heads by default; native FP16 head route retained. |
+| W4A16 GPTQ | Explicit zero-point convention and native offset; FP16 activation/output. |
+
+The native attention BF16 forward and decode kernels can narrow operands to
+FP16; the backward implementation uses power-of-two scaling. A BF16 value
+can overflow, underflow or lose precision in these paths. Scaling does not
+establish lossless conversion over the full BF16 exponent range. The old
+optimized routes remain available through
+`ALU_ALLOW_BF16_FP16_ATTENTION=1`, after operator qualification.
+This flag is independent of force and HSA compatibility controls.
+
+QuickReduce v5 previously treated BF16 payload bits as half in the
+reduction arithmetic. Passing a cast flag did not make this a valid BF16
+collective. The development wrapper and native binding now reject that
+route. This is not a restriction on BF16 inference generally or on TP8
+with a stock collective. The FP16 native reduction still uses half-rounded
+additions and can differ from FP32 accumulation (including cancellation
+and overflow). Do not interpret it as an FP32 sum. Use the host collective
+if those rounding properties are unsuitable.
+
+The add-on's old FP16-output logits kernel cannot recover FP32 precision by
+casting its result to float. A head requiring FP32 now keeps its host
+implementation unless `ALU_ALLOW_FP16_LOGITS=1` explicitly requests the
+old rounded route. This may change throughput; measure it rather than
+assuming the old speedup.
+
+## GDN state safety
+
+Select the dtype-compatible recurrence before calling convolution or any
+state-mutating kernel. The modern v2/v4 kernels read FP32 decay parameters
+as float rather than reinterpreting their storage as half. An older
+extension without the new GDN decay dtype ABI marker cannot be used for
+FP32 decay parameters. The separate historical fused path requires FP16
+state; it must never read or write a FP32 state tensor as half.
+
+An ineligible input can be delegated to stock before any mutation.
+An exception after convolution or recurrence dispatch starts is propagated,
+not retried on already-mutated state. Discard/reset affected request state
+before continuing. An asynchronous device fault may surface later; this
+policy is not transactional rollback. Native value-level bounds, graph
+ownership, and all launch-error paths require separate qualification.
+
+## GPTQ zero points
+
+For the managed W4A16 host convention, the incoming nibble already represents
+the effective zero point. Pass offset 0 and retain it unchanged. In
+particular, subtracting 1 modulo 16 and adding 1 turns zero into 16;
+this is not an equivalent encoding at the boundary.
+
+Legacy/raw format retains its offset (1 by default, or explicit 0).
+Symmetric GPTQ uses a packed constant encoding effective zero point 8
+under the selected offset. Invalid offsets are rejected. Managed host
+format intentionally does not apply the legacy offset environment variable.
+All native W4A16 dispatches receive the explicit offset, including
+dequantized prefill. The matching native extension must advertise
+`W4A16_ZERO_OFFSET_ABI=1`; stale binaries are not silently used.
+
+## Qualification required before release
+
+`tests/test_numerical_policy.py` covers CPU reference encoding, finite-error
+checks and simulated CUDA GDN metadata. The GEMM startup verification now
+rejects nonfinite values and unverified verdicts. These checks are necessary
+but not sufficient.
+
+Target-stack tests must compare against a trusted reference for dense,
+varlen and paged attention, masks and backward gradients; BF16 exponent
+extremes and cancellation; multi-step GDN output and state (including
+ineligible and failed dispatch); GPTQ all nibble values, symmetric packing,
+split-K and dequantized prefill; logits precision, overflow and top-k
+agreement; and QuickReduce FP16 TP2/TP4, BF16/TP8 stock routing, graph capture,
+and cancellation. Record tolerance, dtype, tensor shapes, seeds, maximum
+absolute/relative error and nonfinite counts per case. Benchmark only
+routes that pass the corresponding correctness tests.
+
+HSA overrides, ALU_FORCE, ALU_FORCE_<PART>, ALU_DISABLE and
+ALU_DISABLE_<PART> retain their established meanings. They do not make
+an incompatible dtype or numerical representation valid.

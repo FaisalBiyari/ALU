@@ -67,7 +67,9 @@ def gate_ok(q, k, v, g, beta, initial_state, cu_seqlens,
     for t in (q, k, v):
         if t.dtype != torch.float16 or t.device.type != "cuda":
             return False
-    if initial_state.device.type != "cuda":
+    if initial_state.device != q.device or initial_state.dtype != torch.float32:
+        return False
+    if any(t.device != q.device for t in (k, v, g, beta)):
         return False
     if k.shape[-1] != 128 or v.shape[-1] != 128:
         return False
@@ -122,12 +124,13 @@ def alu_gdn_hybrid(q, k, v, g, beta, initial_state, output_final_state,
     k3 = k[0] if k.dim() == 4 else k
     w3 = w[0] if w.dim() == 4 else w
     u3 = u[0] if u.dim() == 4 else u
-    g3 = g_cum[0] if g_cum.dim() == 4 else g_cum
+    g3 = g_cum.reshape(T, Hv).contiguous()
     h0 = initial_state[0] if initial_state.dim() == 4 else initial_state
     h3 = torch.empty(NT, Hv, V, K, device=k.device, dtype=torch.float16)
     vn3 = torch.empty(T, Hv, V, device=k.device, dtype=torch.float16)
     ht3 = torch.empty(Hv, V, K, device=k.device, dtype=torch.float32)
-    ext.gdn_fwd_h(k3, w3, u3, g3, h0, h3, vn3, ht3)
+    ext.gdn_fwd_h(k3.contiguous(), w3.contiguous(), u3.contiguous(), g3,
+                  h0.contiguous(), h3, vn3, ht3)
 
     # --- stock chunk_fwd_o (kept: it is faster than our ALU fwd_o) ---
     o4 = chunk_fwd_o(q=q, k=k, v=(vn3[None] if vn3.dim() == 3 else vn3),

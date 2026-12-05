@@ -75,7 +75,9 @@ properties; it is not an authorship, copyright, or legal compliance test.
 
 ## Recovered legacy GDN source
 
-The source-build repair restores `alu_gdn_decode.hip` and
+The subsequent numerical-correctness repair adds validation to the recovered extension wrapper; the recovery hashes below describe the original recovery, not the modified wrapper.
+
+The source-build repair originally restored `alu_gdn_decode.hip` and
 `alu_gdn_decode_ext.hip` byte-for-byte from ALU commit
 `8d32828cb95e2aed574419da7bb609d26d9997bd`. Their Git blob IDs are
 `5f72a773379b08663058fc962b9989566a85a09d` and

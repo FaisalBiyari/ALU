@@ -55,6 +55,8 @@ libraries, invent devices, or waive tensor/ABI/topology requirements.
 | ALU_W4A16_APPEND | off | Keep stock kernel priority when registering ALU W4A16 |
 | ALU_QWEN3827_RESOLVE | off | Re-evaluate cached add-on capabilities for diagnostics; not recommended in timed runs |
 | ALU_DISPATCH_DEBUG | off | Emit attention route diagnostics |
+| ALU_ALLOW_BF16_FP16_ATTENTION | off | Permit range-limited BF16-to-FP16 native attention; default BF16 vLLM route is stock |
+| ALU_ALLOW_FP16_LOGITS | off | Permit FP16-rounded native logits for a head requesting FP32 output |
 | ALU_DEC_NSPLIT_SCHED | off | Enable native per-row decode split scheduling |
 | ALU_W4A16_PREF_FP16 | on | Enable eligible FP16-dequantized prefill path |
 | ALU_W4A16_PREF_V2 | off | Enable eligible alternate W4A16 prefill path |
@@ -71,7 +73,7 @@ compiler policy.
 | ALU_PREFILL_TRITON_MAX | -1 (negative disables; integer token threshold, read at backend init) |
 | ALU_W4A16_EXT | bundled alu_w4a16_ext.so |
 | ALU_W4A16_ZERO_CONVENTION | host (other supported value: legacy) |
-| ALU_W4A16_ZERO_OFFSET | 1 |
+| ALU_W4A16_ZERO_OFFSET | 1 for raw/legacy calls (0 or 1); managed host convention uses explicit 0 |
 | ALU_W4A16_DEC_THREADS | 0 (automatic) |
 | ALU_W4A16_DEC_SPLIT | 0 (automatic) |
 | ALU_W4A16_PREF_THREADS | 0 (automatic) |
@@ -82,7 +84,7 @@ compiler policy.
 | ALU_BA_KSPLIT | 0 (automatic) |
 | ALU_AR_2SHOT_THRESH | 16384 (half elements) |
 
-These are not boolean flags. Numerical tuning defaults are unchanged.
+These are not boolean flags. Kernel tuning defaults are unchanged. See [precision contracts](NUMERICS.md) for the explicit zero-point and dtype rules. Force and architecture overrides do not waive these contracts.
 Do not use arbitrary kernel geometry or quantization settings without
 qualification. Native numeric range validation is a separate release task.
 An invalid Python prefill threshold now fails with a named configuration

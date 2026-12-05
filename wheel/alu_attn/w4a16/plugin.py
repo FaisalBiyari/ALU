@@ -43,6 +43,9 @@ def register():
     spec = importlib.util.spec_from_file_location("alu_w4a16_ext", SO)
     ext = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ext)
+    if getattr(ext, "W4A16_ZERO_OFFSET_ABI", 0) != 1:
+        print("[alu-w4a16] registration OFF: rebuild extension for explicit zero-offset ABI", flush=True)
+        return
     from . import kernel
     kernel.set_ext(ext)
     kernel.register_op()

@@ -4,6 +4,7 @@
 // staging + 3 __syncthreads by computing the q/k L2-norm in a single in-register
 // red16_sum (the 16-lane DPP group already spans all 128 q/k cols).
 #include <torch/extension.h>
+#include "alu_gdn_precision.hpp"
 #include "../kernels/gdn_decode.hip"
 #include "../kernels/gdn_decode_v4.hip"
 extern "C" void* alu_current_stream(long long dev);
@@ -15,6 +16,7 @@ std::vector<torch::Tensor> gdn_dec_v4(
     torch::Tensor out, double scale)
 {
     TORCH_CHECK(mixed_qkv.is_cuda(), "gdn_dec_v4 requires HIP tensors");
+    alu_check_gdn_recurrence(mixed_qkv, a, b, A_log, dt_bias, ssm_state, ssm_idx, out);
     c10::DeviceGuard guard(mixed_qkv.device());
     TORCH_CHECK(mixed_qkv.scalar_type()==torch::kHalf, "gdn_dec_v4 supports fp16 io only");
     TORCH_CHECK(ssm_state.scalar_type()==torch::kFloat32, "ssm_state must be fp32");
@@ -35,8 +37,10 @@ std::vector<torch::Tensor> gdn_dec_v4(
     p.mixed_qkv = reinterpret_cast<const _Float16*>(mixed_qkv.data_ptr());
     p.a = reinterpret_cast<const _Float16*>(a.data_ptr());
     p.b = reinterpret_cast<const _Float16*>(b.data_ptr());
-    p.A_log = reinterpret_cast<const _Float16*>(A_log.data_ptr());
-    p.dt_bias = reinterpret_cast<const _Float16*>(dt_bias.data_ptr());
+    p.A_log = A_log.data_ptr();
+    p.dt_bias = dt_bias.data_ptr();
+    p.A_log_fp32 = A_log.scalar_type() == torch::kFloat32;
+    p.dt_bias_fp32 = dt_bias.scalar_type() == torch::kFloat32;
     p.out = reinterpret_cast<_Float16*>(out.data_ptr());
     p.ssm_state = ssm_state.data_ptr<float>();
     p.ssm_idx = ssm_idx.data_ptr<int>();

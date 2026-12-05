@@ -53,15 +53,15 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
                     layer_name, use_aiter=False, _module=None):
     """CUDA-key override of qwen_gdn_attention_core. Pure-decode -> ALU fused
     kernel; everything else (prefill / spec / use_aiter / gate-miss / failure)
-    -> delegate to the stock op_func bit-identically."""
+    -> delegate to stock before mutation; failures after mutation propagate."""
     global _engaged, _failed
     # BOUNDED diagnostic (once per process): proves the override is ENTERED and
     # reveals WHICH gate condition delegates, so "registered but never engaged"
     # is never silent.
     if _engaged == 0 and _failed == 0 and not _dbg.get("entered"):
         _dbg["entered"] = True
-        print("[alu-attn] GDN decode override ENTERED (call #1) use_aiter=%s "
-              "ext_loaded=%s" % (use_aiter, bool(_ext_loaded())), flush=True)
+        print("[alu-attn] GDN decode override ENTERED (call #1) use_aiter=%s"
+              % use_aiter, flush=True)
     stock = None
     if _module is not None:
         try:
@@ -69,22 +69,20 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
         except Exception:
             stock = None
 
+    # Never retry a stateful op: even a failed launch may have updated the
+    # convolution cache or recurrent state. Stock errors propagate too.
+    mutation_started = False
+
     def _delegate():
+        nonlocal mutation_started
         if stock is None:
-            # last-resort: call the registered stock impl directly
-            torch = __import__("torch")
-            return torch.ops.vllm.__getattr__("qwen_gdn_attention_core")(
-                qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out, layer_name,
-                use_aiter)
+            raise RuntimeError("GDN stock delegate unavailable; refusing recursive CUDA-op dispatch")
+        mutation_started = True
         return stock(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
                      layer_name, use_aiter)
 
     try:
-        ext = _ext_loaded()
-        if ext is None or use_aiter or _module is None:
-            if _dbg.get("enter") is None:
-                _dbg["enter"] = ("early-delegate", use_aiter, bool(ext),
-                                 _module is None)
+        if use_aiter or _module is None:
             return _delegate()
         import vllm.envs as envs
         if getattr(envs, "VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE", True) is False:
@@ -159,49 +157,59 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
             b = b_or_ba[:n]
             a = a_or_z_out[:n]
             co = core_attn_out[:n]
-            # ---- 0.9.14: NON-FUSED v4 route (fp32-native, DEFAULT) ----
-            # gdn_decode_fused (14-arg) is fp16-ONLY (__half* ssm_state), but the
-            # in-server GDN SSM state is fp32 (mamba mgr upcast) -> it corrupts
-            # the state from decode step 2 (repetition loop). alu_attn._C
-            # .gdn_dec_v4 (stock conv + sync-free recurrence) is fp32-NATIVE
-            # (shim requires fp32) and is verified bit-close to stock at the
-            # production per-rank shape (iso7: state 1.2e-7, out<=1.5e-5, 0 NaN).
-            # Default-ON via ALU_GDN_DECODE_NONFUSED (unset/1); =0 forces the
-            # legacy fused path (which then requires an fp16 SSM state).
+            # Validate the selected precision contract before any state update.
+            import torch
             from alu_attn.hardware import env_set
+            from alu_attn.numerics import gdn_decode_reason, legacy_conv_reason
+
+            _outbuf = co.unsqueeze(1)
             _v4 = None
+            decay_fp32_ok = False
             if env_set("ALU_GDN_DECODE_NONFUSED", default=True):
                 try:
                     from alu_attn import _C as _alu_C
                     _v4 = _alu_C.gdn_dec_v4
+                    decay_fp32_ok = getattr(_alu_C, "GDN_DECAY_DTYPE_ABI", 0) == 1
                 except Exception:
                     _v4 = None
             if _v4 is not None:
-                # causal_conv1d_update lives in ops/causal_conv1d (NOT
-                # mamba_utils on 0.32.0); import from the GDN layer module
-                # which re-exports it (same path the add-on class uses).
+                reason = gdn_decode_reason(mixed, a, b, self.A_log, self.dt_bias,
+                                           ss, idx, _outbuf)
+                if not decay_fp32_ok and (self.A_log.dtype == torch.float32 or self.dt_bias.dtype == torch.float32):
+                    reason = "native GDN decay dtype ABI missing; rebuild the engine wheel"
+                if reason:
+                    if not _dbg.get("precision"):
+                        _dbg["precision"] = reason
+                        print(f"[alu-attn] GDN decode stock fallback: {reason}", flush=True)
+                    return _delegate()
                 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
                     causal_conv1d_update)
+                mutation_started = True
                 mixed_c = causal_conv1d_update(
                     mixed, cs, cw, self.conv1d.bias, self.activation,
                     conv_state_indices=idx, validate_data=False)
-                _outbuf = co[:n].unsqueeze(1)
                 _v4(mixed_c, a, b, self.A_log, self.dt_bias,
                     ss, idx, _outbuf, float(Kd ** -0.5))
                 _engaged += 1
                 if _engaged == 1:
-                    print("[alu-attn] gdn_dec_v4 (NON-FUSED, fp32-native) kernel "
-                          "ACTIVE — first pure-decode call (layer=%s, H=%d HV=%d "
-                          "K=V=128, ssm_state=%s)" % (
-                              getattr(self, "prefix", "?"), H, HV,
-                              ss.dtype), flush=True)
+                    print("[alu-attn] gdn_dec_v4 kernel ACTIVE (FP32 state)", flush=True)
                 return None
-            # ---- legacy fused path (ALU_GDN_DECODE_NONFUSED=0, or no v4) ----
-            # NOTE: requires an fp16 SSM state (--mamba-ssm-cache-dtype float16);
-            # with the default fp32 state it corrupts output.
-            # 14-arg fused signature (a BEFORE b): (mixed, a, b, A_log, dt_bias,
-            #  conv_w, conv_b, conv_state, ssm_state, state_idx, out, H, HV,
-            #  scale). The wrapper reads conv_state strides itself.
+
+            # Legacy fused extension is a DIFFERENT ABI: FP16 state and
+            # decay vectors only. Never reinterpret FP32 state as FP16.
+            ext = _ext_loaded()
+            if ext is None:
+                return _delegate()
+            reason = gdn_decode_reason(mixed, a, b, self.A_log, self.dt_bias,
+                                       ss, idx, _outbuf, legacy=True)
+            if reason is None:
+                reason = legacy_conv_reason(mixed, ss, cs, cw, self.conv1d.bias)
+            if reason:
+                if not _dbg.get("precision"):
+                    _dbg["precision"] = reason
+                    print(f"[alu-attn] legacy GDN stock fallback: {reason}", flush=True)
+                return _delegate()
+            mutation_started = True
             ext.gdn_decode_fused(mixed, a, b, self.A_log, self.dt_bias, cw,
                                  self.conv1d.bias, cs, ss, idx, co, H, HV,
                                  float(Kd ** -0.5))
@@ -209,9 +217,10 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
             return None
     except Exception as e:
         _failed += 1
+        if mutation_started:
+            raise RuntimeError("GDN decode failed after stateful dispatch began; no retry") from e
         if _failed == 1:
-            print("[alu-attn] GDN decode override error -> delegating: %r"
-                  % (e,), flush=True)
+            print("[alu-attn] GDN decode pre-dispatch error -> stock: %r" % (e,), flush=True)
     return _delegate()
 
 
@@ -276,9 +285,8 @@ def install_gdn_decode_hook(_env_set=None, _on_gfx1030=None) -> bool:
         return False
 
     print("[alu-attn] GDN decode part ON [source: wheel] — CUDA-key override of "
-          "qwen_gdn_attention_core installed (base op %s; 1 fused gfx1030 "
-          "kernel replaces conv + delta-rule on pure-decode, else delegates "
-          "to stock)." % ("pre-registered" if base_registered else "registered-now"),
+          "qwen_gdn_attention_core installed (base op %s; eligible pure-decode "
+          "uses ALU, otherwise delegates to stock before state mutation)." % ("pre-registered" if base_registered else "registered-now"),
           flush=True)
     return True
 

@@ -14,12 +14,14 @@
 #     but a tiny-M fp16 bias-less decode step falls through to
 #     super()._apply_head — the exact stock path (chunking, head_dtype,
 #     fp32-out mm, quantized heads: all untouched).
-#   * Output dtype matches the stock head path exactly: the ALU kernel
-#     accumulates fp32, writes fp16, and the result is cast to self.head_dtype. Only rounding (fp16 logits ~1e-3) differs; identical to
-#     what the R2O reference stack shipped in production.
+#   * The ALU kernel writes FP16. Default acceleration is restricted to
+#     FP16 heads; FP32 heads retain stock output precision unless the
+#     operator explicitly opts into FP16-rounded logits.
 from __future__ import annotations
 
 import torch
+from alu_attn.hardware import env_set
+from alu_attn.numerics import fp16_logits_allowed
 
 from alu_qwen3827 import gemm as _gemm_mod
 from alu_qwen3827.gemm import _cap
@@ -29,8 +31,10 @@ class AluLogitsProcessorMixin:
     """lm_head ALU dispatch for tiny-M decode steps (see module docstring)."""
 
     def _apply_head(self, lm_head, hidden_states, embedding_bias):
+        head_dtype = getattr(self, "head_dtype", None)
         if (
-            _gemm_mod._decode_op_ok
+            fp16_logits_allowed(head_dtype, env_set("ALU_ALLOW_FP16_LOGITS"))
+            and _gemm_mod._decode_op_ok
             and _cap()["GEMM"]["enabled"]
             and embedding_bias is None
             and hidden_states.dtype == torch.float16
@@ -50,9 +54,10 @@ class AluLogitsProcessorMixin:
                 and weight.is_contiguous()
             ):
                 # M=1 -> skinny; M=2..4 -> smallm (inside the leaf op).
-                # head_dtype fp32 equivalence: cast the fp16 result back.
+                # Explicit opt-in only for FP32 heads: this cast does not
+                # recover precision lost when the kernel wrote FP16.
                 out = torch.ops.vllm.alu_qwen3827_decode(hidden_states, weight)
-                return out.to(getattr(self, "head_dtype", torch.float32))
+                return out.to(head_dtype)
         return super()._apply_head(lm_head, hidden_states, embedding_bias)
 
 

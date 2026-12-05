@@ -15,8 +15,8 @@
 // Minimal VRAM: beyond dQ/dK/dV, only fp32 workspace D_i=[B,Hq,SQ] (tiny).
 //
 // dtype: fp16 and bf16 run at fp16 speed through v_dot2_f32_f16. bf16 uses a power-of-two scale
-// per tensor (exponent shift, pow2_scale_for) => lossless bf16->fp16 => fdot2 => divide by 2^shift
-// (exact). fp32 uses a separate fmaf path (~1e-6 accuracy; not a performance target, fdot2 is fp16 only).
+// per tensor (exponent shift, pow2_scale_for) => range-limited BF16->FP16 => fdot2 => divide by 2^shift
+// (subject to representable range). fp32 uses a separate fmaf path (~1e-6 accuracy; not a performance target, fdot2 is fp16 only).
 //
 // MATCHED TO FORWARD (fa_forward.hip): LSE in natural units [NH][SQ] per batch; dropout idx=((h*SQ+qq)*SK+kk)
 // WITHOUT batch + fa_common::dropout_mul; mask uses the same window (allowed [qq+delta-window+1..qq+delta]),

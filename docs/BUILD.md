@@ -61,12 +61,12 @@ suffix; QuickReduce and W4A16 use the exact names expected by their existing
 explicit-path loaders. The engine build registers both existing vLLM entry
 points. All native targets receive the existing precise-math compiler policy.
 
-The two legacy GDN files were recovered byte-for-byte from ALU commit
+The two legacy GDN files were originally recovered byte-for-byte from ALU commit
 `8d32828cb95e2aed574419da7bb609d26d9997bd`. This establishes their historical
 source location, not that the currently distributed binary was built from
 that exact revision or that all of its provenance is cleared. The legacy
 decoder assumes FP16 state; do not force the legacy route for FP32 state.
-Do not regard recovered legacy code as numerically qualified.
+The legacy wrapper now includes explicit dtype and layout guards. Do not regard recovered legacy code as numerically qualified.
 
 ## Wheel and plugin checks
 
@@ -122,6 +122,7 @@ python -m unittest discover -s tests -p 'test_version_metadata.py' -v
 python -m unittest discover -s tests -p 'test_wheel_contract.py' -v
 python -m unittest discover -s tests -p 'test_hardware_policy.py' -v
 python -m unittest discover -s tests -p 'test_environment_policy.py' -v
+python -m unittest discover -s tests -p 'test_numerical_policy.py' -v
 ```
 
 These tests use synthetic fixtures and mocked build configuration. ELF
@@ -129,7 +130,7 @@ signature and member checks do not prove that a library can load or execute.
 On the target stack, build a wheel from a clean checkout and test native
 imports, kernel correctness, graph capture and vLLM startup/serving before
 declaring the source build qualified. The precise-math flags do not guarantee
-byte-for-byte identical binaries or numerical equivalence.
+byte-for-byte identical binaries or numerical equivalence. See [numerical precision](NUMERICS.md) for the additional qualification matrix. Rebuild both matching wheels rather than pairing new Python with old native modules.
 
 The development engine is 0.14.0a1 and the matching add-on is 0.10.0a1.
 Use a separate local qualification environment, install the two matching

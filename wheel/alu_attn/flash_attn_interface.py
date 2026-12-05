@@ -26,6 +26,7 @@ import math
 import random
 import torch
 import torch.nn.functional as F
+from alu_attn.hardware import env_set
 
 try:
     from alu_attn import _C  # Provides _C.fwd / _C.bwd through pybind bindings, without TORCH_LIBRARY.
@@ -118,8 +119,14 @@ def _check_chunk(attention_chunk):
     return attention_chunk
 
 
+def _check_attention_dtype(q):
+    if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
+        raise ValueError("ALU BF16 attention narrows values to FP16; use host attention or explicitly set ALU_ALLOW_BF16_FP16_ATTENTION=1")
+
+
 def _check_supported(q, k, window_size, softcap, dim_ok=True):
     """Reject unsupported configurations explicitly instead of silently substituting a slow reference."""
+    _check_attention_dtype(q)
     if not q.is_cuda:
         raise ValueError("alu_attn: tensors must be on the GPU (q.is_cuda == False)")
     D = q.shape[-1]
@@ -386,6 +393,7 @@ def flash_attn_varlen_func(q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, ma
     dense. seqused_q/seqused_k can shorten the effective sequence lengths relative to cu_seqlens
     and are passed directly to the native path without extra copies.
     """
+    _check_attention_dtype(q)
     _reject_fp8(q_descale, k_descale, v_descale)
     _accept_hints(num_splits, pack_gqa, sm_margin)
     chunk = _check_chunk(attention_chunk)
@@ -565,6 +573,7 @@ def flash_attn_with_kvcache(q, k_cache, v_cache, k=None, v=None, qv=None,
     An older implementation ignored block_table and ran prefill on a cache slice, which silently
     produced incorrect paged-cache results. This path now calls the real decode kernel.
     """
+    _check_attention_dtype(q)
     _reject_fp8(q_descale, k_descale, v_descale)
     _accept_hints(num_splits, pack_gqa, sm_margin)
     packed = cu_seqlens_q is not None
