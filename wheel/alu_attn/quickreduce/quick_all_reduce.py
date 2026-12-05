@@ -115,6 +115,9 @@ class QuickAllReduce:
                 raise RuntimeError(f"disabled ({blocker})")
             if not (force_gfx1030 and gfx1030_so_path):
                 raise RuntimeError("local capability or native path unavailable")
+            from vllm import envs
+            if getattr(envs, "VLLM_BATCH_INVARIANT", False):
+                raise RuntimeError("host batch invariance requested")
             model = _model_config()
             dtype = getattr(model, "dtype", None)
             self._serialized_graph = env_set("ALU_QR_SERIALIZED_GRAPH")

@@ -291,6 +291,7 @@ static void gdn_fwd_h(torch::Tensor k, torch::Tensor w, torch::Tensor u,
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.attr("GDN_PREFILL_VALIDATION_ABI") = 1;
     m.def("gdn_fwd_h", &gdn_fwd_h,
           "GDN chunked-prefill state update v2 (from-scratch gfx1030)",
           py::arg("k"), py::arg("w"), py::arg("u"), py::arg("g"),

@@ -14,6 +14,8 @@
 # ALU_DISABLE_ACT) gates ONLY its part.
 from __future__ import annotations
 
+from alu_attn.integration import host_version, host_supported, startup_once
+
 
 def _allowed(part):
     from alu_attn.hardware import component_status
@@ -26,16 +28,10 @@ def _allowed(part):
 
 
 def _install_triton_pin() -> None:
-    """TRITON_PIN part (independent of NORM): wheel-first static winners."""
-    if not _allowed("TRITON_PIN"):
-        return
-
-    try:
-        from alu_attn.triton_winners import install_winners
-        install_winners()
-    except Exception as e:  # noqa: BLE001
-        print("[alu-attn] TRITON_PIN winners install FAILED: %r -> stock "
-              "Triton behavior (no wrong config)." % (e,), flush=True)
+    """Host-only tuning policy is set by ALUPlatform.check_and_update_config."""
+    from alu_attn.platform import resolve_capability
+    cap = resolve_capability()["TRITON_PIN"]
+    print(f"[alu-attn] TRITON_PIN: {cap['reason']}; host autotuner unchanged.", flush=True)
 
 
 def _register_norm() -> None:
@@ -144,13 +140,7 @@ def _register_act() -> None:
 
 
 def _register_gdn_decode():
-    """0.9.7 GDN decode: replace both decode Triton kernels (causal_conv1d_update
-    + fused_recurrent_gated_delta_rule_packed_decode) with two gfx1030 kernels
-    (conv grid (D/64,B) one-thread-per-channel + recurrence grid B*HV
-    register-resident 16-lane row-groups — coalesced float4 state, no LDS) via a
-    CUDA-key torch.library override of qwen_gdn_attention_core. TP-generic (D +
-    v-offset derived at runtime from H/K/HV/V; conv_b=None -> 0.0 bias).
-    Pure-decode only; prefill/spec/use_aiter/shape-miss -> delegate to stock."""
+    """Register the single engine-owned GDN OOT layer; never replace a host dispatcher."""
     if not _allowed("GDN_DECODE"):
         return False
 
@@ -163,11 +153,16 @@ def _register_gdn_decode():
     return _g.install_gdn_decode_hook()
 
 
+@startup_once
 def register_alu_plugins() -> None:
     """The base wheel's general_plugins EP (no-arg callable)."""
     from alu_attn.hardware import env_set
-    if env_set("ALU_DISABLE"):
-        print("[alu-attn] general plugin OFF (ALU_DISABLE).", flush=True)
+    if env_set("ALU_DISABLE") or env_set("ALU_PLATFORM_COMPAT_ONLY"):
+        print("[alu-attn] acceleration plugins OFF (master/compatibility-only policy).", flush=True)
+        return
+    version = host_version()
+    if not host_supported(version):
+        print(f"[alu-attn] general plugin OFF: unsupported vLLM {version or 'unknown'}; expected 0.34.0", flush=True)
         return
     if _allowed("BACKEND"):
         from alu_attn.platform import _backend_binary_available

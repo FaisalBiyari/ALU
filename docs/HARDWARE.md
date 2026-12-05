@@ -32,12 +32,14 @@ a mechanism for undoing registered operators in a running worker.
 
 1. ALU_DISABLE disables the entire automatic integration, regardless of
    any force or HSA override setting.
-2. ALU_DISABLE_<PART> disables that component, even when master or per-part
+2. ALU_PLATFORM_COMPAT_ONLY retains the eligible platform compatibility fix
+   but disables ALU acceleration, even if forced.
+3. ALU_DISABLE_<PART> disables that component, even when master or per-part
    force is set. ALU_W4A16_DISABLE is retained as an alias.
-3. ALU_FORCE or ALU_FORCE_<PART> explicitly requests compatibility activation
+4. ALU_FORCE or ALU_FORCE_<PART> explicitly requests compatibility activation
    on visible ROCm devices, even if automatic ISA detection would decline.
-4. Otherwise use the automatic/override architecture eligibility policy.
-5. Required native libraries, import/ABI, tensor shape/dtype, and collective
+5. Otherwise use the automatic/override architecture eligibility policy.
+6. Required native libraries, import/ABI, tensor shape/dtype, and collective
    topology checks still apply. Force is not a promise that a kernel works.
    See [numerical precision](NUMERICS.md) for additional dtype-specific rules.
 

@@ -67,32 +67,43 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
         attn_selector_config,
         num_heads=None,
     ):
-        cap = resolve_capability()
-        # An explicit --attention-backend is honored (needed for the Triton
-        # A/B reference run); it wins over the wheel default.
-        if selected_backend is not None:
-            return super().get_attn_backend_cls(
-                selected_backend, attn_selector_config, num_heads
-            )
+        # Explicit non-CUSTOM host backends always win.
+        is_custom = getattr(selected_backend, "name", None) == "CUSTOM"
+        if selected_backend is not None and not is_custom:
+            return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
+
         import torch
         from alu_attn.hardware import env_set
-        if getattr(attn_selector_config, "dtype", None) == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
-            _logger.info("ALU platform: BF16 attention retains host precision by default.")
-            return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
-        if cap["BACKEND"]["enabled"]:
-            _logger.info(
-                "ALU platform: selecting wheel attention backend (wheel precedence)."
-            )
-            return _ALU_BACKEND_QUALNAME
-        return super().get_attn_backend_cls(
-            selected_backend, attn_selector_config, num_heads
-        )
+        from alu_attn.concurrency import SUPPORTED_HEAD_DIMS
+        from vllm import envs
+        cap = resolve_capability()
+        config = attn_selector_config
+        dtype = getattr(config, "dtype", None)
+        eligible = (cap["BACKEND"]["enabled"]
+                    and dtype in (torch.float16, torch.bfloat16, torch.float32)
+                    and (dtype != torch.bfloat16 or env_set("ALU_ALLOW_BF16_FP16_ATTENTION"))
+                    and getattr(config, "head_size", None) in SUPPORTED_HEAD_DIMS
+                    and not getattr(envs, "VLLM_BATCH_INVARIANT", False)
+                    and not any(getattr(config, key, False) for key in
+                                ("use_mla", "use_sparse", "has_sink", "use_mm_prefix"))
+                    and getattr(config, "kv_cache_dtype", "auto") in
+                        ("auto", "float16", "bfloat16", "float32"))
+        if eligible:
+            try:
+                from alu_attn.vllm_backend import ensure_backend_registered
+                if ensure_backend_registered():
+                    _logger.info("ALU platform: selected wheel attention backend")
+                    return _ALU_BACKEND_QUALNAME
+            except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
+                _logger.warning("ALU backend unavailable before selection: %s", exc)
+        return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
 
     @classmethod
     def get_device_communicator_cls(cls):
         # All ranks already using ALUPlatform must enter the same communicator
         # handshake, even if one rank locally disables QuickReduce/custom AR.
         # The communicator delegates to the unmodified stock path on rejection.
+        # Compatibility-only ranks must also vote before delegating to stock.
         return _ALU_COMMUNICATOR_QUALNAME
 
     @classmethod
@@ -111,5 +122,5 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
             # VLLM_ROCM_GFX1030_* var. Respect any user override.
             if "VLLM_TRITON_FORCE_FIRST_CONFIG" not in os.environ:
                 os.environ["VLLM_TRITON_FORCE_FIRST_CONFIG"] = "1"
-                _logger.info("ALU platform: Triton static-winner pin set.")
+                _logger.info("ALU platform: host first-config tuning requested.")
         return super().check_and_update_config(vllm_config)

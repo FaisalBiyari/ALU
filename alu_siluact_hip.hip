@@ -76,6 +76,7 @@ static void silu_and_mul(torch::Tensor x, torch::Tensor out)
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.attr("ACT_VALIDATION_ABI") = 1;
     m.def("silu_and_mul", &silu_and_mul,
           "from-scratch gfx1030 SwiGLU: out=(M,d)=silu(x[m,:d])*x[m,d:]",
           py::arg("x"), py::arg("out"));

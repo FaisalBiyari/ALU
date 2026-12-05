@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import torch
+from alu_attn.integration import startup_once, method_compatible, install_oot
 
 __all__ = ["alu_gdn_hybrid", "gate_ok", "AluChunkGatedDeltaRule",
            "register_gdn_oot"]
@@ -45,7 +46,7 @@ def _get_ext():
     if _ext is None:
         try:
             from alu_attn import gdn_fwd_h_ext as _m  # alu_attn/gdn_fwd_h_ext*.so
-            _ext = _m
+            _ext = _m if getattr(_m, "GDN_PREFILL_VALIDATION_ABI", 0) == 1 else None
         except Exception as e:  # noqa: BLE001
             print("[alu-attn] GDN_PREFILL: gdn_fwd_h_ext not importable (%r) "
                   "-> stock GDN prefill path." % (e,), flush=True)
@@ -57,6 +58,9 @@ def gate_ok(q, k, v, g, beta, initial_state, cu_seqlens,
     """Conservative gate: single-sequence fp16 K=V=128 prefill, l2norm off.
     Any mismatch -> False (stock path). NB: .is_cuda is a *property* in this
     ROCm torch build -> use device.type (build-independent)."""
+    from vllm import envs
+    if getattr(envs, "VLLM_BATCH_INVARIANT", False):
+        return False
     if use_qk_l2norm_in_kernel:
         return False
     if cu_seqlens is None or cu_seqlens.numel() != 2:      # N==1
@@ -71,7 +75,21 @@ def gate_ok(q, k, v, g, beta, initial_state, cu_seqlens,
         return False
     if any(t.device != q.device for t in (k, v, g, beta)):
         return False
-    if k.shape[-1] != 128 or v.shape[-1] != 128:
+    if (q.dim() != 4 or k.dim() != 4 or v.dim() != 4
+            or q.shape != k.shape or q.shape[0] != 1 or v.shape[:2] != q.shape[:2]
+            or q.shape[1] <= 0 or k.shape[2] <= 0 or v.shape[2] % k.shape[2]
+            or initial_state.shape != (1, v.shape[2], 128, 128)
+            or k.shape[-1] != 128 or v.shape[-1] != 128):
+        return False
+    if (cu_seqlens.device != q.device or cu_seqlens.dtype != torch.int32
+            or not cu_seqlens.is_contiguous()):
+        return False
+    # The hybrid path assumes the whole sequence; host offsets must not be
+    # read during capture. The stock prefill route handles other layouts.
+    with torch.cuda.device(q.device):
+        if torch.cuda.is_current_stream_capturing():
+            return False
+    if cu_seqlens.tolist() != [0, q.shape[1]]:
         return False
     if not (q.is_contiguous() and k.is_contiguous() and v.is_contiguous()
             and initial_state.is_contiguous()):
@@ -176,21 +194,34 @@ def _make_alu_class():
                                           output_final_state, cu_seqlens,
                                           chunk_indices, chunk_offsets,
                                           use_qk_l2norm_in_kernel,
-                                          core_attn_out)
+                                          core_attn_out,
+                                          aiter_prefill_metadata)
 
     _Alu.__name__ = "AluChunkGatedDeltaRule"
     return _Alu
 
 
+@startup_once
 def register_gdn_oot():
     """Register the OOT GDN class (key = stock class __name__). Never clobbers
     a host-provided OOT of the same name. Returns registered names or []."""
     from vllm.model_executor.custom_op import op_registry_oot
     from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
         ChunkGatedDeltaRule)
-    mine = _make_alu_class()
     cname = ChunkGatedDeltaRule.__name__
-    if cname in op_registry_oot:
+    if cname in op_registry_oot or not method_compatible(ChunkGatedDeltaRule, "forward_native", 14):
         return []
-    op_registry_oot[cname] = mine
-    return [cname]
+    if _get_ext() is None:
+        return []
+    # Preflight the private FLA dependencies before any OOT publication.
+    import importlib
+    for mod, attr in (("cumsum", "chunk_local_cumsum"),
+                      ("chunk_scaled_dot_kkt", "chunk_scaled_dot_kkt_fwd"),
+                      ("solve_tril", "solve_tril"),
+                      ("wy_fast", "recompute_w_u_fwd"), ("chunk_o", "chunk_fwd_o")):
+        if not callable(getattr(importlib.import_module(_FLA + "." + mod), attr, None)):
+            return []
+    if getattr(importlib.import_module(_FLA + ".utils"), "FLA_CHUNK_SIZE", None) != 64:
+        return []
+    mine = _make_alu_class()
+    return [cname] if install_oot(op_registry_oot, cname, mine) else []

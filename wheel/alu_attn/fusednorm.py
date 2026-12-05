@@ -15,10 +15,13 @@ from __future__ import annotations
 import logging
 
 import torch
+import math
+from alu_attn.integration import startup_once, register_tensor_op
 
 _logger = logging.getLogger("alu_attn.fusednorm")
 
 _fusednorm_ok = False
+_LIB = None
 _fusednorm_mod = None
 _first_kernel_log = True  # once-per-process engagement proof (runtime op impl
 # only — _fake is what inductor sees at trace time, so this print is never
@@ -49,19 +52,18 @@ def _get_fusednorm():
     return _fusednorm_mod or None
 
 
+@startup_once
 def ensure_fusednorm_op() -> bool:
     """Register vllm.alu_fusednorm exactly once (pre-capture). Graph-safe."""
-    global _fusednorm_ok
+    global _fusednorm_ok, _LIB
     if _fusednorm_ok:
         return True
     mod = _get_fusednorm()
-    if mod is None or not hasattr(mod, "fused_add_rmsnorm"):
+    if mod is None or not callable(getattr(mod, "fused_add_rmsnorm", None)) or getattr(mod, "NORM_VALIDATION_ABI", 0) != 1:
         return False
     try:
-        from vllm.utils.torch_utils import direct_register_custom_op
-
         def _impl(x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor,
-                  eps: float = 1e-6) -> list[torch.Tensor]:
+                  eps: float = 1e-6) -> tuple[torch.Tensor, torch.Tensor]:
             # runtime, concrete shapes (also under CUDA-graph capture).
             # strict gating -> stock fallback (never wrong).
             # NB: x.is_cuda is a *property* (not a method) in this ROCm torch
@@ -73,6 +75,7 @@ def ensure_fusednorm_op() -> bool:
                     and x.dim() >= 2 and x.is_contiguous()
                     and residual.is_contiguous() and weight.is_contiguous()
                     and all(t.data_ptr() % 16 == 0 for t in (x, residual, weight))
+                    and math.isfinite(eps) and 0 < eps < 3.4e38
                     and x.shape[-1] > 0
                     and residual.shape == x.shape and x.shape[-1] % 8 == 0
                     and weight.shape == (x.shape[-1],)):
@@ -81,23 +84,21 @@ def ensure_fusednorm_op() -> bool:
                 _log_first_kernel(x2)  # once-per-process (runtime, not traced)
                 n, ro = mod.fused_add_rmsnorm(x2, r2, weight, eps)
                 return n.reshape(*x.shape), ro.reshape(*residual.shape)
-            # stock fallback (bit-identical): the exact native ATen semantics.
+            # Gemma contract: retain FP32 through the weight+1 multiplication.
             wf = weight.float() + 1.0
             y = x.float() + residual.float()
             ro = y.to(x.dtype)
             v = y.pow(2).mean(-1, keepdim=True)
-            y = (y * torch.rsqrt(v + eps)).to(weight.dtype) * wf.to(weight.dtype)
+            y = (y * torch.rsqrt(v + eps)) * wf
             return y.to(x.dtype), ro
 
         def _fake(x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor,
-                  eps: float = 1e-6) -> list[torch.Tensor]:
+                  eps: float = 1e-6) -> tuple[torch.Tensor, torch.Tensor]:
             return x.new_empty(x.shape), x.new_empty(residual.shape)
 
-        direct_register_custom_op(
-            op_name="alu_fusednorm",
-            op_func=_impl,
-            fake_impl=_fake,
-        )
+        _LIB = register_tensor_op("vllm",
+            "alu_fusednorm(Tensor x, Tensor residual, Tensor weight, float eps=1e-6) -> (Tensor, Tensor)",
+            _impl, _fake)
         _fusednorm_ok = True
         _logger.warning("[alu-attn] registered torch op vllm.alu_fusednorm "
                         "(graph-safe fused add+RMSNorm, gfx1030; stock fallback on gate-miss).")

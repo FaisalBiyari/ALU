@@ -25,6 +25,9 @@ class EnvironmentPolicyTests(unittest.TestCase):
         env = patch.dict(os.environ, {}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        version = patch.object(platform, "_host_vllm_version", return_value="0.34.0")
+        version.start()
+        self.addCleanup(version.stop)
 
     def test_boolean_defaults_and_explicit_values(self):
         for default in (False, True):

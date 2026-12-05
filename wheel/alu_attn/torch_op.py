@@ -3,70 +3,75 @@
 # Upstream copyright: Copyright 2026 2kiss; Apache-2.0.
 # Modified by ALU contributors; ALU distribution under GPL-3.0-only.
 # Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
-"""Register the rank-local `torch.ops.alu_attn.forward` compatibility operator.
+"""Eager-only compatibility operator: preflight misses return an empty tensor.
 
-Framework integrations can call this operator without depending on the pybind API.
-Inputs and output use [B, H, S, D]. Unsupported configurations return an empty tensor
-so the caller can choose its normal fallback. Operator registration is idempotent.
+The sentinel API has data-dependent eligibility and is not a fake-tensor or
+compiled-graph API. Native launch failures are never translated into a sentinel.
 """
+import math
 import torch
 
-LAST_ERROR = None      # Reason registration failed, for manual diagnostics.
-REGISTERED = False
+from .concurrency import SUPPORTED_HEAD_DIMS
+from .hardware import component_status, env_set
+from .integration import startup_once, register_tensor_op
 
+LAST_ERROR = None
+REGISTERED = False
 _LIB = None
+_native = None
+
+
+def _eligible(q, k, v, scale):
+    if (q.dim() != 4 or k.dim() != 4 or v.dim() != 4
+            or q.device.type != "cuda"
+            or q.dtype not in (torch.float16, torch.bfloat16)
+            or any(t.device != q.device or t.dtype != q.dtype for t in (k, v))):
+        return False
+    if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
+        return False
+    if (any(not 0 < d <= 536870911 for t in (q, k, v) for d in t.shape)
+            or q.shape[-1] not in SUPPORTED_HEAD_DIMS
+            or k.shape != v.shape or q.shape[0] != k.shape[0]
+            or q.shape[-1] != k.shape[-1] or q.shape[1] % k.shape[1]
+            or max(q.shape[:2]) > 65535 or k.shape[1] > 65535):
+        return False
+    return math.isfinite(scale) and abs(scale) <= 3.4028234663852886e38
 
 
 def _forward(q, k, v, scale, causal):
-    empty = q.new_empty(0)
-    # Kernel constraints: fp16/bf16, contiguous last dimension, and divisible GQA. Unsupported
-    # inputs return an empty tensor rather than raising, as required by the fallback contract.
-    if q.dim() != 4 or k.dim() != 4 or v.dim() != 4:
-        return empty
-    if q.dtype not in (torch.float16, torch.bfloat16) or not q.is_cuda:
-        return empty
-    from .hardware import env_set
-    if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
-        return empty
-    if q.shape[-1] != k.shape[-1] or q.shape[-1] > 512:   # kernel-instantiated head dims (concurrency.py)
-        return empty
-    if q.shape[1] % k.shape[1]:
-        return empty
-    qc = q if q.stride(-1) == 1 else q.contiguous()
-    kc = k if k.stride(-1) == 1 else k.contiguous()
-    vc = v if v.stride(-1) == 1 else v.contiguous()
-    try:
-        from . import _C
-        out, _ = _C.fwd(qc, kc, vc, float(scale), bool(causal), -1, 0 if causal else -1,
-                        0.0, None, 0.0, 0, 0, None)
-    except Exception:
-        return empty
+    if not _eligible(q, k, v, scale) or _native is None:
+        return q.new_empty(0)
+    with torch.cuda.device(q.device):
+        if torch.cuda.is_current_stream_capturing():
+            raise RuntimeError("ALU compatibility sentinel operator is eager-only")
+    qc, kc, vc = (t.contiguous() for t in (q, k, v))
+    # Once a launch is attempted, a failure is real, not a route miss.
+    out, _ = _native.fwd(qc, kc, vc, float(scale), bool(causal),
+                        -1, 0 if causal else -1, 0.0, None, 0.0, 0, 0, None)
     return out
 
 
+@startup_once
 def register():
-    """Idempotent and non-throwing: registration failure must not break `import alu_attn`."""
-    global _LIB, REGISTERED, LAST_ERROR
-    from .hardware import component_status
+    global _LIB, REGISTERED, LAST_ERROR, _native
     hardware = component_status("BACKEND")
     if not hardware.eligible:
         LAST_ERROR = hardware.reason
         return False
-    if REGISTERED:
-        return True
     try:
-        ns = getattr(torch.ops, "alu_attn", None)
-        if ns is not None and "forward" in dir(ns):
-            REGISTERED = True          # Already declared, for example by the old build; do not replace it.
-            return True
-    except Exception:
-        pass
-    try:
-        _LIB = torch.library.Library("alu_attn", "FRAGMENT")
-        _LIB.define("forward(Tensor q, Tensor k, Tensor v, float scale, bool causal) -> Tensor")
-        _LIB.impl("forward", _forward, "CUDA")
-        REGISTERED = True
-        return True
-    except Exception as e:     # pragma: no cover
-        LAST_ERROR = f"{type(e).__name__}: {e}"
+        from . import _C
+        if (getattr(_C, "ATTENTION_INTEGRATION_ABI", 0) != 1
+                or not callable(getattr(_C, "fwd", None))):
+            LAST_ERROR = "attention integration ABI missing; rebuild engine"
+            return False
+        _native = _C
+        _LIB = register_tensor_op("alu_attn",
+            "forward(Tensor q, Tensor k, Tensor v, float scale, bool causal) -> Tensor",
+            _forward)
+    except Exception as exc:
+        _native = None
+        LAST_ERROR = f"{type(exc).__name__}: {exc}"
         return False
+    REGISTERED = True
+    LAST_ERROR = None
+    return True

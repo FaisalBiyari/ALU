@@ -27,6 +27,15 @@ from alu_qwen3827 import gemm as _gemm_mod
 from alu_qwen3827.gemm import _cap
 
 
+def _unquantized_head(lm_head):
+    # Unknown or quantized head methods retain the exact host implementation.
+    try:
+        from vllm.model_executor.layers.vocab_parallel_embedding import UnquantizedEmbeddingMethod
+    except ImportError:
+        return False
+    return type(getattr(lm_head, "quant_method", None)) is UnquantizedEmbeddingMethod
+
+
 class AluLogitsProcessorMixin:
     """lm_head ALU dispatch for tiny-M decode steps (see module docstring)."""
 
@@ -37,22 +46,38 @@ class AluLogitsProcessorMixin:
             and _gemm_mod._decode_op_ok
             and _cap()["GEMM"]["enabled"]
             and embedding_bias is None
+            and _unquantized_head(lm_head)
+            and hidden_states.device.type == "cuda"
             and hidden_states.dtype == torch.float16
             and hidden_states.dim() == 2
-            and hidden_states.size(0) <= 4
+            and 0 < hidden_states.size(0) <= 4
             and hidden_states.is_contiguous()
         ):
             weight = getattr(lm_head, "weight", None)
             if (
                 weight is not None
+                and weight.device == hidden_states.device
                 and weight.dtype == torch.float16
                 and weight.dim() == 2
                 and weight.size(1) == hidden_states.size(1)
+                and weight.size(0) > 0
+                and weight.size(1) > 0
                 and weight.size(0) % 4 == 0
                 and weight.size(1) % 8 == 0
                 and weight.size(1) <= 8192
                 and weight.is_contiguous()
             ):
+                # A gate miss must use the real host head, not F.linear then
+                # a cast to FP32 (which would silently change its precision).
+                from vllm import envs
+                m = hidden_states.size(0)
+                cache = _gemm_mod._skinny_verify if m == 1 else _gemm_mod._smallm_verify
+                mod = _gemm_mod._skinny_mod if m == 1 else _gemm_mod._smallm_mod
+                verdict = cache.get(weight.device.index)
+                if (getattr(envs, "VLLM_BATCH_INVARIANT", False)
+                        or mod is None or not verdict or not verdict["ok"]
+                        or hidden_states.data_ptr() % 16 or weight.data_ptr() % 16):
+                    return super()._apply_head(lm_head, hidden_states, embedding_bias)
                 # M=1 -> skinny; M=2..4 -> smallm (inside the leaf op).
                 # Explicit opt-in only for FP32 heads: this cast does not
                 # recover precision lost when the kernel wrote FP16.
@@ -70,11 +95,13 @@ def make_oot_logits_processor(stock_cls):
     return _AluLogitsProcessor
 
 
-def register_logits_processor() -> None:
+def register_logits_processor() -> bool:
     from vllm.model_executor.custom_op import op_registry_oot
     from vllm.model_executor.layers.logits_processor import LogitsProcessor
 
     cname = LogitsProcessor.__name__
-    if cname in op_registry_oot:
-        return  # host-provided OOT wins (never clobber)
-    op_registry_oot[cname] = make_oot_logits_processor(LogitsProcessor)
+    from alu_attn.integration import install_oot, method_compatible
+    if (not _gemm_mod._ensure_decode_op() or cname in op_registry_oot
+            or not method_compatible(LogitsProcessor, "_apply_head", 4)):
+        return False
+    return install_oot(op_registry_oot, cname, make_oot_logits_processor(LogitsProcessor))

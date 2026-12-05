@@ -37,6 +37,10 @@ class HardwareTests(unittest.TestCase):
         env = patch.dict(os.environ, {}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        from alu_attn import platform
+        version = patch.object(platform, "_host_vllm_version", return_value="0.34.0")
+        version.start()
+        self.addCleanup(version.stop)
 
     def test_exact_target_with_feature_qualifiers(self):
         torch = fake_torch(["gfx1030", "gfx1030:xnack-", "GFX1030:sramecc+"])

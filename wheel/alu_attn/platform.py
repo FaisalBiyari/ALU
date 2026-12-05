@@ -23,8 +23,10 @@ from __future__ import annotations
 import logging
 import os
 
+from alu_attn.integration import host_version, host_supported
+
 from alu_attn.hardware import (component_status, env_set as _env_set,
-                               inspect_hardware, probe_hardware)
+                               inspect_hardware, probe_hardware, authorize_hardware, PARTS, disabled_by)
 
 _logger = logging.getLogger("alu_attn.platform")
 
@@ -60,11 +62,7 @@ def _device_arch() -> str:
 
 def _host_vllm_version() -> str:
     """Distribution version of vLLM WITHOUT importing vLLM (EP-load-safe)."""
-    try:
-        import importlib.metadata as _md
-        return _md.version("vllm") or ""
-    except Exception:
-        return ""
+    return host_version()
 
 
 def _vllm_abi_key(version: str) -> str:
@@ -81,9 +79,27 @@ def _backend_binary_available(*parts) -> tuple[bool, str]:
     if not any(status.eligible for status in statuses):
         return False, statuses[0].reason
     try:
+        # Independently packaged native components must not depend on attention.
+        if parts == ("GEMM",):
+            from alu_attn import skinny, smallm_ext
+            if getattr(skinny, "SKINNY_TUNING_ABI", 0) != 1 or getattr(smallm_ext, "SMALLM_VALIDATION_ABI", 0) != 1:
+                return False, "GEMM native validation/tuning ABI missing; rebuild engine"
+            return (True, "ok") if callable(getattr(smallm_ext, "smallm_mm", None)) else (False, "smallm symbol missing")
+        if parts == ("GDN_PREFILL",):
+            from alu_attn import gdn_fwd_h_ext
+            return (True, "ok") if getattr(gdn_fwd_h_ext, "GDN_PREFILL_VALIDATION_ABI", 0) == 1 and callable(getattr(gdn_fwd_h_ext, "gdn_fwd_h", None)) else (False, "GDN prefill ABI or symbol missing")
+        if parts == ("GDN_DECODE",) and not _env_set("ALU_GDN_DECODE_NONFUSED", default=True):
+            from alu_attn import gdn_decode_ext
+            return (True, "ok") if getattr(gdn_decode_ext, "GDN_SLOT_VALIDATION_ABI", 0) == 1 and getattr(gdn_decode_ext, "GDN_LEGACY_PRECISION_ABI", 0) == 1 else (False, "legacy GDN ABI missing")
         from alu_attn import _C  # noqa: F401
+        if parts == ("GDN_DECODE",):
+            return (True, "ok") if getattr(_C, "GDN_SLOT_VALIDATION_ABI", 0) == 1 and getattr(_C, "GDN_DECAY_DTYPE_ABI", 0) == 1 else (False, "GDN recurrence ABI missing")
         if int(getattr(_C, "DECODE_ABI_VERSION", 0) or 0) < 3:
             return False, "ALU _C decode ABI < 3"
+        if getattr(_C, "ATTENTION_INTEGRATION_ABI", 0) != 1:
+            return False, "ALU native integration ABI missing; rebuild engine"
+        if not all(callable(getattr(_C, name, None)) for name in ("fwd", "fwd_varlen", "dec")):
+            return False, "ALU native attention symbols missing"
         return True, "ok"
     except Exception as e:  # noqa: BLE001
         return False, f"alu_attn._C not importable: {type(e).__name__}: {e}"
@@ -122,11 +138,14 @@ def resolve_capability() -> dict:
     """
     disable_master = _env_set("ALU_DISABLE")
     force_master = _env_set("ALU_FORCE")
-    hardware = None if disable_master else probe_hardware()
+    vllm_ver = _host_vllm_version()
+    host_ok = host_supported(vllm_ver)
+    hardware = None if disable_master or not host_ok else probe_hardware()
     gfx1030 = bool(hardware and hardware.eligible)
     arch = ", ".join(a or "unknown" for a in hardware.architectures) if hardware else ""
-    hardware_reason = hardware.reason if hardware else "master disabled; hardware not probed"
-    vllm_ver = _host_vllm_version()
+    hardware_reason = hardware.reason if hardware else ("master disabled; hardware not probed" if disable_master else "unsupported host; hardware not probed")
+    platform_ok = bool(hardware and (authorize_hardware(hardware, *PARTS).eligible or
+        (hardware.runtime_available and _env_set("ALU_PLATFORM_COMPAT_ONLY") and _env_set("ALU_FORCE"))))
 
     cap = {
         "_meta": {
@@ -138,10 +157,18 @@ def resolve_capability() -> dict:
             "force_master": force_master,
             "vllm": vllm_ver,
             "vllm_abi": _vllm_abi_key(vllm_ver),
+            "host_supported": host_ok,
+            "platform_eligible": platform_ok,
+            "compat_only": _env_set("ALU_PLATFORM_COMPAT_ONLY"),
         }
     }
 
     for part in _BASE_PARTS:
+        if disable_master or not host_ok:
+            blocker = disabled_by(part)
+            reason = f"disabled ({blocker})" if blocker else f"unsupported vLLM release {vllm_ver or 'unknown'}; expected 0.34.0"
+            cap[part] = {"enabled": False, "reason": reason, "source": "n/a"}
+            continue
         status = component_status(part, hardware)
         if not status.eligible:
             cap[part] = {"enabled": False, "reason": status.reason, "source": "n/a"}
@@ -155,8 +182,8 @@ def resolve_capability() -> dict:
         elif part == "CUSTOM_AR":
             ok, why = True, "host custom all-reduce eligibility still applies"
         elif part == "TRITON_PIN":
-            # Default tuning target is gfx1030; explicit force is opt-in.
-            ok, why = True, "ok"
+            # Only the host-managed tuning policy is supported. Never replace Autotuner.run.
+            ok, why = True, "host first-config policy (no global autotuner replacement)"
         else:  # pragma: no cover
             ok, why = True, "ok"
 
@@ -174,7 +201,7 @@ def _print_report(cap: dict) -> None:
     """One loud, single boot capability report (never silent)."""
     meta = cap["_meta"]
     on1030 = meta["on_gfx1030"]
-    state = "ACTIVE" if any(cap[p]["enabled"] for p in _BASE_PARTS) else "INACTIVE"
+    state = ("ACTIVE" if any(cap[p]["enabled"] for p in _BASE_PARTS) else "COMPATIBILITY ONLY") if meta["platform_eligible"] else "INACTIVE"
     lines = [
         "=" * 68,
         "[alu-attn] capability report (alu-attn wheel)",
@@ -193,7 +220,7 @@ def _print_report(cap: dict) -> None:
         lines.append(f"  {flag}  {part:<13} {src}{note}")
         if e["enabled"] and e.get("hardware_mode") in ("override", "forced"):
             lines.append(f"       {e['hardware_mode']}: {e['hardware_reason']}")
-    lines.append("  WHEEL ALWAYS PRECEDES the host tree (same or different component).")
+    lines.append("  Capability is eligibility, not registration or kernel execution.")
     lines.append("=" * 68)
     for ln in lines:
         _logger.warning(ln)  # warning => always visible in the serve log
@@ -220,6 +247,6 @@ def platform_qualname():
     except Exception:  # noqa: BLE001
         pass
 
-    if any(cap[p]["enabled"] for p in _BASE_PARTS):
+    if cap["_meta"]["platform_eligible"]:
         return _ALU_PLATFORM_QUALNAME
     return None

@@ -200,6 +200,7 @@ std::tuple<at::Tensor, at::Tensor> fused_add_rmsnorm_impl(at::Tensor x, at::Tens
 } // anon
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.attr("NORM_VALIDATION_ABI") = 1;
     m.def("fused_add_rmsnorm", [](at::Tensor x, at::Tensor residual, at::Tensor weight, double eps)
           { return fused_add_rmsnorm_impl(x, residual, weight, eps); },
           "ALU-native fused add+RMSNorm (Gemma, +1 folded): returns (normed, residual_out).",

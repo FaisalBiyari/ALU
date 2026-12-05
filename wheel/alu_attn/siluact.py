@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import logging
 import torch
+from alu_attn.integration import startup_once, register_tensor_op
 
 _logger = logging.getLogger(__name__)
 _siluact_mod = None
 _siluact_ok = False
+_LIB = None
 _logged = {"act": False}
 
 
@@ -57,17 +59,16 @@ def _gate_ok(x: torch.Tensor) -> bool:
     return x.shape[-1] % 16 == 0 and x.shape[-1] >= 16
 
 
+@startup_once
 def ensure_siluact_op() -> bool:
     """Register vllm.alu_siluact exactly once (pre-capture). Graph-safe."""
-    global _siluact_ok
+    global _siluact_ok, _LIB
     if _siluact_ok:
         return True
     mod = _get_siluact()
-    if mod is None or not hasattr(mod, "silu_and_mul"):
+    if mod is None or not callable(getattr(mod, "silu_and_mul", None)) or getattr(mod, "ACT_VALIDATION_ABI", 0) != 1:
         return False
     try:
-        from vllm.utils.torch_utils import direct_register_custom_op
-
         def _impl(x: torch.Tensor) -> torch.Tensor:
             # runtime, concrete shapes (also under CUDA-graph capture).
             if _gate_ok(x):
@@ -83,13 +84,9 @@ def ensure_siluact_op() -> bool:
             return torch.nn.functional.silu(x[..., :d]) * x[..., d:]
 
         def _fake(x: torch.Tensor) -> torch.Tensor:
-            return x.new_empty(*x.shape[:-1], x.shape[-1] // 2)
+            return x.new_empty((*x.shape[:-1], x.shape[-1] // 2))
 
-        direct_register_custom_op(
-            op_name="alu_siluact",
-            op_func=_impl,
-            fake_impl=_fake,
-        )
+        _LIB = register_tensor_op("vllm", "alu_siluact(Tensor x) -> Tensor", _impl, _fake)
         _siluact_ok = True
         _logger.warning("[alu-attn] registered torch op vllm.alu_siluact "
                         "(graph-safe SwiGLU, gfx1030; stock fallback on gate-miss).")

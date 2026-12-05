@@ -22,7 +22,7 @@ def env_set(name, default=False):
 
 def disabled_by(part):
     """Return the actual disabling variable, in precedence order, or None."""
-    names = ("ALU_DISABLE", f"ALU_DISABLE_{part}")
+    names = ("ALU_DISABLE", "ALU_PLATFORM_COMPAT_ONLY", f"ALU_DISABLE_{part}")
     if part == "W4A16":
         names += ("ALU_W4A16_DISABLE",)
     return next((name for name in names if env_set(name)), None)

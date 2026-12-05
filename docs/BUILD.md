@@ -92,6 +92,7 @@ python -m pip install --no-deps dist/source-build/alu_attn-0.14.0a1-cp312-cp312-
 python scripts/check_installed_plugins.py
 ALU_DISABLE=1 python scripts/check_installed_plugins.py --expect-platform inactive
 python scripts/check_installed_plugins.py --expect-platform active
+ALU_PLATFORM_COMPAT_ONLY=1 python scripts/check_installed_plugins.py --expect-platform active
 ```
 
 The last command assumes visible ROCm devices and either automatic gfx1030

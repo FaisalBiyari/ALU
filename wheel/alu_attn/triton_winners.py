@@ -80,97 +80,11 @@ def _winner_idx(kernel_name: str, configs):
 
 
 def install_winners() -> bool:
-    """Install the wheel's Autotuner.run (first-valid + static winners).
+    """Retired global monkey patch; leave Triton's own hooks and caches intact.
 
-    Idempotent. Loud on every outcome. Returns True iff the wheel's run is
-    now the active Autotuner.run.
+    The measured table above is retained for reference. The vLLM platform
+    may request the host's first-config policy via its existing environment
+    variable, before host config initialization.
     """
-    global _installed
-    if _installed:
-        return True
-    try:
-        from alu_attn.hardware import component_status
-        status = component_status("TRITON_PIN")
-        if not status.eligible:
-            print(f"[alu-attn] TRITON_PIN part OFF: {status.reason} -> stock Triton behavior.", flush=True)
-            return False
-    except Exception as e:  # noqa: BLE001
-        print("[alu-attn] TRITON_PIN winners: capability check failed (%r) "
-              "-> stock Triton behavior." % (e,), flush=True)
-        return False
-    try:
-        import importlib
-        autotuner_mod = importlib.import_module("triton.runtime.autotuner")
-        Autotuner = autotuner_mod.Autotuner
-        from triton.compiler.errors import CompileTimeAssertionFailure
-        from triton.runtime.errors import OutOfResources, PTXASError
-    except Exception as e:  # noqa: BLE001
-        print("[alu-attn] TRITON_PIN winners: triton autotuner unavailable "
-              "(%r) -> stock Triton behavior." % (e,), flush=True)
-        return False
-
-    _invalid = (OutOfResources, CompileTimeAssertionFailure, PTXASError)
-    picked: dict = {}
-    seen_winners: set = set()
-    # Engagement logging uses print (the wheel's established loud pattern):
-    # this code runs at first real GDN prefill (runtime, never traced —
-    # prefill is outside FULL_DECODE_ONLY capture), so a plain print is safe.
-    # (Logger names outside the vllm.* namespace are invisible under
-    # vllm.serve; a vllm.-namespaced logger would work but print is simpler.)
-
-    def _run(self, *args, **kwargs):
-        if not self.configs:
-            return self.fn(*args, **kwargs)
-        key_vals = tuple(kwargs[n] for n in self.keys if n in kwargs)
-        cache_key = (id(self), key_vals)
-        kernel_name = getattr(self.base_fn, "__name__", repr(self.fn))
-        if cache_key in picked:
-            candidates = [picked[cache_key]]
-        else:
-            candidates = list(range(len(self.configs)))
-            widx, nmatch = _winner_idx(kernel_name, self.configs)
-            if widx is not None:
-                candidates = [widx] + [i for i in candidates if i != widx]
-                if kernel_name not in seen_winners:
-                    seen_winners.add(kernel_name)
-                    print("[alu-attn] TRITON winner (wheel) kernel=%s idx=%d %s"
-                          % (kernel_name, widx, self.configs[widx]),
-                          flush=True)
-            elif kernel_name in _GFX1030_GDN_STATIC_WINNERS:
-                if kernel_name not in seen_winners:
-                    seen_winners.add(kernel_name)
-                    print("[alu-attn] TRITON WARNING: winner table MISMATCH "
-                          "kernel=%s (signature matches=%d) -> stock "
-                          "first-valid order (no wrong config)."
-                          % (kernel_name, nmatch), flush=True)
-        last: Exception | None = None
-        for idx in candidates:
-            cfg = self.configs[idx]
-            if cfg.pre_hook is not None:
-                full_nargs = {
-                    **dict(zip(self.arg_names, args)),
-                    **kwargs,
-                    **cfg.all_kwargs(),
-                }
-                cfg.pre_hook(full_nargs)
-            launch = getattr(self.fn, "run", self.fn)
-            try:
-                result = launch(*args, **kwargs, **cfg.all_kwargs())
-            except _invalid as e:  # noqa: PERF203
-                last = e
-                continue
-            if cache_key not in picked:
-                picked[cache_key] = idx
-                self.best_config = cfg
-            return result
-        raise RuntimeError(
-            "No valid config for kernel %s key=%s" % (kernel_name, key_vals)
-        ) from last
-
-    Autotuner.run = _run
-    _installed = True
-    print("[alu-attn] TRITON_PIN winners installed [source: wheel] — "
-          "first-valid + %d static GDN prefill winners "
-          "(reference-stack-measured, config-identity matched)."
-          % len(_GFX1030_GDN_STATIC_WINNERS), flush=True)
-    return True
+    print("[alu-attn] Triton global winner override retired; host autotuner unchanged.", flush=True)
+    return False

@@ -25,10 +25,17 @@ def resolve_addon_capability() -> dict:
     cap.update({part: _off(cap["base_reason"]) for part in _ADDON_PARTS})
     try:
         from alu_attn.hardware import component_status, env_set, probe_hardware
-        from alu_attn.platform import _backend_binary_available
-        if env_set("ALU_DISABLE"):
-            cap["base_reason"] = "ALU_DISABLE master"
-            cap.update({part: _off("disabled (ALU_DISABLE)") for part in _ADDON_PARTS})
+        from alu_attn.platform import _backend_binary_available, _host_vllm_version
+        from alu_attn.integration import host_supported
+        for name in ("ALU_DISABLE", "ALU_PLATFORM_COMPAT_ONLY"):
+            if env_set(name):
+                cap["base_reason"] = f"disabled ({name})"
+                cap.update({part: _off(cap["base_reason"]) for part in _ADDON_PARTS})
+                return cap
+        version = _host_vllm_version()
+        if not host_supported(version):
+            cap["base_reason"] = f"unsupported vLLM {version or 'unknown'}; expected 0.34.0"
+            cap.update({part: _off(cap["base_reason"]) for part in _ADDON_PARTS})
             return cap
         hardware = probe_hardware()
         cap["gfx1030"] = hardware.eligible

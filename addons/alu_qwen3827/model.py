@@ -85,34 +85,5 @@ def build_optimized_model():
 
 
 def register_addon_model() -> None:
-    """Wire the arch anchor. Loud on refusal; silent-no-op when base is off."""
-    cap = resolve_addon_capability()
-    if not cap["base_on"]:
-        _logger.debug("alu-qwen3827: base off -> not registering model arch")
-        return
-
-    opt, drift = build_optimized_model()
-    if opt is None:
-        # LOUD refuse (mission spec: never silently downgrade).
-        msg = (
-            "\n=================== alu-qwen3827 REFUSING ====================\n"
-            "  The add-on detected an incompatible host vLLM for the optimized\n"
-            "  Qwen3.8-27B path and is REFUSING to register it (it will NOT\n"
-            "  silently fall back to a degraded/uncertain path).\n"
-            "  Reasons:\n"
-            + "\n".join("    - %s" % r for r in drift)
-            + "\n\n"
-            "  To disable the entire integration set ALU_DISABLE=1, or disable\n"
-            "  all three add-on parts: ALU_DISABLE_GDN_DECODE=1,\n"
-            "  ALU_DISABLE_GDN_PREFILL=1, ALU_DISABLE_GEMM=1.\n"
-            "  Or bump the alu-qwen3827 wheel to a build validated against this\n"
-            "  host vLLM version.\n"
-            "================================================================\n"
-        )
-        print(msg, flush=True)
-        raise RuntimeError("alu-qwen3827: incompatible host vLLM (see report above)")
-
-    from vllm.model_executor.models.registry import ModelRegistry
-
-    ModelRegistry.register_model(MODEL_ARCH, opt)
-    _logger.info("alu-qwen3827: registered optimized model for arch %s", MODEL_ARCH)
+    """Retired model anchor: the host retains ownership of its architecture."""
+    _logger.info("ALU add-on uses the stock model registry; no architecture replacement")

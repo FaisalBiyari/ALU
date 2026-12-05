@@ -28,5 +28,6 @@ at::Tensor smallm_mm(at::Tensor W, at::Tensor X, int64_t M, int64_t N, int64_t K
 }
 
 PYBIND11_MODULE(smallm_ext, m) {
+    m.attr("SMALLM_VALIDATION_ABI") = 1;
     m.def("smallm_mm", &smallm_mm, "weight-stationary small-M skinny GEMM (M in {2..12}, P in {1,2,4})");
 }

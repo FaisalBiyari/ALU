@@ -17,6 +17,8 @@ import os
 import importlib.util
 import logging
 from alu_attn.hardware import component_status, env_set
+from alu_attn.integration import startup_once, host_supported, host_version
+from inspect import signature
 
 log = logging.getLogger("alu_attn.w4a16")
 
@@ -30,6 +32,13 @@ def register():
     if not hardware.eligible:
         print(f"[alu-w4a16] registration OFF: {hardware.reason}", flush=True)
         return
+    if not host_supported(host_version()):
+        return False
+    return _register_eligible(hardware)
+
+
+@startup_once
+def _register_eligible(hardware):
     if hardware.mode in ("override", "forced"):
         print(f"[alu-w4a16] {hardware.mode}: {hardware.reason}", flush=True)
     from vllm.platforms import PlatformEnum
@@ -41,6 +50,8 @@ def register():
               flush=True)
         return
     spec = importlib.util.spec_from_file_location("alu_w4a16_ext", SO)
+    if spec is None or spec.loader is None:
+        return False
     ext = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ext)
     if getattr(ext, "W4A16_ZERO_OFFSET_ABI", 0) != 1:
@@ -50,18 +61,28 @@ def register():
         print("[alu-w4a16] registration OFF: rebuild extension for invocation-owned buffers", flush=True)
         return
     from . import kernel
+    # Validate the host registry and API before publishing any kernel.
+    from vllm.model_executor.kernels.linear import register_linear_kernel, _POSSIBLE_KERNELS
+    lst = _POSSIBLE_KERNELS.get(PlatformEnum.ROCM)
+    if not isinstance(lst, list):
+        print("[alu-w4a16] host kernel registry layout changed; registration OFF", flush=True)
+        return False
+    mine = kernel.AluW4A16LinearKernel
+    signature(register_linear_kernel).bind(mine, PlatformEnum.ROCM, "mp")
+    if mine in lst:
+        return True
     kernel.set_ext(ext)
     kernel.register_op()
-    from vllm.model_executor.kernels.linear import register_linear_kernel
-    register_linear_kernel(kernel.AluW4A16LinearKernel, PlatformEnum.ROCM, "mp")
-    arch = ", ".join(hardware.architectures)
-    if env_set("ALU_W4A16_APPEND"):
-        print(f"[alu-w4a16] kernel registered (appended; "
-              f"ALU_W4A16_APPEND=1) [{arch}]", flush=True)
-    else:
-        from vllm.model_executor.kernels.linear import _POSSIBLE_KERNELS
-        lst = _POSSIBLE_KERNELS[PlatformEnum.ROCM]
-        lst.remove(kernel.AluW4A16LinearKernel)
-        lst.insert(0, kernel.AluW4A16LinearKernel)
-        print(f"[alu-w4a16] kernel registered FIRST on {arch} "
-              "(gfx1030 replacement default)", flush=True)
+    try:
+        register_linear_kernel(mine, PlatformEnum.ROCM, "mp")
+        if lst.count(mine) != 1:
+            raise RuntimeError("host registration did not publish exactly one ALU kernel")
+        if not env_set("ALU_W4A16_APPEND"):
+            lst.remove(mine)
+            lst.insert(0, mine)
+    except Exception:
+        while mine in lst:
+            lst.remove(mine)
+        raise
+    print("[alu-w4a16] kernel registered; host candidates retained", flush=True)
+    return True

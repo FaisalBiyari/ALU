@@ -12,6 +12,12 @@ FP16 conversion is opted into.
 """
 
 import torch
+import logging
+from alu_attn.integration import startup_once, host_supported, host_version
+
+_logger = logging.getLogger(__name__)
+if not host_supported(host_version()):
+    raise RuntimeError("ALU backend requires vLLM 0.34.0")
 
 from alu_attn.hardware import env_set, part_disabled, require_gfx1030
 
@@ -19,6 +25,8 @@ if part_disabled("BACKEND"):
     raise RuntimeError("ALU attention backend disabled by environment")
 require_gfx1030("BACKEND")
 from alu_attn import _C
+if getattr(_C, "ATTENTION_INTEGRATION_ABI", 0) != 1:
+    raise RuntimeError("ALU attention integration ABI missing; rebuild engine")
 from alu_attn.concurrency import SUPPORTED_GQA, SUPPORTED_HEAD_DIMS
 
 from vllm.v1.attention.backend import AttentionType
@@ -92,8 +100,13 @@ class AluAttentionMetadataBuilder(TritonAttentionMetadataBuilder):
         single_q_len = 0
         single_seq_len = 0
 
+        # Do not materialize GPU metadata on the host to classify a route.
+        seq_cpu = getattr(common_attn_metadata, "seq_lens_cpu_upper_bound", None)
+        start_cpu = getattr(common_attn_metadata, "query_start_loc_cpu", None)
         if (
-            common_attn_metadata.num_reqs > 0
+            seq_cpu is not None and start_cpu is not None
+            and seq_cpu.device.type == "cpu" and start_cpu.device.type == "cpu"
+            and common_attn_metadata.num_reqs > 0
             and common_attn_metadata.max_query_len > 16
             and common_attn_metadata.seq_lens_cpu_upper_bound is not None
         ):
@@ -214,6 +227,9 @@ class AluAttentionImpl(TritonAttentionImpl):
         output_scale,
         output_block_scale,
     ):
+        from vllm import envs
+        if getattr(envs, "VLLM_BATCH_INVARIANT", False):
+            return "host batch invariance requested"
         if self.attn_type != AttentionType.DECODER:
             return "only decoder self-attention is supported"
 
@@ -222,7 +238,7 @@ class AluAttentionImpl(TritonAttentionImpl):
         if getattr(meta, "use_cascade", False):
             return "cascade attention is not supported"
 
-        if not isinstance(meta.causal, bool) or not meta.causal:
+        if getattr(meta, "causal", None) is not True:
             return "standard causal decoder attention is required"
 
         if self.kv_cache_dtype not in (
@@ -320,7 +336,7 @@ class AluAttentionImpl(TritonAttentionImpl):
                 f"{self.head_size}"
             )
 
-        if self.num_heads % self.num_kv_heads:
+        if self.num_kv_heads <= 0 or self.num_heads % self.num_kv_heads:
             return (
                 "query heads must be divisible "
                 "by KV heads"
@@ -349,8 +365,10 @@ class AluAttentionImpl(TritonAttentionImpl):
                 "cache rows"
             )
 
-        if kv_cache.dtype != query.dtype:
-            return "query/cache dtype mismatch"
+        if kv_cache.dtype != query.dtype or kv_cache.device != query.device:
+            return "query/cache dtype or device mismatch"
+        if query.device.type != "cuda" or query.shape[1:] != (self.num_heads, self.head_size):
+            return "query head geometry/device mismatch"
 
         page = int(kv_cache.shape[2])
 
@@ -369,7 +387,7 @@ class AluAttentionImpl(TritonAttentionImpl):
         if meta.block_table is None:
             return "block_table is required"
 
-        if not output.is_contiguous():
+        if output is None or not output.is_contiguous() or output.device != query.device or output.dtype != query.dtype:
             return "output must be contiguous"
 
         if output.numel() != query.numel():
@@ -393,6 +411,9 @@ class AluAttentionImpl(TritonAttentionImpl):
         output_block_scale=None,
     ):
         if attn_metadata is None:
+            if output is None:
+                return super().forward(layer, query, key, value, kv_cache, attn_metadata,
+                                       output, output_scale, output_block_scale)
             return output.fill_(0)
 
         # Backstop if the selector did not expose the model dtype. No native
@@ -412,10 +433,13 @@ class AluAttentionImpl(TritonAttentionImpl):
         )
 
         if reason is not None:
-            raise RuntimeError(
-                "ALU_ATTN configuration is unsupported: "
-                f"{reason}"
-            )
+            # Shared Triton metadata/cache contract; delegate BEFORE launching
+            # any ALU computation. Native failures are deliberately not caught.
+            if not getattr(self, "_alu_fallback_logged", False):
+                _logger.warning("ALU attention pre-dispatch fallback: %s", reason)
+                self._alu_fallback_logged = True
+            return super().forward(layer, query, key, value, kv_cache, attn_metadata,
+                                   output, output_scale, output_block_scale)
 
         # ALU_PREFILL_TRITON_MAX (0.13.1): SMALL/MID prefill batches delegate
         # to the HOST Triton computation by handing this one forward to the
@@ -525,7 +549,8 @@ class AluAttentionImpl(TritonAttentionImpl):
         # documented "MTP verification" path. Previously this raised and
         # crashed EngineCore the first time a KV-shared draft layer hit a
         # fresh-prefill batch.
-        if use_fresh_prefill and (key is None or value is None):
+        if use_fresh_prefill and (key is None or value is None
+                or torch.cuda.is_current_stream_capturing()):
             use_fresh_prefill = False
 
         if use_fresh_prefill and no_sliding_window:
@@ -674,16 +699,8 @@ class AluAttentionImpl(TritonAttentionImpl):
                 attn_metadata.block_table.shape[1]
             )
 
-            needed_pages = min(
-                needed_pages,
-                num_pages,
-                table_width,
-            )
-
-            if needed_pages <= 0:
-                raise RuntimeError(
-                    "ALU paged-prefill resolved zero KV pages"
-                )
+            if not 0 < needed_pages <= min(num_pages, table_width):
+                raise RuntimeError("ALU paged-prefill metadata exceeds available KV pages")
 
             # Physical page IDs stay GPU-resident.
             block_ids = (
@@ -804,42 +821,34 @@ class AluAttentionImpl(TritonAttentionImpl):
             query_start_loc=attn_metadata.query_start_loc,
             causal=True,
             window_right=self.sliding_window[1],
-            softcap=self.logits_soft_cap,
+            softcap=0.0 if self.logits_soft_cap is None else self.logits_soft_cap,
             output=output.view_as(query),
         )
 
         return output
 
 
-# ---------------------------------------------------------------------------
-# Out-of-tree third-party backend registration (official API, no vLLM file edits).
-#
-# `AttentionBackendEnum.CUSTOM` is vLLM's documented slot for third-party
-# backends ("must be registered before use"). The default selection path
-# resolves this class directly (ALUPlatform.get_attn_backend_cls returns this
-# module's qualname, which the selector imports via resolve_obj_by_qualname),
-# so the registration below is only needed for the explicit
-# `--attention-backend CUSTOM` path, where vLLM calls CUSTOM.get_class().
-# Importing this module is a prerequisite for any of that, so registering here
-# is always early enough (it must precede Attention.__init__, and the backend
-# is resolved during engine init, before model construction).
-# ---------------------------------------------------------------------------
-try:
-    from vllm.v1.attention.backends.registry import (
-        AttentionBackendEnum as _ABE,
-        register_backend as _register_backend,
-    )
-
-    _register_backend(
-        _ABE.CUSTOM, "alu_attn.vllm_backend.AluAttentionBackend"
-    )
-except Exception as _e:  # pragma: no cover - never break the import
-    import logging as _logging
-
-    _logging.getLogger("alu_attn.vllm_backend").warning(
-        "ALU backend: could not register CUSTOM override (%s: %s); "
-        "default (wheel-selected) path is unaffected, but "
-        "--attention-backend CUSTOM would not resolve.",
-        type(_e).__name__,
-        _e,
-    )
+@startup_once
+def ensure_backend_registered():
+    """Claim CUSTOM only if unowned; do not overwrite another backend."""
+    from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
+    slot = AttentionBackendEnum.CUSTOM
+    path = "alu_attn.vllm_backend.AluAttentionBackend"
+    # The supported host exposes get_path(); an unregistered CUSTOM slot
+    # raises ValueError. Any unrecognized registry interface fails closed.
+    try:
+        existing = slot.get_path()
+    except ValueError:
+        # A nonempty built-in path or explicit override is not ours to change.
+        if getattr(slot, "value", None) or (callable(getattr(slot, "is_overridden", None)) and slot.is_overridden()):
+            return False
+        existing = None
+    if existing == path:
+        return True
+    if existing:
+        _logger.warning("CUSTOM attention backend already owned by %s", existing)
+        return False
+    register_backend(slot, path)
+    if slot.get_path() != path:
+        raise RuntimeError("CUSTOM backend registration did not publish ALU")
+    return True

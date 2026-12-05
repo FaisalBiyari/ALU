@@ -9,7 +9,7 @@ registered operators or invalidate an already captured GPU graph.
 
 The Python component decision is centralized in
 `alu_attn.hardware.component_status`. Master disable takes precedence over
-a component disable (including W4A16's historical alias), then explicit
+compatibility-only mode and a component disable (including W4A16's historical alias), then explicit
 force/compatibility requests and automatic detection determine eligibility.
 A disabled component is rejected before its own hardware probe or binary load.
 The base platform and add-on reports name the actual disabling variable.
@@ -19,6 +19,7 @@ successfully; component-specific checks and runtime logs remain authoritative.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | ALU_DISABLE | off | Disable automatic ALU integration |
+| ALU_PLATFORM_COMPAT_ONLY | off | Retain eligible platform compatibility fix; disable ALU acceleration |
 | ALU_FORCE | off | Explicit compatibility request for otherwise-enabled parts |
 | ALU_DISABLE_<PART> | off | Disable that component, even if forced |
 | ALU_FORCE_<PART> | off | Request that component on visible ROCm hardware |
@@ -42,6 +43,7 @@ Native route flags use the same ASCII convention. Use only ASCII boolean
 values. An explicit empty value on a default-on route flag now means off,
 rather than treating it as unset.
 
+See [vLLM integration](VLLM_INTEGRATION.md) for the reference configuration.
 See [hardware compatibility](HARDWARE.md) for automatic versus operator
 asserted compatibility, required ROCm runtime, and collective constraints.
 ALU never changes HSA override settings. Force cannot supply missing
@@ -62,9 +64,7 @@ libraries, invent devices, or waive tensor/ABI/topology requirements.
 | ALU_W4A16_PREF_FP16 | on | Enable eligible FP16-dequantized prefill path |
 | ALU_W4A16_PREF_V2 | off | Enable eligible alternate W4A16 prefill path |
 
-These switches do not enable a disabled parent component. The base GDN
-route flag is not a selector for the add-on's independently implemented
-GDN decoder. The build-only ALU_WARNINGS_AS_ERRORS retains its strict 0/1
+These switches do not enable a disabled parent component. The GDN route flag controls the shared engine/add-on GDN decoder. The build-only ALU_WARNINGS_AS_ERRORS retains its strict 0/1
 compiler policy.
 
 ## Numeric, path and format controls

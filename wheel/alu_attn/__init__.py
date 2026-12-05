@@ -63,7 +63,6 @@ def __getattr__(name):
         value = import_module(".bert_padding", __name__)
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    register_torch_op()
     globals()[name] = value
     return value
 
@@ -81,7 +80,7 @@ def __dir__():
 FLASH_ATTN_API_VERSION = "2.8.3+alu." + __version__
 
 
-def install_as_flash_attn():
+def install_as_flash_attn(*, replace_existing=False):
     """Register the package under the import names expected by third-party code.
 
       flash_attn                        — FA-2 argument ordering
@@ -93,6 +92,14 @@ def install_as_flash_attn():
     the fourth FA-2 argument is `dropout_p`, while the fourth FA-3 argument is `softmax_scale`.
     Combining them into one function could silently compute the wrong operation.
     """
+    # Do not silently replace a host's already imported FA implementation.
+    # Replacing modules explicitly is still possible for controlled legacy use.
+    existing = [name for name, mod in sys.modules.items()
+                if (name == "flash_attn" or name.startswith("flash_attn.") or name == "flash_attn_interface")
+                and getattr(mod, "_alu_owner_module", None) is not sys.modules[__name__]
+                and not getattr(mod, "__name__", "").startswith("alu_attn.")]
+    if existing and not replace_existing:
+        raise RuntimeError("flash-attn module already imported; explicit replace_existing=True required")
     from . import flash_attn_interface as _fi
     from . import fa3_interface as _fi3
     from . import bert_padding as _bp

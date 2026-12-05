@@ -65,6 +65,7 @@ from threading import RLock
 import torch
 
 from alu_attn.hardware import env_set
+from alu_attn.integration import startup_once, register_tensor_op
 from alu_attn.numerics import relative_max_error
 from alu_qwen3827.policy import resolve_addon_capability
 
@@ -101,6 +102,7 @@ _verify_lock = RLock()
 _skinny_mod = None                   # cached alu_attn.skinny module (or None)
 _smallm_mod = None                   # cached alu_attn.smallm_ext module (or None)
 _smallm_p_cache: dict = {}           # (device,M,N,K) -> measured P (1/2/4)
+_decode_lib = None
 _decode_op_ok = False                # vllm.alu_qwen3827_decode registered
 
 
@@ -135,7 +137,7 @@ def _get_smallm():
         _get_smallm._tried = True
         try:
             from alu_attn import smallm_ext as _m   # alu_attn/smallm_ext*.so
-            if hasattr(_m, "smallm_mm"):
+            if hasattr(_m, "smallm_mm") and getattr(_m, "SMALLM_VALIDATION_ABI", 0) == 1:
                 _smallm_mod = _m
         except Exception as e:   # noqa: BLE001
             _logger.warning("[alu-qwen3827] alu_attn.smallm_ext unavailable: %s" % str(e)[:90])
@@ -277,7 +279,8 @@ def _run_smallm_verification(device: torch.device) -> dict:
 
 def _skinny_decode_op_impl(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     """Runtime dispatch (executes at replay time; never traced)."""
-    M = x.shape[0]
+    if x.dtype != torch.float16 or w.dtype != torch.float16 or x.dim() != 2 or w.dim() != 2:
+        raise ValueError("ALU decode leaf requires rank-two FP16 inputs")
     # Runtime eligibility (real tensors; the traced gate already checked the
     # per-layer constants: fp16, 2-D, bias-less, N%4, K%8, K<=8192).
     if not (x.dtype == torch.float16 and w.dtype == torch.float16
@@ -285,8 +288,11 @@ def _skinny_decode_op_impl(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
             and x.is_contiguous() and w.is_contiguous()
             and x.data_ptr() % 16 == 0 and w.data_ptr() % 16 == 0
             and x.dim() == 2 and w.dim() == 2
-            and x.size(1) == w.size(1)):
+            and x.size(1) == w.size(1)
+            and 0 < w.size(1) <= 8192 and w.size(1) % 8 == 0
+            and 0 < w.size(0) and w.size(0) % 4 == 0):
         return torch.nn.functional.linear(x, w)
+    M = x.shape[0]
     N, K = w.shape
     if M == 1:
         v = _skinny_verify.get(x.device.index)
@@ -318,22 +324,23 @@ def _skinny_decode_op_impl(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
 
 
 def _skinny_decode_op_fake(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
-    return x.new_empty((x.shape[0], w.shape[0]), dtype=torch.float16)
+    # The public leaf is FP16-only; fallback is restricted to the same dtype.
+    torch._check(x.dtype == torch.float16 and w.dtype == torch.float16)
+    torch._check(x.dim() == 2 and w.dim() == 2)
+    return x.new_empty((x.shape[0], w.shape[0]))
 
 
+@startup_once
 def _ensure_decode_op() -> bool:
     """Register vllm.alu_qwen3827_decode (soft-fail: on failure the decode
     dispatch stays on the stock path)."""
-    global _decode_op_ok
+    global _decode_op_ok, _decode_lib
     if _decode_op_ok:
         return True
     try:
-        from vllm.utils.torch_utils import direct_register_custom_op
-        direct_register_custom_op(
-            op_name="alu_qwen3827_decode",
-            op_func=_skinny_decode_op_impl,
-            fake_impl=_skinny_decode_op_fake,
-        )
+        _decode_lib = register_tensor_op("vllm",
+            "alu_qwen3827_decode(Tensor x, Tensor w) -> Tensor",
+            _skinny_decode_op_impl, _skinny_decode_op_fake)
         _decode_op_ok = True
         _logger.warning("[alu-qwen3827] registered torch op vllm.alu_qwen3827_decode "
                         "(leaf; runtime dispatch; graph-safe).")
@@ -413,7 +420,9 @@ def _gemm_decode_impl(x, weight, bias):
     """
     if bias is not None:
         return None
-    if weight.dtype != torch.float16 or x.dtype != torch.float16:
+    if (weight.dtype != torch.float16 or x.dtype != torch.float16
+            or weight.device.type != "cuda" or x.device != weight.device
+            or not weight.is_contiguous()):
         return None
     if not (weight.dim() == 2 and x.dim() == 2 and x.size(-1) == weight.size(1)):
         return None
@@ -451,9 +460,7 @@ def make_oot_linear(stock_linear_cls, quant_method_cls=None):
     class _AluLinear(stock_linear_cls):  # type: ignore[misc, valid-type]
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
-            if isinstance(self.quant_method, base_method) and not isinstance(
-                self.quant_method, _AluLinearMethod
-            ):
+            if type(self.quant_method) is base_method:
                 self.quant_method = _AluLinearMethod()
                 # Per-device ALU-kernel self-tests + autotune warm at the first
                 # swapped linear (GPU up, model load, pre-capture). Unverified devices use stock dispatch until explicit warmup.
@@ -471,6 +478,4 @@ def make_oot_linear(stock_linear_cls, quant_method_cls=None):
     return _AluLinear
 
 
-# Register the leaf op at import time (the add-on plugin imports this module
-# at vLLM platform init — before any model compile). Soft-fail.
-_ensure_decode_op()
+# The general plugin registers the leaf explicitly before model construction.

@@ -511,6 +511,7 @@ std::vector<torch::Tensor> gdn_prefill(
 void gdn_validate_slots(torch::Tensor idx, int64_t slots);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
+    m.attr("ATTENTION_INTEGRATION_ABI") = 1;
     m.attr("GDN_SLOT_VALIDATION_ABI") = 1;
     m.def("gdn_validate_slots", &gdn_validate_slots, py::arg("indices"), py::arg("slots"));
     m.attr("GDN_DECAY_DTYPE_ABI") = 1;

@@ -16,20 +16,18 @@ _logger = logging.getLogger("alu_qwen3827.plugin")
 _GEMM_LINEARS = ("MergedColumnParallelLinear", "QKVParallelLinear", "RowParallelLinear", "ReplicatedLinear")
 
 
-def _register_gdn_decode() -> None:
-    from vllm.model_executor.custom_op import op_registry_oot
-    from alu_qwen3827.gdn_decode import AluQwenGatedDeltaNetAttention
-
-    name = "QwenGatedDeltaNetAttention"
-    if name in op_registry_oot:
-        return  # a host-provided OOT of the same name wins (never clobber)
-    AluQwenGatedDeltaNetAttention.name = name
-    op_registry_oot[name] = AluQwenGatedDeltaNetAttention
+def _register_gdn_decode() -> bool:
+    # Both entry points converge on exactly the same engine-owned registry owner.
+    from alu_attn.gdn_decode import install_gdn_decode_hook
+    return install_gdn_decode_hook()
 
 
 def _register_gemm() -> None:
     from vllm.model_executor.custom_op import op_registry_oot
-    from alu_qwen3827.gemm import make_oot_linear
+    from alu_qwen3827.gemm import make_oot_linear, _ensure_decode_op
+    if not _ensure_decode_op():
+        return []
+    registered = []
     from vllm.model_executor.layers import linear as _lin
 
     for cname in _GEMM_LINEARS:
@@ -39,9 +37,12 @@ def _register_gemm() -> None:
         try:
             oot = make_oot_linear(cls)
             oot.name = cname
-            op_registry_oot[cname] = oot
+            if op_registry_oot.setdefault(cname, oot) is oot:
+                registered.append(cname)
         except Exception as e:  # noqa: BLE001 - loud, keep the others active
             _logger.error("alu-qwen3827: GEMM OOT swap failed for %s: %r", cname, e)
+
+    return registered
 
 
 def _register_gdn_prefill() -> bool:
@@ -58,7 +59,7 @@ def _register_gdn_prefill() -> bool:
     return resolve_addon_capability()["GDN_PREFILL"]["enabled"]
 
 
-def register_addon_plugins() -> None:
+def _register_addon_plugins() -> None:
     """The general_plugins entry point (no-arg callable)."""
     try:
         from alu_qwen3827.policy import resolve_addon_capability, report_addon_capability
@@ -78,21 +79,22 @@ def register_addon_plugins() -> None:
 
     if cap["GDN_DECODE"]["enabled"]:
         try:
-            _register_gdn_decode()
-            registered.append("GDN_DECODE")
+            if _register_gdn_decode():
+                registered.append("GDN_DECODE(engine-owned)")
         except Exception as e:  # noqa: BLE001
             print("[alu-qwen3827] GDN_DECODE register FAILED: %r (part off, rest continue)" % (e,), flush=True)
 
     if cap["GEMM"]["enabled"]:
         try:
-            _register_gemm()
-            registered.append("GEMM")
+            names = _register_gemm()
+            if names:
+                registered.append("GEMM:" + ",".join(names))
         except Exception as e:  # noqa: BLE001
             print("[alu-qwen3827] GEMM register FAILED: %r (part off, rest continue)" % (e,), flush=True)
         try:
             from alu_qwen3827.logits import register_logits_processor
-            register_logits_processor()   # lm_head ALU dispatch rides the GEMM part
-            registered.append("LOGITS(GEMM)")
+            if register_logits_processor():
+                registered.append("LOGITS(GEMM)")
         except Exception as e:  # noqa: BLE001
             print("[alu-qwen3827] LOGITS register FAILED: %r (head stays stock)" % (e,), flush=True)
 
@@ -106,18 +108,16 @@ def register_addon_plugins() -> None:
             print("[alu-qwen3827] GDN_PREFILL report FAILED: %r "
                   "(stock path, base wheel unaffected)" % (e,), flush=True)
 
-    # Model arch anchor + loud incompatibility guard (raises on refusal).
-    try:
-        from alu_qwen3827.model import register_addon_model
-        register_addon_model()
-        registered.append("MODEL")
-    except RuntimeError:
-        raise  # the prominent refusal report (by design)
-    except Exception as e:  # noqa: BLE001
-        print("[alu-qwen3827] MODEL anchor register FAILED: %r" % (e,), flush=True)
-
-    print("[alu-qwen3827] add-on ACTIVE. registered: %s" % (registered or "(none)"), flush=True)
+    # The stock model class is sufficient; no global model registry replacement.
+    print("[alu-qwen3827] add-on registration result: %s" % (registered or "(none)"), flush=True)
 
 
-# Alias so the EP can point at either name.
+# Import-safe even if the engine is missing; the add-on entry point then reports OFF.
+try:
+    from alu_attn.integration import startup_once
+except ImportError:
+    register_addon_plugins = _register_addon_plugins
+else:
+    register_addon_plugins = startup_once(_register_addon_plugins)
+
 register_plugins = register_addon_plugins

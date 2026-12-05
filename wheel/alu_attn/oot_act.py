@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import torch
+from alu_attn.integration import install_oot, method_compatible
+from vllm import envs
 
 from vllm.model_executor.custom_op import op_registry_oot
 from vllm.model_executor.layers.activation import SiluAndMul
@@ -24,18 +26,21 @@ class AluSiluAndMul(SiluAndMul):
 
     def forward_native(self, x: torch.Tensor) -> torch.Tensor:
         op = getattr(torch.ops.vllm, "alu_siluact", None)
-        if op is not None:
-            from alu_attn.siluact import ensure_siluact_op
-            if ensure_siluact_op():
-                return op(x)
+        if (op is not None and not getattr(envs, "VLLM_BATCH_INVARIANT", False)
+                and x.dtype == torch.float16 and x.device.type == "cuda"
+                and x.dim() in (2, 3) and x.shape[-1] >= 16 and x.shape[-1] % 16 == 0
+                and x.is_contiguous()):
+            return op(x)
         return super().forward_native(x)
 
 
 def register_act_oot() -> list[str]:
     """Register the OOT act class (never clobbers a host-provided OOT).
     Returns the registered class names."""
-    cname = SiluAndMul.__name__
-    if cname in op_registry_oot:
+    from alu_attn.siluact import ensure_siluact_op
+    if not ensure_siluact_op():
         return []
-    op_registry_oot[cname] = AluSiluAndMul
-    return [cname]
+    cname = SiluAndMul.__name__
+    if method_compatible(SiluAndMul, "forward_native", 2) and install_oot(op_registry_oot, cname, AluSiluAndMul):
+        return [cname]
+    return []

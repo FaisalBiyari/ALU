@@ -21,6 +21,8 @@ from __future__ import annotations
 import torch
 
 from alu_attn.fusednorm import ensure_fusednorm_op
+from alu_attn.integration import install_oot, method_compatible
+from vllm import envs
 from vllm.model_executor.custom_op import op_registry_oot
 from vllm.model_executor.layers.layernorm import GemmaRMSNorm, RMSNorm
 
@@ -31,15 +33,15 @@ def _gate_ok(x: torch.Tensor, residual: torch.Tensor | None, w: torch.Tensor) ->
     """Conservative gate: any mismatch -> stock path (bit-identical).
     NB: x.is_cuda is a *property* in this ROCm torch build -> use
     x.device.type == "cuda" (build-independent)."""
-    if residual is None or x.dtype != torch.float16:
+    if residual is None or x.dtype != torch.float16 or residual.dtype != x.dtype:
         return False
     if (x.dim() < 2 or x.stride(-1) != 1 or not x.is_contiguous()
             or x.device.type != "cuda"):
         return False
     if not (residual.shape == x.shape and residual.is_contiguous()
-            and x.shape[-1] % 8 == 0):
+            and residual.device == x.device and x.shape[-1] > 0 and x.shape[-1] % 8 == 0):
         return False
-    return (w.dtype == torch.float16 and w.device.type == "cuda"
+    return (w.dtype == torch.float16 and w.device == x.device and w.is_contiguous()
             and w.shape == (x.shape[-1],))
 
 
@@ -48,36 +50,35 @@ class AluGemmaRMSNorm(GemmaRMSNorm):
 
     def forward_native(self, x: torch.Tensor,
                        residual: torch.Tensor | None = None):
-        if _gate_ok(x, residual, self.weight):
+        if (not getattr(envs, "VLLM_BATCH_INVARIANT", False)
+                and _gate_ok(x, residual, self.weight)
+                and getattr(self, "var_hidden_size", None) in (None, x.shape[-1])):
             op = getattr(torch.ops.vllm, "alu_fusednorm", None)
-            if op is not None and ensure_fusednorm_op():
+            if op is not None:
                 return op(x, residual, self.weight, float(self.variance_epsilon))
         return super().forward_native(x, residual)
 
 
 class AluRMSNorm(RMSNorm):
-    """RMSNorm (no +1): pass weight-1 so the kernel's (w+1) == w."""
+    """Compatibility class; ordinary RMSNorm uses the original host path.
 
-    def forward_native(self, x: torch.Tensor,
-                       residual: torch.Tensor | None = None):
-        if _gate_ok(x, residual, self.weight):
-            op = getattr(torch.ops.vllm, "alu_fusednorm", None)
-            if op is not None and ensure_fusednorm_op():
-                return op(x, residual, self.weight - 1.0, float(self.variance_epsilon))
-        return super().forward_native(x, residual)
+    Subtracting one from an FP16 weight to adapt a Gemma kernel loses
+    precision. A dedicated, numerically qualified RMSNorm path is required.
+    """
+    pass
 
 
 def register_norm_oot() -> list[str]:
     """Register the OOT CustomOp classes (never clobbers a host-provided OOT
     of the same name). Returns the registered class names."""
+    if not ensure_fusednorm_op():
+        return []
     registered = []
-    for base, mine in ((GemmaRMSNorm, AluGemmaRMSNorm), (RMSNorm, AluRMSNorm)):
+    for base, mine in ((GemmaRMSNorm, AluGemmaRMSNorm),):
         # KEY = the class __name__ (what CustomOp.__new__ looks up). The OOT
         # class inherits the stock `name` op attribute (e.g. "gemma_rms_norm"),
         # so enabled()/bookkeeping stays identical to stock — we do NOT touch it.
         cname = base.__name__
-        if cname in op_registry_oot:
-            continue
-        op_registry_oot[cname] = mine
-        registered.append(cname)
+        if method_compatible(base, "forward_native", 3) and install_oot(op_registry_oot, cname, mine):
+            registered.append(cname)
     return registered
