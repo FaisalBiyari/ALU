@@ -19,7 +19,7 @@
 import os
 
 import torch
-from alu_attn.hardware import inspect_hardware
+from alu_attn.hardware import inspect_hardware, part_disabled
 from vllm.model_executor.kernels.linear.mixed_precision.MPLinearKernel import (
     MPLinearKernel,
     MPLinearLayerConfig,
@@ -93,7 +93,9 @@ class AluW4A16LinearKernel(MPLinearKernel):
 
     @classmethod
     def _reject_reason(cls, c: MPLinearLayerConfig):
-        hardware = inspect_hardware()
+        if part_disabled("W4A16"):
+            return "ALU W4A16 disabled by environment"
+        hardware = inspect_hardware("W4A16")
         if not hardware.eligible:
             return hardware.reason
         if _ext is None or not _op_ready:

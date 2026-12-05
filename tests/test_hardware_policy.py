@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "wheel"))
 sys.path.insert(0, str(ROOT / "addons"))
-from alu_attn.hardware import eligible_device_index, inspect_hardware, normalize_arch, require_gfx1030
+from alu_attn.hardware import (eligible_device_index, env_set, inspect_hardware,
+                               normalize_arch, part_disabled, require_gfx1030)
 
 
 def fake_torch(arches, *, hip="fixture", available=True):
@@ -71,18 +72,67 @@ class HardwareTests(unittest.TestCase):
         torch.cuda.get_device_properties.side_effect = RuntimeError("fixture")
         with patch.dict(sys.modules, {"torch": torch}):
             self.assertFalse(inspect_hardware().eligible)
-            self.assertIn("detection failed", inspect_hardware().reason)
+            self.assertIn("unknown", inspect_hardware().reason)
         with patch.dict(sys.modules, {"torch": None}):
             self.assertFalse(inspect_hardware().eligible)
 
-    def test_isa_overrides_rejected_before_probing(self):
+    def test_isa_overrides_honor_effective_target(self):
         for key in ("HSA_OVERRIDE_GFX_VERSION", "HSA_OVERRIDE_GFX_VERSION_1"):
             with self.subTest(key=key), patch.dict(os.environ, {key: "10.3.0"}):
                 torch = fake_torch(["gfx1030"])
                 with patch.dict(sys.modules, {"torch": torch}):
-                    self.assertFalse(inspect_hardware().eligible)
-                    self.assertIn("override", inspect_hardware().reason)
-                    torch.cuda.is_available.assert_not_called()
+                    result = inspect_hardware()
+                    self.assertTrue(result.eligible)
+                    self.assertEqual(result.mode, "override")
+                    torch.cuda.get_device_properties.assert_called_once_with(0)
+
+    def test_global_override_accepts_original_report(self):
+        with patch.dict(os.environ, {"HSA_OVERRIDE_GFX_VERSION": "10.3.0"}), \
+             patch.dict(sys.modules, {"torch": fake_torch(["gfx1032", "gfx1030"])}):
+            result = inspect_hardware()
+            self.assertTrue(result.eligible)
+            self.assertEqual(result.mode, "override")
+            self.assertEqual(result.architectures, ("gfx1032", "gfx1030"))
+            self.assertEqual(eligible_device_index(0, "QUICK_REDUCE"), 0)
+
+    def test_conflicting_or_non_target_override_not_assumed_compatible(self):
+        for env in ({"HSA_OVERRIDE_GFX_VERSION": "11.0.0"},
+                    {"HSA_OVERRIDE_GFX_VERSION_0": "10.3.0"},
+                    {"HSA_OVERRIDE_GFX_VERSION": "10.3.0", "HSA_OVERRIDE_GFX_VERSION_1": "11.0.0"}):
+            with self.subTest(env=env), patch.dict(os.environ, env), \
+                 patch.dict(sys.modules, {"torch": fake_torch(["gfx1032", "gfx1100"])}):
+                self.assertFalse(inspect_hardware().eligible)
+
+    def test_force_requires_visible_rocm_runtime(self):
+        for torch in (fake_torch(["gfx1030"], hip=None), fake_torch(["gfx1030"], available=False), fake_torch([])):
+            with self.subTest(torch=torch), patch.dict(sys.modules, {"torch": torch}), \
+                 patch.dict(os.environ, {"ALU_FORCE": "1", "HSA_OVERRIDE_GFX_VERSION": "10.3.0"}):
+                self.assertFalse(inspect_hardware("BACKEND").eligible)
+
+    def test_force_is_scoped_and_preserves_report(self):
+        with patch.dict(os.environ, {"ALU_FORCE_GDN_DECODE": "1"}), \
+             patch.dict(sys.modules, {"torch": fake_torch(["gfx1032", None])}):
+            self.assertFalse(inspect_hardware().eligible)
+            self.assertFalse(inspect_hardware("BACKEND").eligible)
+            forced = require_gfx1030("GDN_DECODE")
+            self.assertTrue(forced.eligible)
+            self.assertEqual(forced.mode, "forced")
+            self.assertEqual(forced.architectures, ("gfx1032", ""))
+
+    def test_flags_share_legacy_truthiness_and_disable_precedence(self):
+        for value in ("", "0", " false ", "NO", "Off"):
+            with patch.dict(os.environ, {"ALU_FORCE": value}):
+                self.assertFalse(env_set("ALU_FORCE"))
+        for value in ("1", "true", "YES", "on", "2"):
+            with patch.dict(os.environ, {"ALU_FORCE": value}):
+                self.assertTrue(env_set("ALU_FORCE"))
+        with patch.dict(sys.modules, {"torch": fake_torch(["gfx1032"])}), \
+             patch.dict(os.environ, {"ALU_FORCE": "1", "ALU_DISABLE_W4A16": "yes"}):
+            self.assertTrue(part_disabled("W4A16"))
+            self.assertFalse(inspect_hardware("W4A16").eligible)
+            self.assertTrue(inspect_hardware("GEMM").eligible)
+        with patch.dict(os.environ, {"ALU_W4A16_DISABLE": "1"}):
+            self.assertTrue(part_disabled("W4A16"))
 
     def test_selected_ordinal_must_be_visible_rocm_device(self):
         with patch.dict(sys.modules, {"torch": fake_torch(["gfx1030", "gfx1030"])}):
@@ -102,17 +152,30 @@ class RegistrationHardwareTests(unittest.TestCase):
 
     setUp = HardwareTests.setUp
 
-    def test_platform_rejects_force_on_mixed_devices(self):
+    def test_platform_master_force_is_explicit(self):
         from alu_attn import platform
-        torch = fake_torch(["gfx1030", "gfx1100"])
+        torch = fake_torch(["gfx1032", "gfx1030"])
         with patch.dict(sys.modules, {"torch": torch}), \
-             patch.dict(os.environ, {"ALU_FORCE": "1", "ALU_FORCE_BACKEND": "1"}), \
-             patch.object(platform, "_backend_binary_available") as backend, \
+             patch.dict(os.environ, {"ALU_FORCE": "1", "ALU_DISABLE_QUICK_REDUCE": "1"}), \
+             patch.object(platform, "_backend_binary_available", return_value=(True, "ok")) as backend, \
+             patch.object(platform, "_qr_binary_available") as qr:
+            cap = platform.resolve_capability()
+            self.assertTrue(cap["BACKEND"]["enabled"])
+            self.assertEqual(cap["BACKEND"]["hardware_mode"], "forced")
+            self.assertFalse(cap["QUICK_REDUCE"]["enabled"])
+            self.assertEqual(platform.platform_qualname(), platform._ALU_PLATFORM_QUALNAME)
+            backend.assert_called()
+            qr.assert_not_called()
+
+    def test_platform_component_force_and_binary_failure(self):
+        from alu_attn import platform
+        with patch.dict(sys.modules, {"torch": fake_torch(["gfx1032"])}), \
+             patch.dict(os.environ, {"ALU_FORCE_BACKEND": "1"}), \
+             patch.object(platform, "_backend_binary_available", return_value=(False, "missing ABI")), \
              patch.object(platform, "_qr_binary_available") as qr:
             cap = platform.resolve_capability()
             self.assertTrue(all(not cap[part]["enabled"] for part in platform._BASE_PARTS))
-            self.assertIsNone(platform.platform_qualname())
-            backend.assert_not_called()
+            self.assertIn("missing ABI", cap["BACKEND"]["reason"])
             qr.assert_not_called()
 
     def test_platform_accepts_only_eligible_devices(self):
@@ -134,23 +197,37 @@ class RegistrationHardwareTests(unittest.TestCase):
             self.assertTrue(all(not cap[part]["enabled"] for part in platform._BASE_PARTS))
             torch.cuda.is_available.assert_not_called()
 
-    def test_addon_force_cannot_enable_incompatible_device(self):
+    def test_addon_force_only_enables_requested_component(self):
         from alu_attn import platform
         from alu_qwen3827 import policy
-        with patch.dict(sys.modules, {"torch": fake_torch(["gfx90a"])}), \
-             patch.dict(os.environ, {"ALU_FORCE": "1", "ALU_FORCE_GEMM": "1"}), \
-             patch.object(platform, "_backend_binary_available") as backend:
+        with patch.dict(sys.modules, {"torch": fake_torch(["gfx1032"])}), \
+             patch.dict(os.environ, {"ALU_FORCE_GEMM": "1", "ALU_DISABLE": "false"}), \
+             patch.object(platform, "_backend_binary_available", return_value=(True, "ok")) as backend:
             cap = policy.resolve_addon_capability()
-            self.assertFalse(cap["base_on"])
-            self.assertTrue(all(not cap[part]["enabled"] for part in policy._ADDON_PARTS))
+            self.assertTrue(cap["base_on"])
+            self.assertTrue(cap["GEMM"]["enabled"])
+            self.assertEqual(cap["GEMM"]["hardware_mode"], "forced")
+            self.assertFalse(cap["GDN_DECODE"]["enabled"])
+            self.assertFalse(cap["GDN_PREFILL"]["enabled"])
+            backend.assert_called_once_with("GEMM")
+
+    def test_addon_master_disable_wins_over_override_and_force(self):
+        from alu_attn import platform
+        from alu_qwen3827 import policy
+        torch = fake_torch(["gfx1032"])
+        with patch.dict(sys.modules, {"torch": torch}), \
+             patch.dict(os.environ, {"ALU_FORCE": "1", "ALU_DISABLE": "1", "HSA_OVERRIDE_GFX_VERSION": "10.3.0"}), \
+             patch.object(platform, "_backend_binary_available") as backend:
+            self.assertFalse(policy.resolve_addon_capability()["base_on"])
             backend.assert_not_called()
+            torch.cuda.is_available.assert_not_called()
 
     def test_w4a16_ineligible_before_vllm_or_extension_loading(self):
         from alu_attn.w4a16 import plugin
         for arches in (["gfx1032"], ["gfx1030", "gfx90a"], [None]):
             with self.subTest(arches=arches), \
                  patch.dict(sys.modules, {"torch": fake_torch(arches), "vllm": None}), \
-                 patch.dict(os.environ, {"ALU_FORCE": "1", "ALU_FORCE_W4A16": "1"}), \
+                 patch.dict(os.environ, {"ALU_FORCE_BACKEND": "1"}), \
                  patch.object(plugin.importlib.util, "spec_from_file_location") as loader:
                 plugin.register()
                 loader.assert_not_called()

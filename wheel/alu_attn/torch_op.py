@@ -44,10 +44,13 @@ def _forward(q, k, v, scale, causal):
 def register():
     """Idempotent and non-throwing: registration failure must not break `import alu_attn`."""
     global _LIB, REGISTERED, LAST_ERROR
+    from .hardware import inspect_hardware, part_disabled
+    if part_disabled("BACKEND"):
+        LAST_ERROR = "ALU attention backend disabled by environment"
+        return False
     if REGISTERED:
         return True
-    from .hardware import inspect_hardware
-    hardware = inspect_hardware()
+    hardware = inspect_hardware("BACKEND")
     if not hardware.eligible:
         LAST_ERROR = hardware.reason
         return False

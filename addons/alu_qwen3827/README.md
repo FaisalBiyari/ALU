@@ -33,8 +33,9 @@ The full engine also uses selected runtime overrides; no vLLM source fork is req
   dtype at call time and delegates to the exact stock path when off.
 - **Policy**: `ALU_DISABLE` (master) + `ALU_DISABLE_GDN_DECODE` /
   `ALU_DISABLE_GDN_PREFILL` / `ALU_DISABLE_GEMM`; `ALU_FORCE` /
-  `ALU_FORCE_*` cannot bypass the hardware gate. All visible GPUs must report
-  exact gfx1030 without an HSA ISA override. DISABLE wins over FORCE.
+  `ALU_FORCE_*` allow explicit compatibility opt-in on visible ROCm devices.
+  `HSA_OVERRIDE_GFX_VERSION=10.3.0` remains supported. DISABLE wins over FORCE;
+  missing binaries and incompatible ABIs still prevent activation.
 
 ## Install
 Build the matching engine and add-on from the same checkout. Install both local

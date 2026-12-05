@@ -41,7 +41,7 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
-from alu_attn.hardware import eligible_device_index
+from alu_attn.hardware import eligible_device_index, part_disabled
 
 from vllm.distributed.parallel_state import in_the_same_node_as
 from vllm.distributed.utils import is_weak_contiguous
@@ -166,6 +166,10 @@ class QuickAllReduce:
         self._cast_bf16 = False
 
         review = _Verdict()
+        if part_disabled("QUICK_REDUCE"):
+            review.reject("disabled by ALU environment controls")
+            self._explain(review)
+            return
         if not (force_gfx1030 and gfx1030_so_path):
             # Plain instantiation on gfx1030 is out of scope by design: the
             # stock kernel set has no gfx1030 QuickReduce binary, so we stay
@@ -239,7 +243,7 @@ class QuickAllReduce:
         A uniform ALU configuration on every participating rank is required.
         """
         physical = -1
-        ordinal = eligible_device_index(device)
+        ordinal = eligible_device_index(device, "QUICK_REDUCE")
         if ordinal is not None:
             try:
                 physical = int(current_platform.visible_device_id_to_physical_device_id(ordinal))

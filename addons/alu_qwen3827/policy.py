@@ -8,41 +8,46 @@
 from __future__ import annotations
 
 import logging
-import os
 
 _logger = logging.getLogger("alu_qwen3827.policy")
 
 _ADDON_PARTS = ("GDN_DECODE", "GDN_PREFILL", "GEMM")
 
 
-def _env_int(name: str, default: str) -> str:
-    return os.environ.get(name, default)
-
-
 def resolve_addon_capability() -> dict:
-    """Resolve architecture first; force flags never authorize another ISA."""
-    master_disable = _env_int("ALU_DISABLE", "0") not in ("0", "")
-    gfx1030 = False
-    base_present = False
-    base_reason = "ALU_DISABLE master" if master_disable else "engine hardware policy unavailable"
-    if not master_disable:
-        try:
-            from alu_attn.hardware import inspect_hardware
-            hardware = inspect_hardware()
-            gfx1030 = hardware.eligible
-            base_reason = hardware.reason
-            if gfx1030:
-                from alu_attn.platform import _backend_binary_available
-                base_present, base_reason = _backend_binary_available()
-        except Exception as exc:
-            base_reason = f"base engine unavailable ({type(exc).__name__})"
-    base_on = not master_disable and gfx1030 and base_present
-    cap: dict = {"gfx1030": gfx1030, "base_on": base_on,
-                 "base_present": base_present, "base_reason": base_reason if not base_on else ""}
-    for part in _ADDON_PARTS:
-        dis = _env_int(f"ALU_DISABLE_{part}", "0") not in ("0", "")
-        enabled = base_on and not dis
-        cap[part] = {"enabled": enabled, "source": "wheel" if enabled else "n/a"}
+    """Resolve each component independently; disable wins over explicit force."""
+    cap = {"gfx1030": False, "base_on": False, "base_present": False,
+           "base_reason": "engine hardware policy unavailable"}
+    cap.update({part: {"enabled": False, "source": "n/a"} for part in _ADDON_PARTS})
+    try:
+        from alu_attn.hardware import authorize_hardware, env_set, part_disabled, probe_hardware
+        from alu_attn.platform import _backend_binary_available
+        if env_set("ALU_DISABLE"):
+            cap["base_reason"] = "ALU_DISABLE master"
+            return cap
+        hardware = probe_hardware()
+        cap["gfx1030"] = hardware.eligible
+        cap["base_reason"] = hardware.reason
+        for part in _ADDON_PARTS:
+            if part_disabled(part):
+                continue
+            status = authorize_hardware(hardware, part)
+            if not status.eligible:
+                continue
+            available, reason = _backend_binary_available(part)
+            if not available:
+                cap["base_reason"] = reason
+                continue
+            cap[part] = {"enabled": True, "source": "wheel", "hardware_mode": status.mode,
+                         "hardware_reason": status.reason}
+            cap["base_present"] = True
+            cap["base_on"] = True
+        if cap["base_on"]:
+            cap["base_reason"] = ""
+    except Exception as exc:
+        cap = {"gfx1030": False, "base_on": False, "base_present": False,
+               "base_reason": f"base engine unavailable ({type(exc).__name__})"}
+        cap.update({part: {"enabled": False, "source": "n/a"} for part in _ADDON_PARTS})
     return cap
 
 
@@ -61,6 +66,8 @@ def report_addon_capability() -> None:
         lines.append("  %-14s %s [source: %s]"
                      % (part, "ON " if cap[part]["enabled"] else "off",
                         cap[part]["source"]))
-    lines.append("  All visible devices must report gfx1030; force flags cannot bypass the hardware gate.")
+        if cap[part]["enabled"] and cap[part].get("hardware_mode") in ("override", "forced"):
+            lines.append("    " + cap[part]["hardware_reason"])
+    lines.append("  Explicit overrides/force are operator compatibility choices; disable wins.")
     lines.append("====================================================================")
     print("\n".join(lines), flush=True)

@@ -34,7 +34,6 @@
 from __future__ import annotations
 
 import logging
-import os
 
 _logger = logging.getLogger("alu_qwen3827.gdn_prefill")
 
@@ -45,18 +44,15 @@ def _base_gdn_prefill_state() -> str:
     Mirrors alu_attn.plugin._register_gdn_prefill's gates (import-level only;
     no vLLM needed). Returns a human string: the state + why.
     """
-    if os.environ.get("ALU_DISABLE", "0") not in ("0", ""):
-        return "OFF (ALU_DISABLE master gate)"
-    if os.environ.get("ALU_DISABLE_GDN_PREFILL", "0") not in ("0", ""):
-        return "OFF (ALU_DISABLE_GDN_PREFILL)"
     try:
-        import alu_attn  # noqa: F401
+        from alu_attn.hardware import inspect_hardware, part_disabled
     except Exception:  # noqa: BLE001
-        return "absent (base alu-attn not installed)"
-    from alu_attn.hardware import inspect_hardware
-    hardware = inspect_hardware()
+        return "absent (base alu-attn hardware policy unavailable)"
+    if part_disabled("GDN_PREFILL"):
+        return "OFF (ALU_DISABLE or ALU_DISABLE_GDN_PREFILL)"
+    hardware = inspect_hardware("GDN_PREFILL")
     if not hardware.eligible:
-        return f"OFF ({hardware.reason}; force cannot bypass hardware)"
+        return f"OFF ({hardware.reason})"
     try:
         from alu_attn import gdn_fwd_h_ext  # noqa: F401
     except Exception as e:  # noqa: BLE001

@@ -15,7 +15,7 @@ model/platform init. This function:
      bundled inside this wheel (drops the dependency on the reference
      ``experimental/gfx1030/quickreduce`` tree).
 
-On non-gfx1030 hardware the plugin is a no-op. On the reference vLLM tree the
+On hardware without automatic or explicit compatibility eligibility the plugin is a no-op. On the reference vLLM tree the
 ALU_ATTN backend and its gfx1030 default are already registered in-tree; this
 plugin supplies the runtime env config + the bundled quick-reduce so the entire
 gfx1030 path activates from ``pip install alu-attn`` alone.
@@ -83,7 +83,7 @@ def _backend_already_registered():
 def register():
     """vLLM ``vllm.platform_plugins`` entry point: configure the gfx1030 ALU path.
 
-    Never raises. No-op on non-gfx1030 hardware.
+    Never raises. Requires automatic or explicit ROCm compatibility eligibility.
     """
     global _CONFIGURED
     if _CONFIGURED:
@@ -96,9 +96,11 @@ def register():
 
 
 def _do_register():
+    from alu_attn.hardware import env_set
+    if env_set("ALU_DISABLE"):
+        return
     on1030 = _is_gfx1030()
-    from alu_attn.platform import _env_set
-    if not on1030 or _env_set("ALU_DISABLE"):
+    if not on1030:
         _logger.info("[alu_attn] hardware gate or master disable — legacy plugin no-op")
         return
 

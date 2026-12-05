@@ -94,9 +94,10 @@ ALU_DISABLE=1 python scripts/check_installed_plugins.py --expect-platform inacti
 python scripts/check_installed_plugins.py --expect-platform active
 ```
 
-The last command assumes every visible GPU reports exact gfx1030, ROCm
-PyTorch, and no HSA architecture override; unset old launcher overrides in
-an isolated development qualification environment before this check. The
+The last command assumes visible ROCm devices and either automatic gfx1030
+eligibility or an explicit compatibility choice. The historical
+`HSA_OVERRIDE_GFX_VERSION=10.3.0` launcher setting remains supported.
+See [hardware controls](HARDWARE.md); overrides/force are not proof of kernel correctness. The
 script loads the installed entry-point callables and checks their versions,
 origin paths, unique discovery names and import side effects. It optionally
 invokes the platform factory, but never runs the general plugins outside

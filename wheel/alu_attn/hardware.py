@@ -1,11 +1,29 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Fail-closed architecture policy for the gfx1030 development engine."""
-from dataclasses import dataclass
+"""ROCm architecture detection with explicit operator compatibility overrides."""
+from dataclasses import dataclass, replace
 import os
 import re
 
 
 SUPPORTED_ARCH = "gfx1030"
+PARTS = ("BACKEND", "QUICK_REDUCE", "CUSTOM_AR", "TRITON_PIN", "NORM", "ACT",
+         "GDN_DECODE", "GDN_PREFILL", "GEMM", "W4A16")
+# The shared _C module is needed by the attention backend and add-on.
+ENGINE_PARTS = ("BACKEND", "GDN_DECODE", "GDN_PREFILL", "GEMM")
+
+
+def env_set(name):
+    """Preserve ALU's existing presence/truthiness convention across packages."""
+    return os.environ.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def part_disabled(part):
+    return (env_set("ALU_DISABLE") or env_set(f"ALU_DISABLE_{part}")
+            or (part == "W4A16" and env_set("ALU_W4A16_DISABLE")))
+
+
+def part_forced(part):
+    return not part_disabled(part) and (env_set("ALU_FORCE") or env_set(f"ALU_FORCE_{part}"))
 
 
 @dataclass(frozen=True)
@@ -13,6 +31,8 @@ class HardwareStatus:
     eligible: bool
     architectures: tuple[str, ...]
     reason: str
+    runtime_available: bool = False
+    mode: str = "off"
 
 
 def normalize_arch(value):
@@ -23,11 +43,8 @@ def normalize_arch(value):
     return arch if re.fullmatch(r"gfx[0-9a-f]+", arch) else ""
 
 
-def inspect_hardware():
-    """Inspect every visible device. Never infer AMD ISA from CUDA capability."""
-    if any((key == "HSA_OVERRIDE_GFX_VERSION" or key.startswith("HSA_OVERRIDE_GFX_VERSION_"))
-           and value.strip() for key, value in os.environ.items()):
-        return HardwareStatus(False, (), "HSA architecture override is set; actual ISA cannot be trusted")
+def probe_hardware():
+    """Inspect visible ROCm devices, honoring the user's HSA compatibility choice."""
     try:
         import torch
         if not getattr(torch.version, "hip", None):
@@ -37,28 +54,61 @@ def inspect_hardware():
         count = torch.cuda.device_count()
         if count <= 0:
             return HardwareStatus(False, (), "no visible ROCm devices")
-        arches = tuple(normalize_arch(getattr(torch.cuda.get_device_properties(i), "gcnArchName", None))
-                       for i in range(count))
     except Exception as exc:
-        return HardwareStatus(False, (), f"GPU architecture detection failed ({type(exc).__name__})")
-    if not all(arches):
-        return HardwareStatus(False, arches, "one or more visible GPU architectures are unknown")
-    if any(arch != SUPPORTED_ARCH for arch in arches):
-        return HardwareStatus(False, arches, "all visible GPUs must be gfx1030")
-    return HardwareStatus(True, arches, "all visible GPUs report gfx1030")
+        return HardwareStatus(False, (), f"ROCm device detection failed ({type(exc).__name__})")
+    arches = []
+    for i in range(count):
+        try:
+            arches.append(normalize_arch(getattr(torch.cuda.get_device_properties(i), "gcnArchName", None)))
+        except Exception:
+            arches.append("")
+    arches = tuple(arches)
+    override = os.environ.get("HSA_OVERRIDE_GFX_VERSION", "").strip()
+    per_device = [value.strip() for key, value in os.environ.items()
+                  if key.startswith("HSA_OVERRIDE_GFX_VERSION_") and value.strip()]
+    if all(arch == SUPPORTED_ARCH for arch in arches):
+        mode = "override" if override or per_device else "auto"
+        reason = ("all visible GPUs report gfx1030 with an HSA override set" if mode == "override"
+                  else "all visible GPUs report gfx1030")
+        return HardwareStatus(True, arches, reason, True, mode)
+    # Preserve the original 10.3.0 compatibility mode even when PyTorch still
+    # reports a board's original ISA. Never infer per-device override ordinals:
+    # if they differ from the global target, rely on ROCm reporting or ALU_FORCE.
+    if override == "10.3.0" and all(value == "10.3.0" for value in per_device):
+        return HardwareStatus(True, arches,
+                              "explicit HSA_OVERRIDE_GFX_VERSION=10.3.0; compatibility asserted by operator",
+                              True, "override")
+    reason = ("one or more visible GPU architectures are unknown" if not all(arches)
+              else "not all visible GPUs report gfx1030")
+    return HardwareStatus(False, arches, reason, True)
 
 
-def require_gfx1030():
-    """Reject unsupported direct native API use before loading the extension."""
-    status = inspect_hardware()
+def authorize_hardware(status, *parts):
+    """Force requests apply only to named components (or the master switch)."""
+    if status.eligible or not status.runtime_available or env_set("ALU_DISABLE"):
+        return status
+    forced = any(part_forced(part) for part in parts) if parts else env_set("ALU_FORCE")
+    if forced:
+        return replace(status, eligible=True, mode="forced",
+                       reason=f"explicit ALU force request; operator assumes compatibility ({status.reason})")
+    return status
+
+
+def inspect_hardware(*parts):
+    return authorize_hardware(probe_hardware(), *parts)
+
+
+def require_gfx1030(*parts):
+    """Require an eligible ROCm target or explicit compatibility request."""
+    status = inspect_hardware(*parts)
     if not status.eligible:
         raise RuntimeError(f"ALU native kernels unavailable: {status.reason}")
     return status
 
 
-def eligible_device_index(device):
-    """Resolve a specific ROCm device ordinal, or None on any incompatibility."""
-    status = inspect_hardware()
+def eligible_device_index(device, *parts):
+    """Resolve a selected, visible ROCm device; force does not invent a device."""
+    status = inspect_hardware(*parts)
     if not status.eligible:
         return None
     try:

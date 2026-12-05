@@ -240,10 +240,12 @@ def install_gdn_decode_hook(_env_set=None, _on_gfx1030=None) -> bool:
         print("[alu-attn] GDN decode part OFF (ALU_DISABLE_GDN_DECODE).",
               flush=True)
         return False
-    hardware = inspect_hardware()
-    if not hardware.eligible or (_on_gfx1030 is not None and not _on_gfx1030()):
-        print(f"[alu-attn] GDN decode part OFF: {hardware.reason} (force cannot bypass hardware)", flush=True)
+    hardware = inspect_hardware("GDN_DECODE")
+    if not hardware.eligible:
+        print(f"[alu-attn] GDN decode part OFF: {hardware.reason}", flush=True)
         return False
+    if hardware.mode in ("override", "forced"):
+        print(f"[alu-attn] GDN decode {hardware.mode}: {hardware.reason}", flush=True)
 
     import torch
 

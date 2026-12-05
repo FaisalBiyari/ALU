@@ -14,17 +14,17 @@ This module holds:
   * the one loud boot capability report,
   * the zero-arg entry-point factory :func:`platform_qualname`.
 
-Policy: all visible devices must report gfx1030 on ROCm PyTorch, without
-architecture overrides. ALU_DISABLE and component disables take precedence;
-ALU_FORCE and ALU_FORCE_* cannot override hardware eligibility. Triton tuning
-winners are also architecture-specific. This module does not import vLLM.
+Policy: gfx1030 ROCm devices activate automatically. Explicit HSA overrides
+and ALU_FORCE requests can opt in other ROCm reports; disable flags win.
+Binary, ABI and component checks still apply. This module does not import vLLM.
 """
 from __future__ import annotations
 
 import logging
 import os
 
-from alu_attn.hardware import inspect_hardware
+from alu_attn.hardware import (authorize_hardware, env_set as _env_set,
+                               inspect_hardware, part_disabled, probe_hardware)
 
 _logger = logging.getLogger("alu_attn.platform")
 
@@ -47,17 +47,9 @@ _BASE_PARTS = ("BACKEND", "QUICK_REDUCE", "CUSTOM_AR", "TRITON_PIN")
 _QR_SO_MAP = {"0.34": "qr_gfx1030_vllm034.so"}
 
 
-def _env_set(name: str) -> bool:
-    """True when the env var is present with a truthy value."""
-    raw = os.environ.get(name)
-    if raw is None:
-        return False
-    return raw.strip().lower() not in ("", "0", "false", "no", "off")
-
-
-def _on_gfx1030():
-    """True only for a fully eligible set of visible ROCm devices."""
-    return inspect_hardware().eligible
+def _on_gfx1030(*parts):
+    """True for an eligible target or an explicit compatibility request."""
+    return inspect_hardware(*parts).eligible
 
 
 def _device_arch() -> str:
@@ -81,9 +73,9 @@ def _vllm_abi_key(version: str) -> str:
     return ""
 
 
-def _backend_binary_available() -> tuple[bool, str]:
-    """Whether the ALU engine _C can be imported AND the arch is gfx1030."""
-    hardware = inspect_hardware()
+def _backend_binary_available(*parts) -> tuple[bool, str]:
+    """Check the shared native engine for the requesting component(s)."""
+    hardware = inspect_hardware(*(parts or ("BACKEND",)))
     if not hardware.eligible:
         return False, hardware.reason
     try:
@@ -97,7 +89,7 @@ def _backend_binary_available() -> tuple[bool, str]:
 
 def _qr_binary_available() -> tuple[bool, str]:
     """Resolve the bundled QuickReduce .so for the host vLLM ABI."""
-    hardware = inspect_hardware()
+    hardware = inspect_hardware("QUICK_REDUCE")
     if not hardware.eligible:
         return False, hardware.reason
     try:
@@ -128,7 +120,7 @@ def resolve_capability() -> dict:
     """
     disable_master = _env_set("ALU_DISABLE")
     force_master = _env_set("ALU_FORCE")
-    hardware = None if disable_master else inspect_hardware()
+    hardware = None if disable_master else probe_hardware()
     gfx1030 = bool(hardware and hardware.eligible)
     arch = ", ".join(a or "unknown" for a in hardware.architectures) if hardware else ""
     hardware_reason = hardware.reason if hardware else "master disabled; hardware not probed"
@@ -139,6 +131,7 @@ def resolve_capability() -> dict:
             "arch": arch,
             "on_gfx1030": gfx1030,
             "hardware_reason": hardware_reason,
+            "hardware_mode": hardware.mode if hardware else "off",
             "disable_master": disable_master,
             "force_master": force_master,
             "vllm": vllm_ver,
@@ -148,25 +141,24 @@ def resolve_capability() -> dict:
 
     for part in _BASE_PARTS:
         # POLICY precedence: DISABLE (master or part) beats FORCE (master or part).
-        disabled = disable_master or _env_set(f"ALU_DISABLE_{part}")
+        disabled = part_disabled(part)
         if disabled:
             cap[part] = {"enabled": False, "reason": "disabled (ALU_DISABLE)", "source": "n/a"}
             continue
-        if not gfx1030:
-            cap[part] = {"enabled": False, "reason": hardware_reason, "source": "n/a"}
+        status = authorize_hardware(hardware, part)
+        if not status.eligible:
+            cap[part] = {"enabled": False, "reason": status.reason, "source": "n/a"}
             continue
 
-        # gfx1030 is required even for force flags and architecture-specific tuning.
+        # Explicit compatibility choices do not waive binary/ABI checks.
         if part == "BACKEND":
             ok, why = _backend_binary_available()
         elif part == "QUICK_REDUCE":
             ok, why = _qr_binary_available()
         elif part == "CUSTOM_AR":
-            ok, why = (gfx1030 is True), (
-                "ok" if gfx1030 is True else "custom AR (XGMI) requires gfx1030"
-            )
+            ok, why = True, "host custom all-reduce eligibility still applies"
         elif part == "TRITON_PIN":
-            # The static winners and first-config policy are scoped to gfx1030.
+            # Default tuning target is gfx1030; explicit force is opt-in.
             ok, why = True, "ok"
         else:  # pragma: no cover
             ok, why = True, "ok"
@@ -175,6 +167,8 @@ def resolve_capability() -> dict:
             "enabled": bool(ok),
             "reason": why if ok else f"{part} unavailable: {why}",
             "source": "wheel" if ok else "n/a",
+            "hardware_mode": status.mode,
+            "hardware_reason": status.reason,
         }
     return cap
 
@@ -192,7 +186,7 @@ def _print_report(cap: dict) -> None:
         f"  host vLLM       : {meta['vllm'] or 'unknown'} (ABI {meta['vllm_abi'] or '?'})",
         f"  platform        : {state}",
         f"  ALU_DISABLE     : {'set' if meta['disable_master'] else 'unset'} (master off)",
-        f"  ALU_FORCE       : {'set' if meta['force_master'] else 'unset'} (does not bypass hardware)",
+        f"  ALU_FORCE       : {'set' if meta['force_master'] else 'unset'} (explicit compatibility request)",
     ]
     for part in _BASE_PARTS:
         e = cap[part]
@@ -200,6 +194,8 @@ def _print_report(cap: dict) -> None:
         src = f" [source: {e['source']}]" if e["enabled"] else ""
         note = "" if e["enabled"] else f"  ({e['reason']})"
         lines.append(f"  {flag}  {part:<13} {src}{note}")
+        if e["enabled"] and e.get("hardware_mode") in ("override", "forced"):
+            lines.append(f"       {e['hardware_mode']}: {e['hardware_reason']}")
     lines.append("  WHEEL ALWAYS PRECEDES the host tree (same or different component).")
     lines.append("=" * 68)
     for ln in lines:

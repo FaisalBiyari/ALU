@@ -1,68 +1,96 @@
-# Development hardware compatibility
+# Development hardware compatibility and controls
 
-The ALU development engine builds all ten native libraries for gfx1030.
-The following is an eligibility policy, not evidence that a particular
-board, driver or kernel has passed numerical or performance qualification.
+The development engine compiles all ten native libraries for gfx1030.
+Automatic eligibility is intentionally conservative, while explicit operator
+choices remain supported for compatible GPUs whose architecture is reported
+differently. Eligibility is not proof of numerical or performance correctness.
 
-| Hardware/runtime | Development ALU plugin eligibility |
+| Configuration | Automatic / requested behavior |
 | --- | --- |
-| ROCm PyTorch; all visible devices report gfx1030 | Eligible, subject to component checks |
-| gfx1032, other gfx10 devices, gfx11 or gfx12 | Off |
-| CDNA (gfx90a, gfx94x, gfx95x) | Off |
-| NVIDIA CUDA, CPU-only PyTorch, no visible device | Off |
-| Mixed visible gfx1030 and any other ISA | Off |
-| Unknown architecture, failed detection, HSA ISA override | Off |
+| All visible ROCm GPUs report gfx1030 | Automatic activation, subject to component checks |
+| Other, mixed or unknown ISA reports | Off by default; explicit compatibility request permitted |
+| HSA_OVERRIDE_GFX_VERSION=10.3.0 on visible ROCm devices | Explicit compatibility mode, even if PyTorch retains the original ISA report |
+| Per-device HSA overrides | Honor effective ROCm reports; no guessing ordinal mappings |
+| ALU_FORCE=1 | Request all otherwise-enabled ALU components on visible ROCm devices |
+| ALU_FORCE_<PART>=1 | Request only the named component |
+| NVIDIA CUDA, CPU-only PyTorch, no visible ROCm device | Off, even with force or HSA override |
 
-The shared `alu_attn.hardware` check uses `torch.version.hip` and the exact
-base of each visible device's `gcnArchName`. ROCm feature qualifiers such
-as `:xnack-` do not change the base target. CUDA compute-capability tuples
-are not AMD ISA identifiers. A failed or incomplete probe is ineligible,
-not permission to guess. GPU probing may initialize the ROCm runtime; it
-happens during capability evaluation, not entry-point import.
+The shared `alu_attn.hardware` policy retains the actual `gcnArchName` reports
+and labels an explicit choice as override or forced rather than claiming
+automatic qualification. ROCm feature qualifiers such as `:xnack-` do not
+change the base target. CUDA capability tuples are not AMD ISA identifiers.
+GPU probing may initialize the ROCm runtime; it does not happen at entry-point
+import time.
 
-ALU_FORCE and component force flags do not bypass the hardware gate.
-Unsupported devices use the host's stock paths if the host supports them.
-Direct native API use via ALU's Python loader rejects incompatible hardware.
-Raw imports of native extensions and external callers that bypass the Python
-policy are outside this gate; native-side validation is a separate task.
+## Environment controls and precedence
+
+Set variables before starting the process; they are startup controls, not
+a mechanism for undoing registered operators in a running worker.
+
+1. ALU_DISABLE disables the entire automatic integration, regardless of
+   any force or HSA override setting.
+2. ALU_DISABLE_<PART> disables that component, even when master or per-part
+   force is set. ALU_W4A16_DISABLE is retained as an alias.
+3. ALU_FORCE or ALU_FORCE_<PART> explicitly requests compatibility activation
+   on visible ROCm devices, even if automatic ISA detection would decline.
+4. Otherwise use the automatic/override architecture eligibility policy.
+5. Required native libraries, import/ABI, tensor shape/dtype, and collective
+   topology checks still apply. Force is not a promise that a kernel works.
+
+The common boolean parser retains the engine's established convention:
+unset, empty, 0, false, no and off (case-insensitive after trimming) are false;
+other nonempty values are true. Prefer explicit 1 and 0.
+The component suffixes are BACKEND, QUICK_REDUCE, CUSTOM_AR, TRITON_PIN, NORM,
+ACT, GDN_DECODE, GDN_PREFILL, GEMM and W4A16. Unforced components retain their
+normal default behavior; forcing one component does not force others.
+The controls govern plugin activation, not arbitrary direct calls into
+native extension modules.
+
+Examples:
+
+```bash
+# Existing compatible RDNA2 deployments with a different reported ISA:
+export HSA_OVERRIDE_GFX_VERSION=10.3.0
+export ALU_FORCE=1
+# Keep QuickReduce disabled even when forcing ALU:
+export ALU_DISABLE_QUICK_REDUCE=1
+```
 
 ## Visibility and ISA overrides
 
-Choose the visible GPU set before launching Python/vLLM. The policy checks
-the process-visible devices, not hidden devices on the host. Every rank of
-an ALU tensor-parallel group must be eligible and use a uniform ALU
-configuration. Independent processes may use separate homogeneous device
-sets on a mixed host.
+Choose visible devices before launching Python/vLLM. Keep configuration
+uniform across all tensor-parallel ranks. The global 10.3.0 override is
+treated as an explicit compatibility assertion when there are no conflicting
+per-device override values. Per-device overrides whose effective architecture
+is reported as gfx1030 are accepted; ALU does not guess the mapping from HSA
+override suffixes to process-visible ordinals. For unusual configurations,
+use explicit force only after confirming actual GPU compatibility.
 
-An environment variable named HSA_OVERRIDE_GFX_VERSION or its per-device
-variants can change the runtime-reported ISA. Development ALU rejects a
-nonempty override rather than assuming the hardware is safe. In particular,
-the published 0.13.3 launcher sets HSA_OVERRIDE_GFX_VERSION=10.3.0; it is
-a historical release asset, not a launcher for these development wheels.
-Use an isolated development environment with unmodified architecture
-reporting. This gate does not attest physical hardware or detect every
-possible way a driver/runtime might misreport ISA.
+ALU does not change the user's HSA override values. It does not claim that
+setting an override transforms physical hardware or makes an incompatible ISA
+safe. An incompatible GPU can fail to load or execute the kernels or produce
+incorrect results. Qualify any explicitly opted-in device before relying on
+its results. Raw imports and external native callers can bypass Python policy.
 
 ## QuickReduce
 
-QuickReduce only advertises the bundled vLLM 0.34 library. Groups are
-restricted to existing supported local sizes 2, 4 and 8. Before allocating
-IPC buffers, participating ranks exchange selected-device eligibility
-and require distinct physical devices and a connected peer clique, including
-TP2. A disconnected or unknown group is rejected. These checks assume all
-ranks enter the same collectives; they do not establish cross-process
-platform consensus or recover from a rank that never enters the check.
-The selected device is also checked on the tensor-routing path.
+QuickReduce advertises the bundled vLLM 0.34 library. Groups remain limited
+to local sizes 2, 4 and 8. Before IPC allocation, participating ranks exchange
+selected-device eligibility and require distinct physical devices and a
+connected peer clique, including TP2. Force and HSA overrides do not waive
+these constraints. These checks assume all ranks enter the same collectives;
+they do not establish cross-process platform consensus or recover from a rank
+that never enters the check. The selected device is checked on the tensor
+routing path.
 
 P2P and collective behavior require target-stack tests. Do not weaken PCIe
 isolation or hypervisor protections merely to make a capability report pass.
 
 ## Qualification
 
-Run the CPU-side hardware policy regression tests, then exercise actual
-vLLM startup and native kernels on the intended target. Confirm a supported
-gfx1030 environment activates ALU and unsupported or mixed environments
-do not select its platform or general plugins. Confirm all TP ranks make
-consistent decisions and that QuickReduce safely stays disabled without
-the required peer connectivity. CPU mocks cannot qualify drivers, device
-code, collectives, graph capture or numerical results.
+Run the CPU-side hardware policy regression tests and test actual vLLM
+startup and native kernels on the target GPU stack. Confirm automatic
+activation, explicitly opted-in compatible devices, master/part disable
+precedence, and consistent TP rank decisions. CPU mocks do not qualify
+drivers, device code, collective execution, graph capture or numerical
+results.

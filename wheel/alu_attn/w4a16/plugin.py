@@ -16,7 +16,7 @@
 import os
 import importlib.util
 import logging
-from alu_attn.hardware import inspect_hardware
+from alu_attn.hardware import inspect_hardware, part_disabled
 
 log = logging.getLogger("alu_attn.w4a16")
 
@@ -25,21 +25,16 @@ SO = os.environ.get("ALU_W4A16_EXT", "") or os.path.join(
     _HERE, "alu_w4a16_ext.so")
 
 
-def _env_on(*names):
-    return any(os.environ.get(n, "").strip().lower()
-               in ("1", "true", "yes", "on") for n in names)
-
-
 def register():
-    if _env_on("ALU_DISABLE"):
-        return
-    if _env_on("ALU_W4A16_DISABLE", "ALU_DISABLE_W4A16"):
+    if part_disabled("W4A16"):
         print("[alu-w4a16] registration DISABLED (env)", flush=True)
         return
-    hardware = inspect_hardware()
+    hardware = inspect_hardware("W4A16")
     if not hardware.eligible:
         print(f"[alu-w4a16] registration OFF: {hardware.reason}", flush=True)
         return
+    if hardware.mode in ("override", "forced"):
+        print(f"[alu-w4a16] {hardware.mode}: {hardware.reason}", flush=True)
     from vllm.platforms import PlatformEnum
     from vllm.platforms import current_platform
     if not current_platform.is_rocm():

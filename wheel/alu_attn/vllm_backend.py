@@ -12,9 +12,11 @@ not used by this backend's forward path.
 
 import torch
 
-from alu_attn.hardware import require_gfx1030
+from alu_attn.hardware import part_disabled, require_gfx1030
 
-require_gfx1030()
+if part_disabled("BACKEND"):
+    raise RuntimeError("ALU attention backend disabled by environment")
+require_gfx1030("BACKEND")
 from alu_attn import _C
 from alu_attn.concurrency import SUPPORTED_GQA, SUPPORTED_HEAD_DIMS
 
@@ -191,7 +193,9 @@ class AluAttentionImpl(TritonAttentionImpl):
                 "ALU Attention requires native decode ABI 3 or newer"
             )
 
-        require_gfx1030()
+        if part_disabled("BACKEND"):
+            raise RuntimeError("ALU attention backend disabled by environment")
+        require_gfx1030("BACKEND")
 
     def _unsupported_reason(
         self,

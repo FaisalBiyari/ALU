@@ -29,9 +29,9 @@ To be added later.
 ## Requirements
 
 - Linux x86_64, **Python 3.12**
-- ROCm-enabled PyTorch; all GPUs visible to an ALU process must report exact `gfx1030` without ISA overrides. See [hardware compatibility](docs/HARDWARE.md) for the development policy. VRAM requirements depend on model, context and TP.
+- ROCm-enabled PyTorch. Automatic activation requires all visible devices to report `gfx1030`; explicit `HSA_OVERRIDE_GFX_VERSION=10.3.0` or `ALU_FORCE` supports operator-qualified compatible GPUs. See [hardware compatibility and controls](docs/HARDWARE.md). VRAM requirements depend on model, context and TP.
 - vLLM **0.34.0** + its PyTorch ROCm stack (build: release asset `vLLM-0.34.0-Build.sh`)
-- Multi-GPU TP: homogeneous gfx1030 ranks; QuickReduce additionally requires a supported local group size and a directly connected peer clique.
+- Multi-GPU TP: compatible ranks with uniform ALU configuration; QuickReduce additionally requires a supported local group size and a directly connected peer clique.
 
 ## Install (existing release binaries)
 

@@ -43,7 +43,7 @@ def _install_triton_pin(_env_set, _on_gfx1030) -> None:
 
 def _register_norm(_env_set, _on_gfx1030) -> None:
     """NORM part (independent of TRITON_PIN): OOT CustomOp norm swap."""
-    gfx = _on_gfx1030()
+    gfx = _on_gfx1030("NORM")
     norm_off = _env_set("ALU_DISABLE_NORM")
     norm_force = _env_set("ALU_FORCE_NORM")
 
@@ -92,7 +92,7 @@ def _register_gdn_prefill(_env_set, _on_gfx1030) -> None:
     chunked-prefill glue. Model-agnostic (Qwen + Olmo GDN share the
     chunk_gated_delta_rule CustomOp). Multi-sequence prefill falls back to
     stock (the ALU fwd_h is single-sequence for now)."""
-    gfx = _on_gfx1030()
+    gfx = _on_gfx1030("GDN_PREFILL")
     gdn_off = _env_set("ALU_DISABLE_GDN_PREFILL")
     gdn_force = _env_set("ALU_FORCE_GDN_PREFILL")
 
@@ -138,7 +138,7 @@ def _register_act(_env_set, _on_gfx1030) -> None:
     (every vLLM model with SwiGLU). Decode 5.65x vs inductor (M=1); prefill
     at memory-roofline parity. Gate-miss (odd/2d, non-fp16, non-cuda,
     non-contiguous) -> stock fallback (bit-identical)."""
-    gfx = _on_gfx1030()
+    gfx = _on_gfx1030("ACT")
     act_off = _env_set("ALU_DISABLE_ACT")
     act_force = _env_set("ALU_FORCE_ACT")
 
@@ -193,6 +193,11 @@ def _register_gdn_decode(_env_set, _on_gfx1030):
     CUDA-key torch.library override of qwen_gdn_attention_core. TP-generic (D +
     v-offset derived at runtime from H/K/HV/V; conv_b=None -> 0.0 bias).
     Pure-decode only; prefill/spec/use_aiter/shape-miss -> delegate to stock."""
+    if _env_set("ALU_DISABLE") or _env_set("ALU_DISABLE_GDN_DECODE"):
+        print("[alu-attn] GDN decode part OFF (disabled).", flush=True)
+        return False
+    if not _on_gfx1030("GDN_DECODE"):
+        return False
     try:
         from alu_attn import gdn_decode as _g
     except Exception as e:
@@ -211,14 +216,16 @@ def register_alu_plugins() -> None:
     if _env_set("ALU_DISABLE"):
         print("[alu-attn] general plugin OFF (ALU_DISABLE).", flush=True)
         return
-    from alu_attn.hardware import inspect_hardware
-    hardware = inspect_hardware()
+    from alu_attn.hardware import inspect_hardware, part_disabled
+    parts = ("BACKEND", "TRITON_PIN", "NORM", "ACT", "GDN_DECODE", "GDN_PREFILL", "W4A16")
+    hardware = inspect_hardware(*parts)
     if not hardware.eligible:
         print(f"[alu-attn] general plugin OFF: {hardware.reason}", flush=True)
         return
-    # Package discovery is now import-only; register the optional operator at
-    # runtime, after the native backend has been checked.
-    if hardware.eligible:
+    if hardware.mode in ("override", "forced"):
+        print(f"[alu-attn] general plugin {hardware.mode}: {hardware.reason}", flush=True)
+    # Independent backend check: forcing one component does not activate others.
+    if not part_disabled("BACKEND") and inspect_hardware("BACKEND").eligible:
         from alu_attn.platform import _backend_binary_available
         ok, reason = _backend_binary_available()
         if ok:
