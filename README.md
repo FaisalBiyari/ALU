@@ -71,6 +71,13 @@ The source-build recipe produces the development pair, pending end-to-end ROCm
 qualification. Install the two development wheels together in a separate test
 environment; do not replace or mix them with existing release assets.
 
+## Automated testing
+
+The hosted CPU regression workflow runs on changes to `main` and pull
+requests. See [CI and private ROCm qualification](docs/CI.md) for local
+reproduction, native smoke tests and the separate hardware release gates.
+No self-hosted GPU runner is enabled by this repository.
+
 ## License
 
 ALU is distributed as a combined work under [GPL-3.0-only](LICENSE). Inherited code from 2kiss/flash-attention-rdna2 was originally licensed under Apache-2.0; its original license and applicable notices remain in [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt) and [NOTICE](NOTICE). See [source provenance](docs/PURITY.md) for the known lineage, review scope, and outstanding release checks. Earlier releases and upstream code retain the rights granted under their respective original licenses.

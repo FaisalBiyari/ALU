@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# INACTIVE TEMPLATE. Do not enable on a repository that accepts untrusted code.
+# See docs/CI.md for the required externally enforced runner restrictions.
+name: Private ROCm qualification
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Reviewed full main commit SHA (must equal dispatched SHA)
+        required: true
+        type: string
+      qr_tp:
+        description: QuickReduce test on an operator-qualified peer clique (0 skips)
+        type: choice
+        options: ["0", "2", "4"]
+        default: "0"
+
+permissions:
+  contents: read
+
+# Do not cancel an active native/IPC job in order to start another one.
+concurrency:
+  group: alu-private-rocm
+  cancel-in-progress: false
+
+jobs:
+  rocm:
+    name: Isolated ROCm build and GPU smoke
+    # Disabled by default, and never scheduled in a public repository.
+    if: ${{ github.repository == 'FaisalBiyari/ALU' && github.event_name == 'workflow_dispatch' && github.event.repository.private == true && github.ref == 'refs/heads/main' && inputs.commit == github.sha && vars.ALU_ENABLE_PRIVATE_ROCM_CI == '1' }}
+    environment: alu-private-rocm
+    runs-on: [self-hosted, linux, x64, alu-private-rocm]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          clean: true
+      - name: Build and qualify newly rebuilt wheels
+        shell: bash
+        env:
+          ALU_CI_ISOLATED_RUNNER: "1"
+          APPROVED_COMMIT: ${{ inputs.commit }}
+          QR_TP: ${{ inputs.qr_tp }}
+        run: |
+          set -euo pipefail
+          : "${ALU_CI_VENV:?Provision a disposable matching Python 3.12/ROCm/vLLM venv on this isolated runner}"
+          : "${ALU_CI_OUTPUT_ROOT:?Set a private output directory outside the checkout}"
+          [[ -x "$ALU_CI_VENV/bin/python" ]]
+          [[ "$APPROVED_COMMIT" == "$GITHUB_SHA" ]]
+          [[ "$QR_TP" == 0 || "$QR_TP" == 2 || "$QR_TP" == 4 ]]
+          exec env -u LD_PRELOAD -u LD_LIBRARY_PATH -u PYTHONPATH -u PYTHONHOME \
+            "$ALU_CI_VENV/bin/python" -I scripts/run_rocm_ci.py \
+            --commit "$APPROVED_COMMIT" --qr-tp "$QR_TP" \
+            --output-dir "$ALU_CI_OUTPUT_ROOT/run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Strict per-module unittest runner for CPU CI and installed-wheel GPU checks."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+GPU_CLASSES = {
+    "test_native_validation": "NativeGpuChecks",
+    "test_concurrency_gpu": "NativeConcurrencyTests",
+}
+GPU_FLAGS = {
+    "test_native_validation": "ALU_TEST_NATIVE_GPU",
+    "test_concurrency_gpu": "ALU_TEST_CONCURRENCY_GPU",
+}
+
+
+def cpu_environment(source=None):
+    """Discard operator GPU, routing and loader settings, not their test mocks."""
+    source = os.environ if source is None else source
+    prefixes = ("ALU_", "HSA_", "HIP_", "ROCR_", "CUDA_", "VLLM_", "NCCL_",
+                "PYTHON", "LD_", "DYLD_", "TORCH_", "PYTORCH_", "TRITON_", "PIP_")
+    env = {k: v for k, v in source.items() if not k.startswith(prefixes)
+           and k not in {"GPU_DEVICE_ORDINAL", "BASH_ENV", "ENV"}}
+    env.update(CUDA_VISIBLE_DEVICES="", HIP_VISIBLE_DEVICES="", ROCR_VISIBLE_DEVICES="",
+               PYTHONNOUSERSITE="1", PIP_CONFIG_FILE=os.devnull,
+               PIP_NO_INDEX="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    return env
+
+
+def flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from flatten(item)
+        else:
+            yield item
+
+
+def expected_cpu_skips(suite, module):
+    cls = GPU_CLASSES.get(module)
+    if not cls:
+        return set()
+    prefix = module + "." + cls + "."
+    return {test.id() for test in flatten(suite) if test.id().startswith(prefix)}
+
+
+class CountedResult(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.passed = 0
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.passed += 1
+
+
+def summarize(result, expected):
+    skipped = {test.id() for test, _ in result.skipped}
+    return {
+        "run": result.testsRun,
+        "passed": result.passed,
+        "skipped": len(result.skipped),
+        "failures": len(result.failures),
+        "errors": len(result.errors),
+        "unexpected_skips": sorted(skipped - expected),
+        "missing_skips": sorted(expected - skipped),
+        "expected_failures": len(result.expectedFailures),
+        "unexpected_successes": len(result.unexpectedSuccesses),
+        "ok": (result.testsRun > 0 and result.wasSuccessful()
+               and skipped == expected and not result.expectedFailures),
+    }
+
+
+def child(module, mode, report):
+    if not re.fullmatch(r"test_[A-Za-z0-9_]+", module) or not (TESTS / (module + ".py")).is_file():
+        raise ValueError("unknown test module")
+    sys.path.insert(0, str(TESTS))
+    loader = unittest.TestLoader()
+    if mode == "gpu":
+        if module not in GPU_CLASSES:
+            raise ValueError("not an approved installed-wheel GPU test module")
+        # These modules must not inject the source wheel directory. The
+        # parent has installed the newly built wheel in a dedicated venv.
+        suite = loader.loadTestsFromName(module + "." + GPU_CLASSES[module])
+        expected = set()
+    else:
+        suite = loader.loadTestsFromName(module)
+        expected = expected_cpu_skips(suite, module)
+        if module in GPU_CLASSES and not expected:
+            raise RuntimeError("expected GPU-only test class missing: " + module)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=CountedResult).run(suite)
+    summary = summarize(result, expected)
+    report.write_text(json.dumps(summary), encoding="utf-8")
+    if not summary["ok"]:
+        print("Test policy failure:", summary, file=sys.stderr)
+    return 0 if summary["ok"] else 1
+
+
+def bounded_run(argv, env, cwd, timeout):
+    # Stop descendants too (e.g. a stuck compiler or spawned GPU worker).
+    with subprocess.Popen(argv, env=env, cwd=cwd, start_new_session=True) as proc:
+        try:
+            return proc.wait(timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            raise
+
+
+def run_modules(mode, env=None):
+    env = cpu_environment() if mode == "cpu" else dict(os.environ if env is None else env)
+    for flag in GPU_FLAGS.values():
+        env.pop(flag, None)
+    modules = sorted(p.stem for p in TESTS.glob("test_*.py")) if mode == "cpu" else sorted(GPU_CLASSES)
+    if not modules or not set(GPU_CLASSES).issubset(modules):
+        raise RuntimeError("missing test modules")
+    total = {"run": 0, "passed": 0, "skipped": 0}
+    failed = []
+    with tempfile.TemporaryDirectory(prefix="alu-ci-") as directory:
+        for module in modules:
+            report = Path(directory) / (module + ".json")
+            local = dict(env)
+            if mode == "gpu":
+                local[GPU_FLAGS[module]] = "1"
+            print(f"\n=== {mode.upper()}: {module} ===", flush=True)
+            try:
+                status = bounded_run([sys.executable, "-I", str(Path(__file__).resolve()),
+                                       "--mode", mode, "--module", module, "--report", str(report)],
+                                      env=local, cwd=ROOT, timeout=600 if mode == "gpu" else 180)
+                summary = json.loads(report.read_text()) if report.is_file() else {}
+                for name in total:
+                    total[name] += summary.get(name, 0)
+                if status or summary.get("ok") is not True:
+                    failed.append(module)
+            except (subprocess.TimeoutExpired, OSError, ValueError, TypeError, AttributeError) as exc:
+                print(f"{module}: {type(exc).__name__}", file=sys.stderr)
+                failed.append(module)
+    print(f"\n{mode.upper()} summary: {total}; failed modules={failed}", flush=True)
+    if mode == "cpu" and os.environ.get("GITHUB_STEP_SUMMARY"):
+        # Publish counts only; no credentials, local host details or privacy findings.
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+            output.write(f"CPU tests: {total['passed']} passed, {total['skipped']} GPU-only skipped; "
+                         f"{len(failed)} failed modules.\n")
+    return 1 if failed or not total["run"] else 0
+
+
+def check_source_tree():
+    """Validate the real tracked source and staging inputs without loading GPU code."""
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).split(b"\0")
+    for rel in (os.fsdecode(p) for p in tracked if p):
+        path = ROOT / rel
+        if rel.endswith(".py"):
+            compile(path.read_bytes(), rel, "exec", dont_inherit=True)
+        elif rel.startswith("scripts/") and rel.endswith(".sh") and not rel.startswith("scripts/deprecated/"):
+            subprocess.run(["bash", "-n", str(path)], check=True)
+    sys.path.insert(0, str(ROOT))
+    from alu_build_manifest import stage_engine
+    with tempfile.TemporaryDirectory(prefix="alu-ci-stage-") as tmp:
+        stage = Path(tmp) / "source"
+        stage_engine(ROOT, stage)
+        if any(stage.rglob("*.so")):
+            raise RuntimeError("native library leaked into source-only stage")
+    print("Tracked Python syntax, active shell syntax and real source staging passed.")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--mode", choices=("cpu", "gpu"), default="cpu")
+    p.add_argument("--module", help=argparse.SUPPRESS)
+    p.add_argument("--report", type=Path, help=argparse.SUPPRESS)
+    args = p.parse_args()
+    if args.module or args.report:
+        if not (args.module and args.report):
+            p.error("child module and report must be supplied together")
+        return child(args.module, args.mode, args.report)
+    if args.mode == "cpu":
+        if not shutil.which("c++") or not shutil.which("git") or not shutil.which("bash"):
+            raise RuntimeError("CPU CI requires Git, Bash and a host C++ compiler")
+        import torch
+        if torch.version.hip or torch.version.cuda or torch.cuda.is_available():
+            raise RuntimeError("CPU CI requires the CPU-only PyTorch distribution")
+        check_source_tree()
+    return run_modules(args.mode)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -141,3 +141,10 @@ The development engine is 0.14.0a1 and the matching add-on is 0.10.0a1.
 Use a separate local qualification environment, install the two matching
 wheels together, and do not replace the existing 0.13.3 release assets.
 See [versioning](VERSIONING.md) for the release/version contract.
+
+## CI and native smoke qualification
+
+See [automated testing and CI](CI.md). Hosted CPU CI checks the complete
+source staging inventory and builds the real add-on wheel. Use the explicit
+isolated ROCm qualification command to rebuild, install and smoke-test both
+wheels on the target stack; this does not replace full serving qualification.

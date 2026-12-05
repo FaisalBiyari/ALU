@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: CPU regression
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    name: Python 3.12 CPU regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_CONFIG_FILE: /dev/null
+      PYTHONNOUSERSITE: "1"
+      CUDA_VISIBLE_DEVICES: ""
+      HIP_VISIBLE_DEVICES: ""
+      ROCR_VISIBLE_DEVICES: ""
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Create CPU-only test environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/alu-cpu"
+          PY="$RUNNER_TEMP/alu-cpu/bin/python"
+          "$PY" -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps -r ci/cpu-requirements.txt
+          "$PY" -m pip --isolated install --index-url https://download.pytorch.org/whl/cpu --only-binary=:all: --no-deps 'torch==2.10.0+cpu'
+          "$PY" -m pip check
+          "$PY" -c 'import torch; assert torch.version.hip is None and torch.version.cuda is None; print(torch.__version__)'
+      - name: Strict CPU regression and source staging
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/alu-cpu/bin/python" -I scripts/run_ci_tests.py
+      - name: Build and verify actual add-on wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/alu-cpu/bin/python" -I scripts/build_addon_wheel.py --output-dir "$RUNNER_TEMP/alu-addon"
+          echo "Actual add-on wheel contract passed; no native build or artifact published." >> "$GITHUB_STEP_SUMMARY"
