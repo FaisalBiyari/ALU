@@ -289,13 +289,18 @@ def serve_command(args, env):
         argv.extend(["--quantization", "gptq"])
     if not graphs:
         argv.append("--enforce-eager")
+    # Qwen launchers explicitly opt into text-only operation in both profiles.
+    # Keep generic qualification usable for other models without forcing it.
+    if tuned or args.language_model_only:
+        argv.append("--language-model-only")
+    if tuned or args.skip_mm_profiling:
+        argv.append("--skip-mm-profiling")
     if tuned:
         argv.extend(["--enable-custom-all-reduce", "--block-size", "1024", "--enable-prefix-caching",
                      "--mamba-cache-mode", "align", "--prefix-match-unit", "64",
                      "--prefix-cache-retention-interval", "1024",
                      "--enable-mamba-shared-prefix-checkpoint",
-                     "--enable-chunked-prefill", "--skip-mm-profiling",
-                     "--language-model-only", "--generation-config", "auto",
+                     "--enable-chunked-prefill", "--generation-config", "auto",
                      "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder",
                      "--reasoning-parser", "qwen3",
                      "--default-chat-template-kwargs", '{"preserve_thinking":true}',
@@ -398,6 +403,10 @@ def parser():
     srv.add_argument("--trust-local-code", action="store_true",
                      help="execute reviewed local model code; never for remote IDs")
     srv.add_argument("--int4", action="store_true")
+    srv.add_argument("--language-model-only", action="store_true",
+                     help="serve text only, including VLM-wrapped checkpoints")
+    srv.add_argument("--skip-mm-profiling", action="store_true",
+                     help="skip multimodal profiling for the selected host configuration")
     srv.add_argument("--tp", type=int, default=4)
     srv.add_argument("--gpus")
     srv.add_argument("--host", default="127.0.0.1")

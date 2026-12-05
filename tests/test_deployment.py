@@ -44,6 +44,28 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(env['HF_HUB_OFFLINE'], '1')
         self.assertNotIn('VLLM_API_KEY', env)
 
+    def test_qwen_qualification_text_only_flags(self):
+        for options in ((), ("--int4",)):
+            cmd, env = self.command("--profile", "qualification",
+                                    "--language-model-only", "--skip-mm-profiling", *options)
+            self.assertEqual(cmd.count("--language-model-only"), 1)
+            self.assertEqual(cmd.count("--skip-mm-profiling"), 1)
+            self.assertIn("--enforce-eager", cmd)
+            self.assertEqual(cmd[cmd.index("--max-model-len") + 1], "8192")
+            self.assertEqual(cmd[cmd.index("--gpu-memory-utilization") + 1], "0.85")
+        generic, _ = self.command()
+        self.assertNotIn("--language-model-only", generic)
+        self.assertNotIn("--skip-mm-profiling", generic)
+        tuned, _ = self.command("--profile", "tuned", "--language-model-only", "--skip-mm-profiling")
+        self.assertEqual(tuned.count("--language-model-only"), 1)
+        self.assertEqual(tuned.count("--skip-mm-profiling"), 1)
+
+    def test_isolated_wheel_contract_cli(self):
+        result = subprocess.run([sys.executable, "-I", str(ROOT / "alu_wheel_contract.py"), "--help"],
+                                cwd=self.root, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("engine", result.stdout)
+
     def test_tuned_original_arguments(self):
         cmd, env = self.command('--profile', 'tuned')
         expected = {'--gpu-memory-utilization': '0.92', '--max-model-len': '262144',
@@ -259,7 +281,20 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn(str(self.model), args)
         self.assertIn('2,3', args)
         self.assertIn('tuned', args)
+        self.assertIn('--language-model-only', args)
+        self.assertIn('--skip-mm-profiling', args)
         self.assertEqual(args[-1], '--check-only')
+        for kind in ('fp16', 'INT4'):
+            script = ROOT / f'scripts/vLLM-0.34.0-ALU-v0.14.0a1-Qwen3.8-27B-{kind}-serve.sh'
+            args = subprocess.check_output(['bash', str(script), '--profile', 'qualification', '--check-only'],
+                                           env=env, text=True).splitlines()
+            parsed = deploy.parser().parse_args(args[args.index('serve'):])
+            command = deploy.serve_command(parsed, {})
+            self.assertEqual(parsed.profile, 'qualification')
+            self.assertEqual(parsed.int4, kind == 'INT4')
+            self.assertEqual(command.count('--language-model-only'), 1)
+            self.assertEqual(command.count('--skip-mm-profiling'), 1)
+            self.assertIn('--enforce-eager', command)
 
 
 if __name__ == '__main__':

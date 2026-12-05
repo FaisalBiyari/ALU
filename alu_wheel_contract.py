@@ -10,11 +10,16 @@ import hashlib
 import io
 from pathlib import Path
 import stat
+import sys
 import zipfile
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
+# Isolated Python deliberately excludes the script directory. Only restore
+# this trusted source directory for direct CLI execution, never cwd.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alu_build_manifest import expected_native_members, verify_native_members
 
 ROOT = Path(__file__).resolve().parent

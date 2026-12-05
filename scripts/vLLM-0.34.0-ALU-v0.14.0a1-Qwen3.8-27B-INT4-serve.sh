@@ -18,4 +18,4 @@ ARGS=()
 [[ ! -v MBT ]] || ARGS+=(--mbt "$MBT")
 [[ ! -v SMN ]] || ARGS+=(--served-name "$SMN")
 # Additional options are explicit CLI arguments; last value wins.
-exec env -u LD_PRELOAD -u LD_LIBRARY_PATH -u PYTHONPATH -u PYTHONHOME -u PYTHONSTARTUP "$VENV/bin/python" -I "$DIR/alu_deploy.py" serve --profile tuned --int4 "${ARGS[@]}" "$@"
+exec env -u LD_PRELOAD -u LD_LIBRARY_PATH -u PYTHONPATH -u PYTHONHOME -u PYTHONSTARTUP "$VENV/bin/python" -I "$DIR/alu_deploy.py" serve --profile tuned --language-model-only --skip-mm-profiling --int4 "${ARGS[@]}" "$@"
