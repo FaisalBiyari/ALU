@@ -27,8 +27,9 @@ torch::Tensor gdn_decode_fused(
     c10::optional<torch::Tensor> bias;
     if (!conv_b.is_none()) bias = py::cast<torch::Tensor>(conv_b);
     alu_check_gdn_conv(mixed, ssm_state, conv_state, conv_w, bias);
-    TORCH_CHECK(H > 0 && HV == out.size(1) && mixed.size(1) == 2 * H * 128 + HV * 128,
+    TORCH_CHECK(H > 0 && H <= INT_MAX / 256 && HV == out.size(1) && HV <= INT_MAX / 128 && mixed.size(1) == 2 * H * 128 + HV * 128,
                 "legacy GDN head counts mismatch");
+    TORCH_CHECK(std::isfinite(scale) && std::isfinite(static_cast<float>(scale)), "GDN scale must be finite");
     c10::DeviceGuard guard(mixed.device());
     const int B = (int)mixed.size(0);
     auto stream = at::cuda::getCurrentCUDAStream(mixed.get_device()).stream();
@@ -53,8 +54,9 @@ torch::Tensor gdn_decode_fused(
     alu_gdn_conv_update<<<dim3((unsigned)((Dch + 63) / 64), (unsigned)B), 64, 0, stream>>>(
         (__half*)mixed.data_ptr(), (const __half*)conv_w.data_ptr(),
         conv_b_ptr, (__half*)conv_state.data_ptr(),
-        (const int*)state_idx.data_ptr(), B, (int)H, (int)HV, Kd, Vd,
+        (const int*)state_idx.data_ptr(), B, (int)H, (int)HV, Kd, Vd, (int)ssm_state.size(0),
         ss_seq, ss_dim, ss_tok);
+    alu_native::launch_check("legacy GDN convolution launch");
     // B) recurrence (v3: one block per (token, v-head), 512 threads = 32
     //    row-groups x 16 lanes) — same stream, runs after A
     alu_gdn_recurrent<<<dim3((unsigned)(B * HV)), 512, 0, stream>>>(
@@ -62,7 +64,8 @@ torch::Tensor gdn_decode_fused(
         (const __half*)b_tok.data_ptr(), (const __half*)A_log.data_ptr(),
         (const __half*)dt_bias.data_ptr(), (__half*)ssm_state.data_ptr(),
         (const int*)state_idx.data_ptr(), (__half*)out.data_ptr(),
-        B, (int)H, (int)HV, Kd, Vd, (float)scale);
+        B, (int)H, (int)HV, Kd, Vd, (int)ssm_state.size(0), (float)scale);
+    alu_native::launch_check("legacy GDN recurrence launch");
     return out;
 }
 

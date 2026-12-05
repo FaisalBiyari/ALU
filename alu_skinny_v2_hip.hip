@@ -15,6 +15,7 @@
 // final store, which writes _Float16 when out_f16 is set. fp32 accumulation
 // stays, so fp16 output is at least as accurate as the reference stack's LLMM1 fp16 output.
 #include <torch/extension.h>
+#include "csrc/alu_native_checks.hpp"
 #include <ATen/hip/HIPContext.h>
 #include <c10/hip/HIPStream.h>
 #include <hip/hip_runtime.h>
@@ -44,14 +45,14 @@ __global__ void __launch_bounds__(256) m1_ksplit(Params p) {
     const int r_in_b = wave / P;             // row within block
     const int s      = wave % P;             // k-slice
     const int n      = blockIdx.x * RPB + r_in_b;
-    if (n >= p.N) return;
+    const bool active = n < p.N;
     const int K = p.K, ks = K / P;
     const int rounds = ks / KSTEP;
     const int rtail  = ks - rounds * KSTEP;
-    const _Float16* base  = p.W + (size_t)n*K + s*ks + lane*LPE;
+    const _Float16* base  = p.W + (size_t)(active ? n : 0)*K + s*ks + lane*LPE;
     const _Float16* xbase = p.x + s*ks + lane*LPE;
     float acc = 0.f;
-    for (int r = 0; r < rounds; ++r) {
+    for (int r = 0; active && r < rounds; ++r) {
         const uint4 wv = reinterpret_cast<const uint4*>(base + (size_t)r*KSTEP)[0];
         const uint4 xv = reinterpret_cast<const uint4*>(xbase + (size_t)r*KSTEP)[0];
         const _Float16* wh = reinterpret_cast<const _Float16*>(&wv);
@@ -60,7 +61,7 @@ __global__ void __launch_bounds__(256) m1_ksplit(Params p) {
         for (int j=0;j<LPE;++j) acc += (float)wh[j] * (float)xh[j];
     }
     const int slice_end = (s+1)*ks < K ? (s+1)*ks : K;
-    if (rtail > 0)
+    if (active && rtail > 0)
         for (int j=0;j<LPE;++j) {
             int c = s*ks + rounds*KSTEP + lane*LPE + j;
             if (c < slice_end) acc += (float)p.W[(size_t)n*K + c] * (float)p.x[c];
@@ -69,7 +70,7 @@ __global__ void __launch_bounds__(256) m1_ksplit(Params p) {
     for (int m=16;m>0;m>>=1) acc += __shfl_xor_sync(0xffffffffffffffffull, acc, m);
     if (lane==0) part[r_in_b*P + s] = acc;
     __syncthreads();
-    if (s==0) {
+    if (active && s == 0) {
         float a = (lane < P) ? part[r_in_b*P + lane] : 0.f;   // lanes>=P contribute 0
 #pragma unroll
         for (int m=16;m>0;m>>=1) a += __shfl_xor_sync(0xffffffffffffffffull, a, m);
@@ -97,32 +98,41 @@ static int pick_p(long N, long K, const at::Tensor& W, const at::Tensor& x,
                   at::Tensor& out, bool f16, hipStream_t st) {
     float best=1e30f; int bp=1;
     for (int p : {1,2,4}) {
-        if (K % p) continue;
+        if (!alu_native::skinny_split_ok(K, p)) continue;
         alu::Params P; P.W=(const _Float16*)W.data_ptr(); P.x=(const _Float16*)x.data_ptr();
         P.out=out.data_ptr(); P.out_f16=f16; P.N=(int)N; P.K=(int)K; P.P=p;
-        alu::launch(P, st); hipStreamSynchronize(st);
-        hipEvent_t a,b; hipError_t _e;
-        _e=hipEventCreate(&a); _e=hipEventCreate(&b);
-        _e=hipEventRecord(a, st);
-        for (int i=0;i<20;i++) alu::launch(P, st);
-        _e=hipEventRecord(b, st); _e=hipEventSynchronize(b);
-        float ms; _e=hipEventElapsedTime(&ms,a,b); float dt=ms*1e3f/20;   // us
-        _e=hipEventDestroy(a); _e=hipEventDestroy(b);
+        alu::launch(P, st);
+        alu_native::launch_check("skinny warmup launch");
+        alu_native::hip_check(hipStreamSynchronize(st), "skinny warmup sync");
+        alu_native::Event a,b;
+        alu_native::hip_check(hipEventRecord(a.get(), st), "skinny event record");
+        for (int i=0;i<20;i++) {
+            alu::launch(P, st);
+            alu_native::launch_check("skinny tuning launch");
+        }
+        alu_native::hip_check(hipEventRecord(b.get(), st), "skinny event record");
+        alu_native::hip_check(hipEventSynchronize(b.get()), "skinny event sync");
+        float ms = 0.f;
+        alu_native::hip_check(hipEventElapsedTime(&ms,a.get(),b.get()), "skinny elapsed time");
+        float dt=ms*1e3f/20;
+        a.close(); b.close();
         if (dt<best){best=dt;bp=p;}
     }
     return bp;
 }
 
 at::Tensor skinny_impl(at::Tensor W, at::Tensor x, int64_t P, bool f16) {
-    TORCH_CHECK(W.is_cuda() && x.is_cuda(), "skinny requires HIP tensors");
-    TORCH_CHECK(W.scalar_type()==at::kHalf && x.scalar_type()==at::kHalf, "skinny is fp16 io");
-    TORCH_CHECK(W.dim()==2 && W.stride(1)==1, "W must be [N,K] row-major contiguous");
-    TORCH_CHECK(x.dim()==1 && x.stride(0)==1, "x must be [K] contiguous");
+    alu_native::packed(W, W, at::kHalf, "W");
+    alu_native::packed(x, W, at::kHalf, "x");
+    TORCH_CHECK(W.dim()==2 && x.dim()==1, "skinny expects W[N,K], x[K]");
     const long N=W.size(0), K=W.size(1);
-    TORCH_CHECK(x.size(0)==K, "x length != K");
+    alu_native::dim(N, "N"); alu_native::dim(K, "K");
+    TORCH_CHECK(x.size(0)==K && K%8==0, "skinny K must match and be a multiple of 8");
+    TORCH_CHECK(P <= 0 || alu_native::skinny_split_ok(K, P), "invalid skinny split");
+    c10::DeviceGuard guard(W.device());
     auto out = at::empty({N}, W.options().dtype(f16 ? at::kHalf : at::kFloat));
     auto stream = at::cuda::getCurrentCUDAStream((c10::DeviceIndex)at::cuda::current_device()).stream();
-    int useP = (int)P;
+    int useP = P <= 0 ? 0 : static_cast<int>(P);
     if (useP <= 0) {
         Key key{N,K};
         { std::lock_guard<std::mutex> lk(g_mu);
@@ -130,10 +140,11 @@ at::Tensor skinny_impl(at::Tensor W, at::Tensor x, int64_t P, bool f16) {
           if (it==g_bestP.end()) {
             // CUDA-graph-capture-safe: NEVER run timing events inside capture.
             hipStreamCaptureStatus cst = hipStreamCaptureStatusNone;
-            (void)hipStreamIsCapturing(stream, &cst);
+            alu_native::hip_check(hipStreamIsCapturing(stream, &cst), "skinny capture status");
             bool capturing = (cst != hipStreamCaptureStatusNone);
             if (capturing) {
                 int hp = (N>=4096?1:(N>=2048?2:((K%4)==0?4:((K%2)==0?2:1))));
+                while (!alu_native::skinny_split_ok(K, hp)) hp /= 2;
                 it=g_bestP.emplace(key, hp).first;
             } else {
                 it=g_bestP.emplace(key, pick_p(N,K,W,x,out,f16,stream)).first;
@@ -144,7 +155,7 @@ at::Tensor skinny_impl(at::Tensor W, at::Tensor x, int64_t P, bool f16) {
     alu::Params pp; pp.W=(const _Float16*)W.data_ptr(); pp.x=(const _Float16*)x.data_ptr();
     pp.out=out.data_ptr(); pp.out_f16=f16; pp.N=(int)N; pp.K=(int)K; pp.P=useP;
     alu::launch(pp, stream);
-    (void)hipGetLastError();
+    alu_native::launch_check("skinny launch");
     return out;
 }
 } // anon

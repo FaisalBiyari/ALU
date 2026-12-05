@@ -83,7 +83,7 @@ __global__ void alu_gdn_conv_update(__half* __restrict__ mixed,          // [B,D
                                     const __half* __restrict__ conv_b,   // [D] or NULL
                                     __half* __restrict__ conv_state,     // [slots,D,3] in-place
                                     const int* __restrict__ state_idx,   // [B]
-                                    int B, int H, int HV, int K, int V,
+                                    int B, int H, int HV, int K, int V, int slots,
                                     long ss_seq, long ss_dim, long ss_tok)
 {
     const int c = blockIdx.x * 64 + threadIdx.x;   // channel
@@ -91,6 +91,7 @@ __global__ void alu_gdn_conv_update(__half* __restrict__ mixed,          // [B,D
     if (c >= 2 * H * K + HV * V) return;            // D = runtime packed conv dim
     const int idx = state_idx[n];
     if (idx <= 0) return;                           // NULL block: no state to conv
+    if (idx >= slots) { __builtin_trap(); return; }
     __half* xraw = mixed + (size_t)n * (2 * H * K + HV * V);   // in-place
     const size_t base = (size_t)idx * ss_seq + (size_t)c * ss_dim;
     __half* st0 = conv_state + base;
@@ -131,7 +132,7 @@ alu_gdn_recurrent(const __half* __restrict__ mixed,         // [B,D] (convolved)
                   __half* __restrict__ ssm_state,           // [slots,HV,128,128] in-place
                   const int* __restrict__ state_idx,        // [B]
                   __half* __restrict__ out,                 // [B,HV,128] in-place
-                  int B, int H, int HV, int K, int V, float scale)
+                  int B, int H, int HV, int K, int V, int slots, float scale)
 {
     constexpr int KK = 128, VV = 128;
     const int D   = 2 * H * KK + HV * VV;
@@ -144,13 +145,14 @@ alu_gdn_recurrent(const __half* __restrict__ mixed,         // [B,D] (convolved)
 
     const __half* xraw   = mixed + (size_t)n * D;          // convolved, read-only
     __half* out_head     = out + ((size_t)n * HV + hv) * VV;
-    __half* srow0        = ssm_state + (((size_t)idx * HV + hv) * VV) * KK;
 
     if (idx <= 0) {                          // NULL block: zero output, no state
         if (tid < VV) out_head[tid] = __float2half(0.0f);
         return;
     }
 
+    if (idx >= slots) { __builtin_trap(); return; }
+    __half* srow0 = ssm_state + (((size_t)idx * HV + hv) * VV) * KK;
     const int ratio = (HV + H - 1) / H;
     const int i_h   = hv / ratio;
     const __half* qp = xraw + i_h * KK;                    // q-vector (K=128)

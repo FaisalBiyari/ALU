@@ -24,6 +24,7 @@
 // so pointers are fixed across CUDA-graph replays.
 // ============================================================================
 #include <torch/extension.h>
+#include "csrc/alu_native_checks.hpp"
 #include <ATen/cuda/CUDAContext.h>
 #include <hip/hip_runtime.h>
 #include <atomic>
@@ -57,11 +58,10 @@ __global__ void alu_fp16_gemv_kernel(
     const __half* __restrict__ w,    // [N, K] row-major
     __half* __restrict__ out,        // [N]          (ksplit==1)
     float* __restrict__ slab,        // [KSPLIT, N]  (ksplit>1)
-    const int K, const int kchunk, const int ksplit)
+    const int N, const int K, const int kchunk, const int ksplit)
 {
     const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     const int lane = threadIdx.x & 31;
-    const int N = gridDim.x * (blockDim.x >> 5);
     if (warp >= N) return;
 
     const int k0 = blockIdx.z * kchunk;
@@ -102,8 +102,7 @@ __global__ void alu_fp16_gemv_reduce(
 }
 
 int env_int_gemv(const char* name, int dflt) {
-    const char* v = getenv(name);
-    return (v && *v) ? atoi(v) : dflt;
+    return alu_native::env_int(name, dflt, 0, 65535);
 }
 
 } // namespace
@@ -111,13 +110,14 @@ int env_int_gemv(const char* name, int dflt) {
 // M=1 fp16 GEMV: out[N] = x[1,K] @ W[N,K]^T.
 // K-split is enabled for small N so the grid fills the 40 CUs.
 torch::Tensor alu_fp16_gemv(torch::Tensor x, torch::Tensor w) {
-    TORCH_CHECK(x.dtype() == torch::kFloat16 && w.dtype() == torch::kFloat16,
-                "fp16 only");
-    TORCH_CHECK(x.is_contiguous() && w.is_contiguous(), "contiguous");
-    TORCH_CHECK(x.dim() == 2 && x.size(0) == 1, "x must be [1, K]");
-    const int K = (int)x.size(1);
-    const int N = (int)w.size(0);
-    TORCH_CHECK((int)w.size(1) == K, "shape mismatch");
+    alu_native::packed(x, x, at::kHalf, "x");
+    alu_native::packed(w, x, at::kHalf, "w");
+    TORCH_CHECK(x.dim() == 2 && x.size(0) == 1 && w.dim() == 2, "expected x[1,K], w[N,K]");
+    alu_native::dim(x.size(1), "K"); alu_native::dim(w.size(0), "N");
+    c10::DeviceGuard guard(x.device());
+    const int K = x.size(1);
+    const int N = w.size(0);
+    TORCH_CHECK(w.size(1) == K, "shape mismatch");
     TORCH_CHECK(K % 8 == 0 && K > 0, "K must be a positive multiple of 8");
     TORCH_CHECK(N > 0, "N must be positive");
 
@@ -145,8 +145,11 @@ torch::Tensor alu_fp16_gemv(torch::Tensor x, torch::Tensor w) {
                 --ksplit;
         }
     }
+    TORCH_CHECK(alu_native::split_ok(K, ksplit), "GEMV split must divide K with eight-element alignment");
+    TORCH_CHECK((int64_t)ksplit * N <= INT_MAX, "GEMV split index range exceeded");
     const int kchunk = K / ksplit;
 
+    torch::Tensor slab; // retain allocation through all dependent launches
     float* slabp = nullptr;
     if (ksplit > 1) {
         const bool capturing = g_capturing.load() == 1;
@@ -155,7 +158,6 @@ torch::Tensor alu_fp16_gemv(torch::Tensor x, torch::Tensor w) {
             const long key = (long)dev | 0x10000000000L |
                              ((long)N << 8) | (long)ksplit;
             auto it = g_immortal.find(key);
-            torch::Tensor slab;
             if (it != g_immortal.end()) {
                 slab = it->second;
             } else {
@@ -165,7 +167,7 @@ torch::Tensor alu_fp16_gemv(torch::Tensor x, torch::Tensor w) {
             }
             slabp = slab.data_ptr<float>();
         } else {
-            auto slab = torch::zeros({(long)ksplit, N}, torch::TensorOptions()
+            slab = torch::zeros({(long)ksplit, N}, torch::TensorOptions()
                 .dtype(torch::kFloat32).device(torch::kCUDA, dev));
             slabp = slab.data_ptr<float>();
         }
@@ -177,11 +179,13 @@ torch::Tensor alu_fp16_gemv(torch::Tensor x, torch::Tensor w) {
         reinterpret_cast<const __half*>(x.data_ptr()),
         reinterpret_cast<const __half*>(w.data_ptr()),
         reinterpret_cast<__half*>(out.data_ptr()), slabp,
-        K, kchunk, ksplit);
+        N, K, kchunk, ksplit);
+    alu_native::launch_check("GEMV launch");
     if (ksplit > 1) {
         const int rb = 256;
         alu_fp16_gemv_reduce<<<(N + rb - 1) / rb, rb, 0, stream>>>(
             slabp, reinterpret_cast<__half*>(out.data_ptr()), N, ksplit);
+        alu_native::launch_check("GEMV split reduction");
     }
     return out;
 }
@@ -313,16 +317,18 @@ __global__ void alu_ba_gemv_reduce(
 torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w, torch::Tensor bias) {
     const bool has_bias = bias.defined() && bias.numel() > 0;
     const bool elig =
+        x.is_cuda() && w.device() == x.device() &&
         x.dtype() == torch::kFloat16 && w.dtype() == torch::kFloat16 &&
         x.dim() == 2 && w.dim() == 2 &&
         x.is_contiguous() && w.is_contiguous() &&
-        (int)w.size(1) == (int)x.size(1) &&
-        (int)w.size(0) >= 1 && (int)w.size(0) <= 128 &&
-        (int)x.size(1) % 8 == 0 && (int)x.size(1) > 0 && (int)x.size(1) <= 16384 &&
-        (int)x.size(0) >= 1 && (int)x.size(0) <= 1024 &&
-        (!has_bias || (bias.dtype() == torch::kFloat16 &&
+        alu_native::aligned(x) && alu_native::aligned(w) &&
+        w.size(1) == x.size(1) &&
+        w.size(0) >= 1 && w.size(0) <= 128 &&
+        x.size(1) % 8 == 0 && x.size(1) > 0 && x.size(1) <= 16384 &&
+        x.size(0) >= 1 && x.size(0) <= 1024 &&
+        (!has_bias || (bias.device() == x.device() && bias.dtype() == torch::kFloat16 &&
                        bias.is_contiguous() &&
-                       (int)bias.numel() == (int)w.size(0)));
+                       (int)bias.numel() == w.size(0)));
     if (!elig) {
         // Stock-equivalent path (what the unquantized linear would do).
         // The model contract guarantees x.dtype() == w.dtype() (both come
@@ -336,9 +342,10 @@ torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w, torch::Tensor bias) {
         return at::mm(x, w.t());
     }
 
-    const int M = (int)x.size(0);
-    const int N = (int)w.size(0);
-    const int K = (int)x.size(1);
+    c10::DeviceGuard guard(x.device());
+    const int M = x.size(0);
+    const int N = w.size(0);
+    const int K = x.size(1);
     auto stream = at::cuda::getCurrentCUDAStream().stream();
     const int dev = x.get_device();
     auto out = torch::empty({(long)M, (long)N}, torch::TensorOptions()
@@ -363,8 +370,11 @@ torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w, torch::Tensor bias) {
                 --ksplit;
         }
     }
+    TORCH_CHECK(alu_native::split_ok(K, ksplit), "GEMV split must divide K with eight-element alignment");
+    TORCH_CHECK((int64_t)ksplit * N <= INT_MAX, "GEMV split index range exceeded");
     const int kchunk = K / ksplit;
 
+    torch::Tensor slab; // retain allocation through all dependent launches
     float* slabp = nullptr;
     if (ksplit > 1) {
         const bool capturing = g_capturing.load() == 1;
@@ -373,7 +383,6 @@ torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w, torch::Tensor bias) {
                              ((long)N << 32) | ((long)ksplit << 24) |
                              (long)M;
             auto it = g_immortal.find(key);
-            torch::Tensor slab;
             if (it != g_immortal.end()) {
                 slab = it->second;
             } else {
@@ -384,7 +393,7 @@ torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w, torch::Tensor bias) {
             }
             slabp = slab.data_ptr<float>();
         } else {
-            auto slab = torch::zeros({(long)M, (long)ksplit, (long)N},
+            slab = torch::zeros({(long)M, (long)ksplit, (long)N},
                 torch::TensorOptions()
                     .dtype(torch::kFloat32).device(torch::kCUDA, dev));
             slabp = slab.data_ptr<float>();
@@ -397,12 +406,14 @@ torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w, torch::Tensor bias) {
         reinterpret_cast<const __half*>(w.data_ptr()),
         reinterpret_cast<__half*>(out.data_ptr()), slabp, bp,
         N, K, kchunk, ksplit);
+    alu_native::launch_check("BA GEMV launch");
     if (ksplit > 1) {
         const int total = M * N;
         const int rb = 256;
         alu_ba_gemv_reduce<<<(total + rb - 1) / rb, rb, 0, stream>>>(
             slabp, reinterpret_cast<__half*>(out.data_ptr()), bp,
             M, N, ksplit);
+        alu_native::launch_check("BA GEMV split reduction");
     }
     return out;
 }

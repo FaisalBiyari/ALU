@@ -18,6 +18,7 @@
 // Shape-generic (any H%8==0, any row count) so the GENERAL wheel covers every
 // model's hidden size.
 #include <torch/extension.h>
+#include "csrc/alu_native_checks.hpp"
 #include <ATen/hip/HIPContext.h>
 #include <c10/hip/HIPStream.h>
 #include <hip/hip_runtime.h>
@@ -134,15 +135,20 @@ static inline void launch(NormParams p, hipStream_t st) {
 namespace {
 at::Tensor rmsnorm_impl(at::Tensor x, at::Tensor weight, at::Tensor residual,
                         double eps, bool has_residual) {
-    TORCH_CHECK(x.is_cuda() && weight.is_cuda(), "fusednorm requires HIP tensors");
-    TORCH_CHECK(x.scalar_type() == at::kHalf && weight.scalar_type() == at::kHalf,
-                "fusednorm is fp16 io");
-    TORCH_CHECK(x.dim() == 2 && x.stride(1) == 1, "x must be [R,H] row-major contiguous");
+    alu_native::packed(x, x, at::kHalf, "x");
+    alu_native::packed(weight, x, at::kHalf, "weight");
+    TORCH_CHECK(x.dim() == 2, "x must be [R,H]");
+    alu_native::epsilon(eps);
+    c10::DeviceGuard guard(x.device());
     const long R = x.size(0), H = x.size(1);
+    alu_native::dim(H, "H");
+    TORCH_CHECK(R >= 0 && R <= INT_MAX / 4, "R out of range");
     TORCH_CHECK(weight.dim() == 1 && weight.size(0) == H, "weight must be [H]");
     TORCH_CHECK(H % 8 == 0, "H must be a multiple of 8");
-    if (has_residual)
-        TORCH_CHECK(residual.size(0) == R && residual.size(1) == H, "residual shape mismatch");
+    if (has_residual) {
+        alu_native::packed(residual, x, at::kHalf, "residual");
+        TORCH_CHECK(residual.sizes() == x.sizes(), "residual shape mismatch");
+    }
 
     auto stream = at::cuda::getCurrentCUDAStream((c10::DeviceIndex)at::cuda::current_device()).stream();
     auto normed = at::empty({R, H}, x.options());
@@ -153,19 +159,26 @@ at::Tensor rmsnorm_impl(at::Tensor x, at::Tensor weight, at::Tensor residual,
     p.normed = (_Float16*)normed.data_ptr();
     p.residual_out = nullptr;
     p.R = (int)R; p.H = (int)H; p.eps = (float)eps; p.has_residual = has_residual ? 1 : 0;
-    alu::launch(p, stream);
-    (void)hipGetLastError();
+    if (R != 0) {
+        alu::launch(p, stream);
+        alu_native::launch_check("RMSNorm launch");
+    }
     return normed;
 }
 
 std::tuple<at::Tensor, at::Tensor> fused_add_rmsnorm_impl(at::Tensor x, at::Tensor residual,
                                                           at::Tensor weight, double eps) {
-    TORCH_CHECK(x.is_cuda() && weight.is_cuda() && residual.is_cuda(), "fusednorm requires HIP tensors");
-    TORCH_CHECK(x.scalar_type() == at::kHalf, "fusednorm is fp16 io");
-    TORCH_CHECK(x.dim() == 2 && x.stride(1) == 1, "x must be [R,H] row-major contiguous");
+    alu_native::packed(x, x, at::kHalf, "x");
+    alu_native::packed(weight, x, at::kHalf, "weight");
+    alu_native::packed(residual, x, at::kHalf, "residual");
+    TORCH_CHECK(x.dim() == 2, "x must be [R,H]");
+    alu_native::epsilon(eps);
+    c10::DeviceGuard guard(x.device());
     const long R = x.size(0), H = x.size(1);
+    alu_native::dim(H, "H");
+    TORCH_CHECK(R >= 0 && R <= INT_MAX / 4, "R out of range");
     TORCH_CHECK(weight.dim() == 1 && weight.size(0) == H, "weight must be [H]");
-    TORCH_CHECK(residual.size(0) == R && residual.size(1) == H, "residual shape mismatch");
+    TORCH_CHECK(residual.sizes() == x.sizes(), "residual shape mismatch");
     TORCH_CHECK(H % 8 == 0, "H must be a multiple of 8");
 
     auto stream = at::cuda::getCurrentCUDAStream((c10::DeviceIndex)at::cuda::current_device()).stream();
@@ -177,9 +190,11 @@ std::tuple<at::Tensor, at::Tensor> fused_add_rmsnorm_impl(at::Tensor x, at::Tens
     p.weight = (const _Float16*)weight.data_ptr();
     p.normed = (_Float16*)normed.data_ptr();
     p.residual_out = (_Float16*)resout.data_ptr();
-    p.R = (int)R; p.H = (int)H; p.eps = 1e-6f; p.has_residual = 1;
-    alu::launch(p, stream);
-    (void)hipGetLastError();
+    p.R = (int)R; p.H = (int)H; p.eps = static_cast<float>(eps); p.has_residual = 1;
+    if (R != 0) {
+        alu::launch(p, stream);
+        alu_native::launch_check("RMSNorm launch");
+    }
     return {normed, resout};
 }
 } // anon

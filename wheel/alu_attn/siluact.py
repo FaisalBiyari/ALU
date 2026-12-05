@@ -52,7 +52,7 @@ def _gate_ok(x: torch.Tensor) -> bool:
     NB: x.is_cuda is a *property* in this ROCm torch build -> device.type."""
     if x.dtype != torch.float16 or x.device.type != "cuda":
         return False
-    if x.dim() not in (2, 3) or not x.is_contiguous():
+    if x.dim() not in (2, 3) or not x.is_contiguous() or x.data_ptr() % 16:
         return False
     return x.shape[-1] % 16 == 0 and x.shape[-1] >= 16
 

@@ -3,6 +3,7 @@
 // Drop-in for the Triton chunk_gated_delta_rule_fwd_h kernel (packed-B, fp16,
 // natural-log g). Launches gdn_prefill_k64_v3 (VS=32, 48 WGs @B=1).
 #include <torch/extension.h>
+#include "alu_native_checks.hpp"
 #include <c10/core/DeviceGuard.h>
 #include "../kernels/gdn_prefill_v3.hip"
 extern "C" void* alu_current_stream(long long dev);
@@ -37,6 +38,9 @@ std::vector<torch::Tensor> gdn_prefill(
     TORCH_CHECK(h.dim()==5 && v_new.dim()==4, "h must be [B,NT,H,V,K], v_new [B,T,H,V]");
     TORCH_CHECK(w.size(0)==B && w.size(1)==T && w.size(2)==H && w.size(3)==K &&
                 u.size(0)==B && u.size(1)==T, "gdn_prefill: w/u shape mismatch");
+    alu_native::dim(T, "T"); alu_native::dim(B, "B");
+    alu_native::dim(H, "H"); alu_native::dim(Hg, "Hg");
+    TORCH_CHECK(B*H <= 65535, "GDN prefill grid out of range");
     const int64_t NT=(T+63)/64;
     TORCH_CHECK(h.size(0)==B && h.size(1)==NT && h.size(2)==H && h.size(3)==V && h.size(4)==K &&
                 v_new.sizes()==u.sizes(), "gdn_prefill: output shape mismatch");
@@ -59,5 +63,6 @@ std::vector<torch::Tensor> gdn_prefill(
     p.ht=ht.has_value()?reinterpret_cast<float*>(ht->data_ptr()):nullptr;
     p.B=(int)B; p.T=(int)T; p.H=(int)H; p.Hg=(int)Hg; p.K=(int)K; p.V=(int)V; p.BT=64;
     gdn_prefill_v3_launch(p, alu_current_stream((long long)k.get_device()));
+    alu_native::launch_check("GDN prefill launch");
     return {h, v_new};
 }

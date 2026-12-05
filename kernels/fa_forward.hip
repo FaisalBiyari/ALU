@@ -22,6 +22,7 @@
 // fp32 path uses a separate kernel (fa_forward_fp32) below, correctness 1e-5 (fdot2 is fp16 only).
 // Build and run: bash tools/build_kernel_gates.sh
 #include "fa_common.hpp"
+#include <stdexcept>
 
 // ---- tensor strides (dim contiguous, stride_d=1) ----
 struct Strides { long long b,h,s; };   // batch, head, seq (in elements)
@@ -1255,7 +1256,7 @@ extern "C" void fa_forward_launch(FwdParams p, int dtype, hipStream_t st){
            Q resident (full 512), K/V streamed in 256-dim chunks, score accumulated across
            chunks, one full softmax, output accumulated. BR=32, BC=32, LDS 50KB. */ \
         case 512:launch_d512<DTt>(p,st);break; \
-        default: printf("fa_forward: head_dim=%d not instantiated\n",p.HD); abort(); } }while(0)
+        default: throw std::runtime_error("ALU attention: unsupported native launch configuration"); } }while(0)
     if(dtype==FA_F16){ BYHD(DT_F16); }
     else if(dtype==FA_BF16){ BYHD(DT_BF16); }
     else { // fp32 (1e-5 correctness; small tiles to fit float LDS)
@@ -1267,7 +1268,7 @@ extern "C" void fa_forward_launch(FwdParams p, int dtype, hipStream_t st){
             case 192:DISP32(192);break; case 224:DISP32(224);break; case 256:DISP32(256);break;
             case 512: do{ if(p.causal) fa_forward_fp32_d512_k<true ><<<dim3((p.SQ+15)/16,p.NH,p.batch),256,0,st>>>(p); \
                               else      fa_forward_fp32_d512_k<false><<<dim3((p.SQ+15)/16,p.NH,p.batch),256,0,st>>>(p); }while(0);break;
-            default: printf("fa_forward fp32: head_dim=%d not instantiated\n",p.HD); abort(); }
+            default: throw std::runtime_error("ALU attention: unsupported native launch configuration"); }
         #undef DISP32
     }
     #undef BYHD

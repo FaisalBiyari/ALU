@@ -28,11 +28,11 @@ __global__ void __launch_bounds__(256) mM_ksplit(ParamsM p) {
     const int r_in_b = wave / P;
     const int s      = wave % P;
     const int n      = blockIdx.x * RPB + r_in_b;
-    if (n >= p.N) return;
+    const bool active = n < p.N;
     const int K = p.K, ks = K / P, rounds = ks / KSTEP, rtail = ks - rounds*KSTEP;
-    const _Float16* Wbase = p.W + (size_t)n*K + s*ks + lane*LPE;
+    const _Float16* Wbase = p.W + (size_t)(active ? n : 0)*K + s*ks + lane*LPE;
     float acc[M] = {0};
-    for (int r = 0; r < rounds; ++r) {
+    for (int r = 0; active && r < rounds; ++r) {
         const uint4 wv = reinterpret_cast<const uint4*>(Wbase + (size_t)r*KSTEP)[0];
         const _Float16* wh = reinterpret_cast<const _Float16*>(&wv);
 #pragma unroll
@@ -44,7 +44,7 @@ __global__ void __launch_bounds__(256) mM_ksplit(ParamsM p) {
             for (int j = 0; j < LPE; ++j) acc[m] += (float)wh[j]*(float)xh[j];
         }
     }
-    if (rtail > 0)
+    if (active && rtail > 0)
         for (int j = 0; j < LPE; ++j) {
             int c = s*ks + rounds*KSTEP + lane*LPE + j;
             if (c < (s+1)*ks && c < K)
@@ -56,7 +56,7 @@ __global__ void __launch_bounds__(256) mM_ksplit(ParamsM p) {
         for (int sh = 16; sh > 0; sh >>= 1) acc[m] += __shfl_xor_sync(0xffffffffffffffffull, acc[m], sh);
     if (lane == 0) for (int m = 0; m < M; ++m) part[m][r_in_b][s] = acc[m];
     __syncthreads();
-    if (s == 0) {
+    if (active && s == 0) {
 #pragma unroll
         for (int m = 0; m < M; ++m) {
             float a = (lane < P) ? part[m][r_in_b][lane] : 0.f;

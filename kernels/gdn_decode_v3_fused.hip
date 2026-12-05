@@ -37,6 +37,7 @@
 // hipMemsetAsync before each launch.
 
 #include "fa_common.hpp"
+#include "../csrc/alu_native_checks.hpp"
 
 struct GdnDecFusedParams {
     const _Float16* mixed_qkv;   // [B, D] RAW (pre-conv) q|k|v
@@ -56,6 +57,7 @@ struct GdnDecFusedParams {
     int             H, HV, K, V, B;
     float           scale;
     int             null_block_id;
+    int             state_slots;
     long            stride_mixed;     // token stride of raw mixed_qkv
     long            stride_a, stride_b, stride_out, stride_slot;
     long            stride_convslot;  // conv_state slot stride (elements)
@@ -89,6 +91,11 @@ void gdn_dec_fused(GdnDecFusedParams p)
     const int slot  = p.ssm_idx[i_tok];
     const int cslot = p.conv_idx[i_tok];
     const bool valid = (slot > p.null_block_id);
+    // Uniform per workgroup; fail asynchronously before forming an invalid state address.
+    if (valid && (slot >= p.state_slots || cslot <= p.null_block_id || cslot >= p.state_slots)) {
+        __builtin_trap();
+        return;
+    }
 
     const int Qbase = 0, Kbase = H*K, Vbase = 2*H*K;
     const bool owner = (hv == i_h*VPH) && (vs == 0);  // sole q/k conv+shift
@@ -240,7 +247,7 @@ void gdn_dec_fused(GdnDecFusedParams p)
 static inline void gdn_dec_fused_launch(GdnDecFusedParams p, void* stream){
     constexpr int V = 128, NVS = V/16;
     if(p.barrier)
-        (void)hipMemsetAsync(p.barrier, 0, (size_t)p.B*p.H*sizeof(int), (hipStream_t)stream);
+        alu_native::hip_check(hipMemsetAsync(p.barrier, 0, (size_t)p.B*p.H*sizeof(int), (hipStream_t)stream), "GDN fused barrier memset");
     dim3 grid((unsigned)(p.B * p.HV * NVS)), block(256);
     gdn_dec_fused<DT_F16><<<grid, block, 0, (hipStream_t)stream>>>(p);
 }

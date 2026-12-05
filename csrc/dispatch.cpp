@@ -5,6 +5,7 @@
 // Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 #include "alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
 #include "alu_env.hpp"
+#include "alu_native_limits.hpp"
 // dispatch.cpp — host-side torch wrapper around the HIP kernels: fa_forward_launch for forward and
 // alu_attn_backward_launch for backward. Exposes torch.ops.alu_attn.{fwd,bwd}. ROCm intentionally
 // uses the CUDA dispatch key for HIP tensors in torch; this is standard behavior, not a workaround.
@@ -40,6 +41,54 @@ static void check_attention_precision(const torch::Tensor& q, const torch::Tenso
                 name, " has incompatible dtype");
 }
 
+static bool supported_forward_dim(int64_t d) {
+    return d==16 || d==32 || d==48 || d==64 || d==80 || d==96 ||
+           d==112 || d==128 || d==160 || d==192 || d==224 || d==256 || d==512;
+}
+static void attention_layout(const torch::Tensor& t) {
+    TORCH_CHECK(t.stride(-1)==1, "attention head dimension must have stride 1");
+    for (int i=0; i<t.dim(); ++i)
+        TORCH_CHECK(alu_native::positive_dim(t.size(i)) && t.stride(i)>0,
+                    "attention dimension or stride out of range");
+}
+static void attention_dense(const torch::Tensor& q, const torch::Tensor& k,
+                            const torch::Tensor& v) {
+    TORCH_CHECK(q.dim()==4 && k.dim()==4 && v.dim()==4, "expected [B,H,S,D]");
+    attention_layout(q); attention_layout(k); attention_layout(v);
+    TORCH_CHECK(q.size(0)==k.size(0) && k.sizes()==v.sizes() &&
+                q.size(3)==k.size(3) && supported_forward_dim(q.size(3)) &&
+                q.size(1)<=65535 && k.size(1)<=65535 && q.size(0)<=65535 &&
+                q.size(1)%k.size(1)==0, "unsupported dense attention shape");
+}
+static void attention_options(double scale, double softcap, double dropout,
+                              int64_t left, int64_t right, int64_t chunk) {
+    TORCH_CHECK(std::isfinite(scale) && std::isfinite(static_cast<float>(scale)) &&
+                std::isfinite(softcap) && std::isfinite(static_cast<float>(softcap)) &&
+                softcap>=0 && std::isfinite(dropout) && dropout>=0 && dropout<1 &&
+                static_cast<float>(dropout)<1,
+                "invalid attention scale, softcap or dropout");
+    TORCH_CHECK(left>=-1 && right>=-1 && left<=INT_MAX/4 && right<=INT_MAX/4 &&
+                chunk>=0 && chunk<=INT_MAX/4, "invalid attention window or chunk");
+}
+static void attention_alibi(const c10::optional<torch::Tensor>& alibi,
+                            const torch::Tensor& q, int64_t heads) {
+    if (alibi) {
+        check_attention_precision(q,*alibi,"alibi",true);
+        TORCH_CHECK(alibi->dim()==1 && alibi->numel()==heads && alibi->is_contiguous(),
+                    "ALiBi must be contiguous [Hq]");
+    }
+}
+static void attention_index(const torch::Tensor& t, const torch::Tensor& q,
+                            int64_t n, const char* name) {
+    TORCH_CHECK(t.device()==q.device() && t.scalar_type()==torch::kInt32 &&
+                t.dim()==1 && t.numel()==n && t.is_contiguous(),
+                name, ": expected contiguous same-device int32 vector");
+}
+static void attention_launch_check(const char* name) {
+    const int error=alu_last_launch_error();
+    TORCH_CHECK(error==0, name, ": HIP launch error ", error);
+}
+
 static int bf16_shift(const torch::Tensor& t, int dt){
     if (dt!=1) return 0;
     float m = t.abs().max().item<float>();
@@ -64,7 +113,9 @@ static std::vector<torch::Tensor> fwd(
     check_attention_precision(q,k,"key"); check_attention_precision(q,v,"value");
     if(alibi.has_value()) check_attention_precision(q,*alibi,"alibi",true);
     c10::DeviceGuard device_guard(q.device());
-    TORCH_CHECK(q.dim()==4 && k.dim()==4 && v.dim()==4, "expected [B,H,S,D]");
+    attention_dense(q,k,v);
+    attention_options(scale,softcap,dropout_p,win_left,win_right,attn_chunk);
+    attention_alibi(alibi,q,q.size(1));
     const int B=q.size(0), Hq=q.size(1), SQ=q.size(2), D=q.size(3);
     const int Hk=k.size(1), SK=k.size(2);
     TORCH_CHECK(Hk>0 && Hq%Hk==0, "Hq must be divisible by positive Hk (GQA)");
@@ -77,7 +128,8 @@ static std::vector<torch::Tensor> fwd(
     if (out_opt.has_value()) {
         TORCH_CHECK(out.sizes()==q.sizes(), "out must have q shape [B,H,SQ,D]");
         check_attention_precision(q,out,"output");
-        TORCH_CHECK(out.stride(3)==1, "out: the last dimension must be contiguous");
+        attention_layout(out);
+        TORCH_CHECK(!out.is_alias_of(q) && !out.is_alias_of(k) && !out.is_alias_of(v), "attention output must not alias inputs");
     }
     auto lse = torch::empty({B,Hq,SQ}, q.options().dtype(torch::kFloat32));
     const float* al = alibi.has_value() ? alibi->data_ptr<float>() : nullptr;
@@ -101,6 +153,7 @@ static std::vector<torch::Tensor> fwd(
         p.cu_q=nullptr; p.cu_k=nullptr; p.batch=1;
         p.attn_chunk=(int)attn_chunk; p.seqused_q=nullptr; p.seqused_k=nullptr;
         fa_forward_launch(p, dt, st);
+        attention_launch_check("attention forward");
     }
     return {out, lse};
 }
@@ -116,8 +169,14 @@ static std::vector<torch::Tensor> bwd(
     check_attention_precision(q,dout,"output gradient"); check_attention_precision(q,out,"output");
     check_attention_precision(q,lse,"LSE",true);
     if(alibi.has_value()) check_attention_precision(q,*alibi,"alibi",true);
-    TORCH_CHECK(q.dim()==4 && k.dim()==4 && v.dim()==4, "expected [B,H,S,D]");
-    TORCH_CHECK(k.size(1)>0 && q.size(1)%k.size(1)==0, "invalid GQA head counts");
+    attention_dense(q,k,v);
+    attention_options(scale,softcap,dropout_p,win_left,win_right,0);
+    attention_alibi(alibi,q,q.size(1));
+    TORCH_CHECK(q.size(3)<=256, "unsupported backward head dimension");
+    TORCH_CHECK(out.sizes()==q.sizes() && dout.sizes()==q.sizes(), "attention backward output shape mismatch");
+    attention_layout(out); attention_layout(dout);
+    TORCH_CHECK(lse.dim()==3 && lse.size(0)==q.size(0) && lse.size(1)==q.size(1) &&
+                lse.size(2)==q.size(2) && lse.is_contiguous(), "attention backward LSE must be contiguous [B,Hq,SQ]");
     c10::DeviceGuard device_guard(q.device());
     const int B=q.size(0), Hq=q.size(1), SQ=q.size(2), D=q.size(3);
     const int Hk=k.size(1), SK=k.size(2);
@@ -145,6 +204,7 @@ static std::vector<torch::Tensor> bwd(
             TORCH_CHECK(shift>=-126 && shift<=126, "BF16 backward scaling exceeds safe FP32 exponent range");
     }
     alu_attn_backward_launch(pr, dt, st);
+    attention_launch_check("attention backward");
     return {dq, dk, dv};
 }
 
@@ -166,6 +226,18 @@ static torch::Tensor fwd_varlen(
     c10::DeviceGuard device_guard(q.device());
     TORCH_CHECK(q.dim()==3 && k.dim()==3 && v.dim()==3, "varlen expects [total, H, D]");
     TORCH_CHECK(q.is_contiguous() && k.is_contiguous() && v.is_contiguous(), "varlen assumes contiguous q/k/v storage");
+    attention_layout(q); attention_layout(k); attention_layout(v);
+    TORCH_CHECK(k.sizes()==v.sizes() && q.size(2)==k.size(2) && supported_forward_dim(q.size(2)) &&
+                q.size(1)<=65535 && k.size(1)<=65535, "unsupported varlen attention shape");
+    attention_options(scale,softcap,dropout_p,win_left,win_right,attn_chunk);
+    attention_alibi(alibi,q,q.size(1));
+    TORCH_CHECK(alu_native::positive_dim(max_sq) && alu_native::positive_dim(max_sk) &&
+                max_sq<=q.size(0) && max_sk<=k.size(0), "varlen maximum lengths out of range");
+    TORCH_CHECK(cu_q.numel()>=2 && cu_q.numel()<=65536, "varlen batch out of range");
+    attention_index(cu_q,q,cu_q.numel(),"cu_q");
+    attention_index(cu_k,q,cu_q.numel(),"cu_k");
+    if (seqused_q) attention_index(*seqused_q,q,cu_q.numel()-1,"seqused_q");
+    if (seqused_k) attention_index(*seqused_k,q,cu_q.numel()-1,"seqused_k");
     const int Hq=q.size(1), D=q.size(2), Hk=k.size(1);
     TORCH_CHECK(Hk>0 && Hq%Hk==0, "Hq must be divisible by positive Hk (GQA)");
     const int dt = dt_of(q);
@@ -196,6 +268,7 @@ static torch::Tensor fwd_varlen(
     p.seqused_q = seqused_q.has_value() ? seqused_q->data_ptr<int>() : nullptr;
     p.seqused_k = seqused_k.has_value() ? seqused_k->data_ptr<int>() : nullptr;
     fa_forward_launch(p, dt, cur_stream(q));
+    attention_launch_check("attention varlen forward");
     return out;
 }
 

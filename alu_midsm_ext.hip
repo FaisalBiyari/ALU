@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// alu_midsm_ext.hip — pybind for the M=2..24 weight-stationary GEMM (alu_midsm.hip).
+// alu_midsm_ext.hip — pybind for the M=13..24 weight-stationary GEMM (alu_midsm.hip).
 #include "alu_midsm.hip"
 #include <torch/extension.h>
+#include "csrc/alu_native_checks.hpp"
 #include <ATen/hip/HIPContext.h>
 
 at::Tensor midsm_mm(at::Tensor W, at::Tensor X, int64_t M, int64_t N, int64_t K, int64_t P) {
-    TORCH_CHECK(W.dtype() == at::kHalf && X.dtype() == at::kHalf, "fp16 only");
+    alu_native::gemm(W, X, M, N, K, P, 13, 24);
+    c10::DeviceGuard guard(W.device());
     auto out = at::empty({M, N}, W.options());
-    if (M <= 0 || N <= 0 || K <= 0) return out;
-    if (M < 2 || M > 24) { TORCH_CHECK(false, "midsm: M must be 2..24 (got ", M, ")"); }
     alu::ParamsM p;
     p.W = (const _Float16*)W.data_ptr();
     p.x = (const _Float16*)X.data_ptr();
@@ -21,8 +21,9 @@ at::Tensor midsm_mm(at::Tensor W, at::Tensor X, int64_t M, int64_t N, int64_t K,
         case 4: alu::run_midsm<4>(M, p, st); break;
         default: TORCH_CHECK(false, "P must be 1,2,4");
     }
+    alu_native::launch_check("midsm launch");
     return out;
 }
 PYBIND11_MODULE(midsm_ext, m) {
-    m.def("midsm_mm", &midsm_mm, "weight-stationary skinny GEMM, M in 2..24, P in 1,2,4");
+    m.def("midsm_mm", &midsm_mm, "weight-stationary skinny GEMM, M in 13..24, P in 1,2,4");
 }

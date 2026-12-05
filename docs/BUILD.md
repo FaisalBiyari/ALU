@@ -113,6 +113,9 @@ registers that operator at runtime when the native backend is available.
 
 ## Validation and release limitations
 
+See [native validation and launch errors](NATIVE_VALIDATION.md) for the native
+metadata checks, checked tuning parameters, and opt-in GPU regression tests.
+
 CPU-only checks:
 
 ```bash

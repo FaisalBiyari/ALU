@@ -44,6 +44,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <torch/extension.h>
+#include "csrc/alu_native_checks.hpp"
 #include <c10/core/DeviceGuard.h>
 #include <ATen/ATen.h>
 #include <c10/hip/HIPStream.h>
@@ -258,6 +259,9 @@ static void gdn_fwd_h(torch::Tensor k, torch::Tensor w, torch::Tensor u,
     TORCH_CHECK(k.dim() == 3 && w.dim() == 3 && u.dim() == 3 && h.dim() == 4 && vn.dim() == 3,
                 "GDN fwd_h tensor ranks mismatch");
     c10::DeviceGuard guard(k.device());
+    alu_native::dim(k.size(0), "T"); alu_native::dim(k.size(1), "Hk");
+    alu_native::dim(u.size(1), "Hv");
+    TORCH_CHECK(u.size(1)<=65535, "GDN fwd_h grid out of range");
     int T  = k.size(0);
     int Hk = k.size(1);
     int Hv = u.size(1);
@@ -283,6 +287,7 @@ static void gdn_fwd_h(torch::Tensor k, torch::Tensor w, torch::Tensor u,
         (const _Float16*)k.data_ptr(), (const _Float16*)w.data_ptr(),
         (const _Float16*)u.data_ptr(), g.data_ptr<float>(), h0p,
         (_Float16*)h.data_ptr(), (_Float16*)vn.data_ptr(), htp, T, Hv, Hk);
+    alu_native::launch_check("GDN fwd_h launch");
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {

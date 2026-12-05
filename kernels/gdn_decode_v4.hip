@@ -37,6 +37,11 @@ void gdn_dec_v4(GdnDecParams p)
     const int row   = vs * 16 + rr;
     const int slot  = p.ssm_idx[i_tok];
     const bool valid = (slot > p.null_block_id);
+    // Uniform per workgroup; fail asynchronously before forming an invalid state address.
+    if (valid && (slot >= p.state_slots)) {
+        __builtin_trap();
+        return;
+    }
     if(!valid){
         if((t & 15) == 0)
             p.out[(size_t)i_tok*p.stride_out + (size_t)hv*V + row] = (T)0.0f;

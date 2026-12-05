@@ -49,12 +49,14 @@ std::vector<torch::Tensor> gdn_dec(
     p.ssm_state = ssm_state.data_ptr<float>();
     p.ssm_idx = ssm_idx.data_ptr<int>();
     p.H=(int)H; p.HV=(int)HV; p.K=(int)K; p.V=(int)V; p.B=(int)B;
-    p.scale=(float)scale; p.null_block_id=0;
+    TORCH_CHECK(std::isfinite(scale) && std::isfinite(static_cast<float>(scale)), "GDN scale must be finite");
+    p.scale=(float)scale; p.null_block_id=0; p.state_slots=(int)ssm_state.size(0);
     p.stride_mixed=(long)mixed_qkv.stride(0);
     p.stride_a=(long)a.stride(0);
     p.stride_b=(long)b.stride(0);
     p.stride_out=(long)out.stride(0);
     p.stride_slot=(long)ssm_state.stride(0);
     gdn_dec_launch(p, alu_current_stream((long long)mixed_qkv.get_device()));
+    alu_native::launch_check("gdn_dec_launch");
     return {out, ssm_state};
 }

@@ -67,9 +67,13 @@ def ensure_fusednorm_op() -> bool:
             # NB: x.is_cuda is a *property* (not a method) in this ROCm torch
             # build, so use x.device.type == "cuda" (build-independent).
             if (x.dtype == torch.float16 and weight.dtype == torch.float16
-                    and x.device.type == "cuda" and weight.device.type == "cuda"
-                    and residual.device.type == "cuda"
-                    and x.dim() >= 2 and x.stride(-1) == 1
+                    and residual.dtype == torch.float16
+                    and x.device.type == "cuda" and weight.device == x.device
+                    and residual.device == x.device
+                    and x.dim() >= 2 and x.is_contiguous()
+                    and residual.is_contiguous() and weight.is_contiguous()
+                    and all(t.data_ptr() % 16 == 0 for t in (x, residual, weight))
+                    and x.shape[-1] > 0
                     and residual.shape == x.shape and x.shape[-1] % 8 == 0
                     and weight.shape == (x.shape[-1],)):
                 x2 = x.reshape(-1, x.shape[-1]) if x.dim() > 2 else x

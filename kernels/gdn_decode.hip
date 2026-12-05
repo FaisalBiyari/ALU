@@ -75,6 +75,7 @@ struct GdnDecParams {
     int             B;
     float           scale;
     int             null_block_id;
+    int             state_slots;
     long            stride_mixed;  // token stride of mixed_qkv
     long            stride_a;      // token stride of a
     long            stride_b;      // token stride of b
@@ -112,6 +113,11 @@ void gdn_dec(GdnDecParams p)
     const int row   = vs * 16 + rr;                // global V-row in [0,128)
     const int slot  = p.ssm_idx[i_tok];            // every thread reads (L2-cached)
     const bool valid = (slot > p.null_block_id);
+    // Uniform per workgroup; fail asynchronously before forming an invalid state address.
+    if (valid && (slot >= p.state_slots)) {
+        __builtin_trap();
+        return;
+    }
     if(!valid){
         if((t & 15) == 0)
             p.out[(size_t)i_tok*p.stride_out + (size_t)hv*V + row] = (T)0.0f;

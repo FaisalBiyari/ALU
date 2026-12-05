@@ -669,6 +669,7 @@ __global__ void alu_w4a16_shuffle_kernel(const uint32_t* __restrict__ x,
 // host side: persistent buffers, capture tracking, config selection, ops
 // ===========================================================================
 #include <torch/extension.h>
+#include "csrc/alu_native_checks.hpp"
 #include <ATen/cuda/CUDAContext.h>
 #include <torch/torch.h>
 
@@ -700,8 +701,7 @@ torch::Tensor get_out_buf(int dev, int M, int N, bool capturing) {
 }
 
 int env_int(const char* name, int dflt) {
-    const char* v = getenv(name);
-    return (v && *v) ? atoi(v) : dflt;
+    return alu_native::env_int(name, dflt, 0, 65535);
 }
 
 // GPTQ v1 checkpoints (Qwen3.8-27B-GPTQ-4bit, gptqmodel 6.0.3) store
@@ -748,7 +748,11 @@ DecodeCfg pick_decode(int M, int N, int K) {
                                                  // like 8704/2560/512 need
                                                  // the 512 N-tile)
     if (int t = env_int("ALU_W4A16_DEC_THREADS", 0)) cfg.threads = t;
-    if (int sp = env_int("ALU_W4A16_DEC_SPLIT", 0)) { cfg.split = sp; return cfg; }
+    TORCH_CHECK(cfg.threads == 128 || cfg.threads == 256 || cfg.threads == 512, "ALU_W4A16_DEC_THREADS must be 0,128,256,512");
+    if (int sp = env_int("ALU_W4A16_DEC_SPLIT", 0)) {
+        TORCH_CHECK(sp == 128 || sp == 256 || sp == 512, "ALU_W4A16_DEC_SPLIT must be 0,128,256,512");
+        cfg.split = sp; return cfg;
+    }
     cfg.split = (K >= 17408) || (K == 5120 && N >= 10240 && N <= 12288)
                 ? 512 : 256;
     return cfg;
@@ -758,25 +762,45 @@ PrefillCfg pick_prefill(int M, int N, int K) {
     PrefillCfg cfg;
     cfg.threads = (N % 2048 == 0) ? 512 : (N % 1024 == 0) ? 256 : 128;
     if (int t = env_int("ALU_W4A16_PREF_THREADS", 0)) cfg.threads = t;
+    TORCH_CHECK(cfg.threads == 128 || cfg.threads == 256 || cfg.threads == 512, "ALU_W4A16_PREF_THREADS must be 0,128,256,512");
     cfg.m_tile = 8;   // measured 2026-11-21: mt8 full-unroll 19.7 TF vs
                       // mt16 9.9 TF (LDS-limited occupancy 16 vs 24
                       // waves/CU); mt16 kept in the sweep for tuning
     if (int m = env_int("ALU_W4A16_PREF_MTILE", 0)) cfg.m_tile = m;
     cfg.k_chunk = env_int("ALU_W4A16_PREF_KCHUNK", 512);
-    if (cfg.k_chunk != 512 && cfg.k_chunk != 1024) cfg.k_chunk = 512;
+    TORCH_CHECK(cfg.m_tile == 8 || cfg.m_tile == 16, "ALU_W4A16_PREF_MTILE must be 0,8,16");
+    TORCH_CHECK(cfg.k_chunk == 512 || cfg.k_chunk == 1024, "ALU_W4A16_PREF_KCHUNK must be 512 or 1024");
     long gx = N / (long)(cfg.threads * 4);
     long gy = (M + cfg.m_tile - 1) / cfg.m_tile;
     int auto_split = 1;
     if (gx * gy < 80)
         for (int s = 16; s >= 2; --s)
-            if ((K / s) % 512 == 0 && (K / s) >= 512) { auto_split = s; break; }
+            if (K % s == 0 && (K / s) % 512 == 0 && (K / s) >= 512) { auto_split = s; break; }
     int env_split = env_int("ALU_W4A16_PREF_SPLIT", 0);
     cfg.split = env_split > 0 ? env_split : auto_split;
     return cfg;
 }
 
+static void check_w4a16(const torch::Tensor& x, const torch::Tensor& bqw,
+                         const torch::Tensor& bqs, const torch::Tensor& bsc) {
+    alu_native::packed(x, x, at::kHalf, "x");
+    alu_native::packed(bqw, x, at::kInt, "bqw", 4);
+    alu_native::packed(bqs, x, at::kInt, "bqs", 4);
+    alu_native::packed(bsc, x, at::kHalf, "bsc", 2);
+    TORCH_CHECK(x.dim()==2 && bqw.dim()==2 && bqs.dim()==2 && bsc.dim()==2,
+                "W4A16 requires rank-two packed matrices");
+    const auto M=x.size(0), K=x.size(1), N=bqw.size(1);
+    alu_native::dim(M, "M"); alu_native::dim(K, "K"); alu_native::dim(N, "N");
+    TORCH_CHECK(K%32==0 && N%8==0 && bqw.size(0)==K/8 &&
+                bqs.size(0)==K/32 && bqs.size(1)==N/8 &&
+                bsc.size(0)==K/32 && bsc.size(1)==N, "W4A16 packed shape mismatch");
+    TORCH_CHECK(M*N <= INT_MAX && K*N <= INT_MAX, "W4A16 index range exceeded");
+}
+
 torch::Tensor alu_w4a16_decode(torch::Tensor x, torch::Tensor bqw,
                                torch::Tensor bqs, torch::Tensor bsc, int zero_offset) {
+    check_w4a16(x, bqw, bqs, bsc);
+    c10::DeviceGuard guard(x.device());
     zero_offset = resolve_zero_offset(zero_offset);
     TORCH_CHECK(x.is_contiguous() && x.dtype() == torch::kFloat16,
                 "x: fp16 contiguous [M,K]");
@@ -813,6 +837,7 @@ torch::Tensor alu_w4a16_decode(torch::Tensor x, torch::Tensor bqw,
     // fresh pages (silent pass), NaN garbage when it recycled dirty blocks
     // (context-dependent NaN / illegal access).
     const int n_splits = K / cfg.split;
+    TORCH_CHECK(n_splits <= 65535 && (int64_t)n_splits * M * N <= INT_MAX, "decode split grid/storage exceeds index range");
     torch::Tensor c32;
     float* c32p = nullptr;
     if (cfg.split > 1) {
@@ -865,18 +890,22 @@ torch::Tensor alu_w4a16_decode(torch::Tensor x, torch::Tensor bqw,
                     cfg.m_count, "/", cfg.threads, "/", cfg.split);
     }
 #undef LAUNCH_DEC
+    alu_native::launch_check("W4A16 decode launch");
 
     if (cfg.split > 1) {
         const long mn = (long)M * N;
         const int rb = 256;
         alu_w4a16_reduce_split_kernel<<<(mn + rb - 1) / rb, rb, 0, stream>>>(
             c32p, cp, mn, n_splits);
+        alu_native::launch_check("W4A16 decode reduction");
     }
     return c;
 }
 
 torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
                                 torch::Tensor bqs, torch::Tensor bsc, int zero_offset) {
+    check_w4a16(x, bqw, bqs, bsc);
+    c10::DeviceGuard guard(x.device());
     zero_offset = resolve_zero_offset(zero_offset);
     TORCH_CHECK(x.is_contiguous() && x.dtype() == torch::kFloat16,
                 "x: fp16 contiguous [M,K]");
@@ -895,6 +924,8 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
     TORCH_CHECK(K % cfg.split == 0 && (K / cfg.split) % 32 == 0,
                 "prefill cfg: K/split must be a multiple of the 32-K group");
 
+    TORCH_CHECK(N/(cfg.threads*4) <= 65535 && cfg.split <= 65535 &&
+                (int64_t)cfg.split*M*N <= INT_MAX, "prefill grid/storage exceeds index range");
     const bool capturing = g_capturing.load() == 1;
     auto c = get_out_buf(x.get_device(), M, N, capturing);
     // Split-K: fp32 slab buffer [split, M, N]; every cell written exactly
@@ -941,6 +972,7 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
         const dim3 dgrid((unsigned)((words + 255) / 256));
         alu_w4a16_dequant_kernel<<<dgrid, 256, 0, stream>>>(
             bwq, bqz, bs, (half*)W.data_ptr(), K, N, zero_offset);
+        alu_native::launch_check("W4A16 dequant launch");
         at::mm_out(c, x, W);
         return c;
     }
@@ -958,6 +990,7 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
         dim3 grid(N / 512, (M + 7) / 8);
         alu_w4a16_prefill_v2_kernel<8, false><<<grid, 128, 0, stream>>>(
             a, bwq, bqz, bs, cp, M, N, K, zero_offset);
+        alu_native::launch_check("W4A16 prefill v2 launch");
         return c;
     }
 
@@ -999,19 +1032,22 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
                     cfg.k_chunk);
     }
 #undef LAUNCH_PREF
+    alu_native::launch_check("W4A16 prefill launch");
 
     if (cfg.split > 1) {
         const long mn = (long)M * N;
         const int rb = 256;
         alu_w4a16_reduce_split_kernel<<<(mn + rb - 1) / rb, rb, 0, stream>>>(
             c32p, cp, mn, cfg.split);
+        alu_native::launch_check("W4A16 prefill reduction");
     }
     return c;
 }
 
 torch::Tensor alu_w4a16_shuffle(torch::Tensor x) {
-    TORCH_CHECK(x.dtype() == torch::kInt32 && x.is_contiguous(),
-                "int32 contiguous");
+    alu_native::packed(x, x, at::kInt, "shuffle input", 4);
+    c10::DeviceGuard guard(x.device());
+    TORCH_CHECK(x.numel() <= INT_MAX, "shuffle index range exceeded");
     auto y = torch::empty_like(x);
     long n = x.numel();
     if (n == 0) return y;
@@ -1020,6 +1056,7 @@ torch::Tensor alu_w4a16_shuffle(torch::Tensor x) {
     long blocks = (n + threads - 1) / threads;
     alu_w4a16_shuffle_kernel<<<blocks, threads, 0, stream>>>(
         (const uint32_t*)x.data_ptr(), (uint32_t*)y.data_ptr(), n);
+    alu_native::launch_check("W4A16 shuffle launch");
     return y;
 }
 
@@ -1029,6 +1066,7 @@ torch::Tensor alu_w4a16_shuffle(torch::Tensor x) {
 // so the C++ runtime dispatch is capture-safe.
 torch::Tensor alu_w4a16_gemm(torch::Tensor x, torch::Tensor bqw,
                              torch::Tensor bqs, torch::Tensor bsc, int zero_offset) {
+    TORCH_CHECK(x.dim()==2, "W4A16 expects x[M,K]");
     if (x.size(0) <= 32)
         return alu_w4a16_decode(x, bqw, bqs, bsc, zero_offset);
     return alu_w4a16_prefill(x, bqw, bqs, bsc, zero_offset);

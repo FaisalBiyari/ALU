@@ -25,6 +25,7 @@
 //
 // Build and run: bash tools/build_kernel_gates.sh
 #include "fa_common.hpp"
+#include <stdexcept>
 
 struct Str { long long b, h, s; };      // strides in elements, dim contiguous
 
@@ -409,9 +410,18 @@ static void launch_mode(BwdParams pr, hipStream_t st){
     dim3 pblk(256), pgrid((pr.SQ+255)/256, pr.Hq, pr.B);
     dim3 gK((pr.SK+BK-1)/BK, pr.Hk, pr.B), gQ((pr.SQ+BQ-1)/BQ, pr.Hq, pr.B), blk(256);
     const int s = g_bwd_stage;
-    if (s==0 || s==1) hipLaunchKernelGGL((fa_bwd_preprocess<D,MODE>), pgrid, pblk, 0, st, pr);
-    if (s==0 || s==2) hipLaunchKernelGGL((fa_bwd_dkdv<D,MODE,BQ,BK,OUT,LP,UN,DINT>), gK, blk, 0, st, pr);
-    if (s==0 || s==3) hipLaunchKernelGGL((fa_bwd_dq<D,MODE,BQ,BK,OUT,LP,UN,DINT>),   gQ, blk, 0, st, pr);
+    if (s==0 || s==1) { hipLaunchKernelGGL((fa_bwd_preprocess<D,MODE>), pgrid, pblk, 0, st, pr);
+        auto error = hipGetLastError();
+        if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
+    }
+    if (s==0 || s==2) { hipLaunchKernelGGL((fa_bwd_dkdv<D,MODE,BQ,BK,OUT,LP,UN,DINT>), gK, blk, 0, st, pr);
+        auto error = hipGetLastError();
+        if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
+    }
+    if (s==0 || s==3) { hipLaunchKernelGGL((fa_bwd_dq<D,MODE,BQ,BK,OUT,LP,UN,DINT>),   gQ, blk, 0, st, pr);
+        auto error = hipGetLastError();
+        if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
+    }
 }
 
 // LDS for one variant (bytes): K,V,Q,dO over (D+LP) + P,dS + lse,di
@@ -486,8 +496,7 @@ static void launch_fallback(BwdParams& pr, hipStream_t st){
     if (run_cfg<D,MODE,32,16,6,false,2,0>(pr,st,false)) return;
     if (run_cfg<D,MODE,16,16,6,false,2,0>(pr,st,false)) return;
     if (run_cfg<D,MODE,16,16,0,false,1,0>(pr,st,false)) return;
-    printf("alu_attn backward: head_dim=%d does not fit in LDS under any layout\n", D);
-    abort();
+    throw std::runtime_error("ALU attention: unsupported native launch configuration");
 }
 template<int D>
 static void launch_D(BwdParams pr, int MODE, hipStream_t st){
@@ -500,8 +509,7 @@ static void launch_D(BwdParams pr, int MODE, hipStream_t st){
         // gradcheck bonus. The wrapper catches this case in advance and reports it clearly.
         if (!run_cfg<D,BW_F32,32,16,0,false,4,0>(pr,st,false))
             if (!run_cfg<D,BW_F32,16,16,0,false,2,0>(pr,st,false)) {
-                printf("alu_attn backward fp32: head_dim=%d does not fit in LDS (ceiling 224)\n", D);
-                abort(); }
+                throw std::runtime_error("ALU attention: unsupported native launch configuration"); }
     }
 }
 // whether a variant is viable for the production gate shape (D=128, fp16/bf16)
@@ -522,7 +530,7 @@ extern "C" void alu_attn_backward_launch(BwdParams pr, int MODE, hipStream_t st)
         // This used to have an empty default: at head_dim=256 backward launched NOTHING,
         // and uninitialized dQ/dK/dV escaped. This must not fail silently.
         default:
-            printf("alu_attn backward: head_dim=%d not supported\n", pr.D); abort();
+            throw std::runtime_error("ALU attention: unsupported native launch configuration");
     }
 }
 
