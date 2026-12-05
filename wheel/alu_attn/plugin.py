@@ -211,9 +211,14 @@ def register_alu_plugins() -> None:
     if _env_set("ALU_DISABLE"):
         print("[alu-attn] general plugin OFF (ALU_DISABLE).", flush=True)
         return
+    from alu_attn.hardware import inspect_hardware
+    hardware = inspect_hardware()
+    if not hardware.eligible:
+        print(f"[alu-attn] general plugin OFF: {hardware.reason}", flush=True)
+        return
     # Package discovery is now import-only; register the optional operator at
     # runtime, after the native backend has been checked.
-    if _on_gfx1030():
+    if hardware.eligible:
         from alu_attn.platform import _backend_binary_available
         ok, reason = _backend_binary_available()
         if ok:

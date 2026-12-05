@@ -52,7 +52,7 @@ def register_torch_op():
 def __getattr__(name):
     if name == "_C":
         # PyTorch must be loaded before its linked native extension.
-        import_module("torch")
+        import_module(".hardware", __name__).require_gfx1030()
         return import_module("._C", __name__)
     if name in _FLASH_EXPORTS:
         value = getattr(import_module(".flash_attn_interface", __name__), name)

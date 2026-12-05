@@ -14,28 +14,17 @@ This module holds:
   * the one loud boot capability report,
   * the zero-arg entry-point factory :func:`platform_qualname`.
 
-POLICY (2026-10-20): gfx1030 = full path ON by default; nothing changes
-automatically — only via the ALU_DISABLE / ALU_FORCE env-var families. No
-hardware "step-aside". WHEEL ALWAYS PRECEDES the host tree. If both FORCE and
-DISABLE are set for a component, DISABLE wins (off beats forced on). The wheel
-neither sets nor reads any ``VLLM_ROCM_GFX1030_*`` var (those are reference-stack-only);
-all activation is wired in code here.
-
-Control variables (presence + truthy value = set):
-  OFF family  : ALU_DISABLE (master) + ALU_DISABLE_BACKEND/_QUICK_REDUCE/
-                _CUSTOM_AR/_TRITON_PIN (base) + ALU_DISABLE_GDN_DECODE/
-                _GDN_PREFILL/_GEMM (add-on).
-  ON family   : ALU_FORCE (master)  + ALU_FORCE_BACKEND/_QUICK_REDUCE/
-                _CUSTOM_AR/_TRITON_PIN (base) + ALU_FORCE_GDN_DECODE/
-                _GDN_PREFILL/_GEMM (add-on).
-  ALU_FORCE_* bypasses the gfx1030 gate (forces a path ON on any GPU), but a
-  part whose gfx1030-compiled binary does not exist for the current arch is
-  reported as unavailable and left off (never silent).
+Policy: all visible devices must report gfx1030 on ROCm PyTorch, without
+architecture overrides. ALU_DISABLE and component disables take precedence;
+ALU_FORCE and ALU_FORCE_* cannot override hardware eligibility. Triton tuning
+winners are also architecture-specific. This module does not import vLLM.
 """
 from __future__ import annotations
 
 import logging
 import os
+
+from alu_attn.hardware import inspect_hardware
 
 _logger = logging.getLogger("alu_attn.platform")
 
@@ -54,16 +43,8 @@ _ALU_PLATFORM_QUALNAME = "alu_attn.alu_platform.ALUPlatform"
 # alu-qwen3827; the master ALU_DISABLE/ALU_FORCE gates are shared).
 _BASE_PARTS = ("BACKEND", "QUICK_REDUCE", "CUSTOM_AR", "TRITON_PIN")
 
-# vLLM ABI -> bundled QuickReduce .so filename. The .so is built per vLLM ABI;
-# the ALU engine _C is ABI-stable (no map needed). On no match, QuickReduce is
-# disabled (logged) and everything else stays active.
-_QR_SO_MAP = {
-    "0.34": "qr_gfx1030_vllm034.so",
-    "0.32": "qr_gfx1030_vllm032.so",
-    "0.31": "qr_gfx1030_vllm031.so",
-    "0.30": "qr_gfx1030_vllm030.so",
-    "0.29": "qr_gfx1030_vllm029.so",
-}
+# Only the QuickReduce module present in the development wheel is advertised.
+_QR_SO_MAP = {"0.34": "qr_gfx1030_vllm034.so"}
 
 
 def _env_set(name: str) -> bool:
@@ -75,36 +56,12 @@ def _env_set(name: str) -> bool:
 
 
 def _on_gfx1030():
-    """True (gfx1030), False (known non-gfx1030), None (undetermined).
-
-    Torch-only; never touches vLLM so it is safe at plugin-detection time,
-    before the platform is resolved.
-    """
-    try:
-        import torch
-        if not torch.cuda.is_available():
-            return None
-        props = torch.cuda.get_device_properties(0)
-        arch = getattr(props, "gcnArchName", "") or ""
-        if "gfx1030" in arch:
-            return True
-        cap = torch.cuda.get_device_capability(0)
-        if tuple(int(c) for c in cap) == (10, 3):
-            return True
-        return False
-    except Exception:
-        return None
+    """True only for a fully eligible set of visible ROCm devices."""
+    return inspect_hardware().eligible
 
 
 def _device_arch() -> str:
-    try:
-        import torch
-        if not torch.cuda.is_available():
-            return ""
-        props = torch.cuda.get_device_properties(0)
-        return (getattr(props, "gcnArchName", "") or "").split(":", 1)[0]
-    except Exception:
-        return ""
+    return ", ".join(arch or "unknown" for arch in inspect_hardware().architectures)
 
 
 def _host_vllm_version() -> str:
@@ -126,9 +83,9 @@ def _vllm_abi_key(version: str) -> str:
 
 def _backend_binary_available() -> tuple[bool, str]:
     """Whether the ALU engine _C can be imported AND the arch is gfx1030."""
-    arch = _device_arch()
-    if arch and arch != "gfx1030":
-        return False, f"gfx1030-compiled _C binary; current arch is {arch!r}"
+    hardware = inspect_hardware()
+    if not hardware.eligible:
+        return False, hardware.reason
     try:
         from alu_attn import _C  # noqa: F401
         if int(getattr(_C, "DECODE_ABI_VERSION", 0) or 0) < 3:
@@ -140,6 +97,9 @@ def _backend_binary_available() -> tuple[bool, str]:
 
 def _qr_binary_available() -> tuple[bool, str]:
     """Resolve the bundled QuickReduce .so for the host vLLM ABI."""
+    hardware = inspect_hardware()
+    if not hardware.eligible:
+        return False, hardware.reason
     try:
         import alu_attn
         pkg_dir = os.path.dirname(os.path.abspath(alu_attn.__file__))
@@ -166,16 +126,19 @@ def resolve_capability() -> dict:
     ({"enabled": bool, "reason": str, "source": "wheel"|"n/a"}) plus ``_meta``.
     Pure function of the environment + hardware; safe to call repeatedly.
     """
-    arch = _device_arch()
-    gfx1030 = _on_gfx1030()  # True / False / None
     disable_master = _env_set("ALU_DISABLE")
     force_master = _env_set("ALU_FORCE")
+    hardware = None if disable_master else inspect_hardware()
+    gfx1030 = bool(hardware and hardware.eligible)
+    arch = ", ".join(a or "unknown" for a in hardware.architectures) if hardware else ""
+    hardware_reason = hardware.reason if hardware else "master disabled; hardware not probed"
     vllm_ver = _host_vllm_version()
 
     cap = {
         "_meta": {
             "arch": arch,
             "on_gfx1030": gfx1030,
+            "hardware_reason": hardware_reason,
             "disable_master": disable_master,
             "force_master": force_master,
             "vllm": vllm_ver,
@@ -186,20 +149,14 @@ def resolve_capability() -> dict:
     for part in _BASE_PARTS:
         # POLICY precedence: DISABLE (master or part) beats FORCE (master or part).
         disabled = disable_master or _env_set(f"ALU_DISABLE_{part}")
-        forced = force_master or _env_set(f"ALU_FORCE_{part}")
-        default_on = gfx1030 is True
-
         if disabled:
             cap[part] = {"enabled": False, "reason": "disabled (ALU_DISABLE)", "source": "n/a"}
             continue
-        if not (forced or default_on):
-            # Not forced and not on gfx1030 -> off (the gfx1030 gate).
-            cap[part] = {"enabled": False, "reason": "not gfx1030 and not ALU_FORCE", "source": "n/a"}
+        if not gfx1030:
+            cap[part] = {"enabled": False, "reason": hardware_reason, "source": "n/a"}
             continue
 
-        # Part is requested ON (default-on gfx1030, or forced). Verify the
-        # binary exists for this arch; a forced part with no binary is reported
-        # and left off (never silent, never broken).
+        # gfx1030 is required even for force flags and architecture-specific tuning.
         if part == "BACKEND":
             ok, why = _backend_binary_available()
         elif part == "QUICK_REDUCE":
@@ -209,14 +166,14 @@ def resolve_capability() -> dict:
                 "ok" if gfx1030 is True else "custom AR (XGMI) requires gfx1030"
             )
         elif part == "TRITON_PIN":
-            # Env-only (VLLM_TRITON_FORCE_FIRST_CONFIG); arch-independent.
+            # The static winners and first-config policy are scoped to gfx1030.
             ok, why = True, "ok"
         else:  # pragma: no cover
             ok, why = True, "ok"
 
         cap[part] = {
             "enabled": bool(ok),
-            "reason": why if ok else f"ALU_FORCE_{part} requested but unavailable: {why}",
+            "reason": why if ok else f"{part} unavailable: {why}",
             "source": "wheel" if ok else "n/a",
         }
     return cap
@@ -231,10 +188,11 @@ def _print_report(cap: dict) -> None:
         "=" * 68,
         "[alu-attn] capability report (alu-attn wheel)",
         f"  GPU arch        : {meta['arch'] or 'unknown'} (gfx1030={on1030})",
+        f"  Hardware gate   : {meta['hardware_reason']}",
         f"  host vLLM       : {meta['vllm'] or 'unknown'} (ABI {meta['vllm_abi'] or '?'})",
         f"  platform        : {state}",
         f"  ALU_DISABLE     : {'set' if meta['disable_master'] else 'unset'} (master off)",
-        f"  ALU_FORCE       : {'set' if meta['force_master'] else 'unset'} (master on)",
+        f"  ALU_FORCE       : {'set' if meta['force_master'] else 'unset'} (does not bypass hardware)",
     ]
     for part in _BASE_PARTS:
         e = cap[part]

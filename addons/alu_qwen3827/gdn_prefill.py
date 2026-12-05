@@ -53,19 +53,10 @@ def _base_gdn_prefill_state() -> str:
         import alu_attn  # noqa: F401
     except Exception:  # noqa: BLE001
         return "absent (base alu-attn not installed)"
-    gfx1030 = False
-    try:
-        import torch
-        if torch.cuda.is_available():
-            gfx1030 = torch.cuda.get_device_capability(0) == (10, 3)
-    except Exception:  # noqa: BLE001
-        pass
-    forced = os.environ.get("ALU_FORCE_GDN_PREFILL", "0") not in ("0", "")
-    if not gfx1030 and not forced:
-        return "OFF (not gfx1030, ALU_FORCE_GDN_PREFILL not set)"
-    if not gfx1030 and forced:
-        return "OFF (ALU_FORCE_GDN_PREFILL set but not gfx1030; kernel is " \
-               "gfx1030-compiled)"
+    from alu_attn.hardware import inspect_hardware
+    hardware = inspect_hardware()
+    if not hardware.eligible:
+        return f"OFF ({hardware.reason}; force cannot bypass hardware)"
     try:
         from alu_attn import gdn_fwd_h_ext  # noqa: F401
     except Exception as e:  # noqa: BLE001

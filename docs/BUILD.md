@@ -3,7 +3,7 @@
 This is the source-build recipe for Linux x86_64, CPython 3.12,
 ROCm-enabled PyTorch matching the vLLM 0.34.0 environment, and the
 gfx1030 device-code target. Other target architectures are not qualified
-by this recipe. Source builds are still pending end-to-end ROCm validation.
+by this recipe. See [hardware compatibility](HARDWARE.md) for runtime gating. Source builds are still pending end-to-end ROCm validation.
 
 ## Prerequisites
 
@@ -94,7 +94,9 @@ ALU_DISABLE=1 python scripts/check_installed_plugins.py --expect-platform inacti
 python scripts/check_installed_plugins.py --expect-platform active
 ```
 
-The last command assumes a supported GPU and active ALU configuration. The
+The last command assumes every visible GPU reports exact gfx1030, ROCm
+PyTorch, and no HSA architecture override; unset old launcher overrides in
+an isolated development qualification environment before this check. The
 script loads the installed entry-point callables and checks their versions,
 origin paths, unique discovery names and import side effects. It optionally
 invokes the platform factory, but never runs the general plugins outside
@@ -117,6 +119,7 @@ python -m unittest discover -s tests -p 'test_build_manifest.py' -v
 python -m unittest discover -s tests -p 'test_setup_contract.py' -v
 python -m unittest discover -s tests -p 'test_version_metadata.py' -v
 python -m unittest discover -s tests -p 'test_wheel_contract.py' -v
+python -m unittest discover -s tests -p 'test_hardware_policy.py' -v
 ```
 
 These tests use synthetic fixtures and mocked build configuration. ELF

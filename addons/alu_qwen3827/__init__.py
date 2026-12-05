@@ -8,10 +8,9 @@
 #   - an official `ModelRegistry.register_model` arch anchor (loud guard), and
 #   - the stock OOT pluggable-layer registry (GDN decode/prefill + GEMM swaps).
 #
-# No host vLLM file is ever modified. On a non-gfx1030 box, or with
-# ALU_DISABLE / ALU_DISABLE_GDN_* set, every part delegates to the stock
-# implementation (bit-identical), so installing this wheel never changes any
-# other model's behavior.
+# No host vLLM file is modified. Unsupported or unknown GPU architectures
+# cannot activate this add-on; ALU_DISABLE and part disables are respected.
+# Some OOT swaps are global; runtime equivalence remains a qualification gate.
 from alu_qwen3827.policy import resolve_addon_capability, _logger  # noqa: F401
 
 from ._version import __version__

@@ -12,6 +12,7 @@ The alpha versions identify the ongoing remediation and are not a statement
 of runtime qualification. Both packages declare Python >=3.12,<3.13, the
 target of the existing CPython 3.12 engine wheel. The supported host is
 Linux x86_64 with the matching ROCm PyTorch stack and vLLM 0.34.0.
+The device target is exact gfx1030; see [hardware compatibility](HARDWARE.md).
 PyTorch is a dependency but its ROCm build must be provisioned in advance;
 vLLM is not an automatically installed dependency. Other Python, GPU and
 host versions have not been qualified by this metadata change.

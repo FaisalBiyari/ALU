@@ -18,7 +18,6 @@ _LIB = None
 
 
 def _forward(q, k, v, scale, causal):
-    from . import _C
     empty = q.new_empty(0)
     # Kernel constraints: fp16/bf16, contiguous last dimension, and divisible GQA. Unsupported
     # inputs return an empty tensor rather than raising, as required by the fallback contract.
@@ -34,6 +33,7 @@ def _forward(q, k, v, scale, causal):
     kc = k if k.stride(-1) == 1 else k.contiguous()
     vc = v if v.stride(-1) == 1 else v.contiguous()
     try:
+        from . import _C
         out, _ = _C.fwd(qc, kc, vc, float(scale), bool(causal), -1, 0 if causal else -1,
                         0.0, None, 0.0, 0, 0, None)
     except Exception:
@@ -46,6 +46,11 @@ def register():
     global _LIB, REGISTERED, LAST_ERROR
     if REGISTERED:
         return True
+    from .hardware import inspect_hardware
+    hardware = inspect_hardware()
+    if not hardware.eligible:
+        LAST_ERROR = hardware.reason
+        return False
     try:
         ns = getattr(torch.ops, "alu_attn", None)
         if ns is not None and "forward" in dir(ns):

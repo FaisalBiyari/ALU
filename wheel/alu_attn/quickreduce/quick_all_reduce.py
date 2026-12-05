@@ -41,6 +41,8 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
+from alu_attn.hardware import eligible_device_index
+
 from vllm.distributed.parallel_state import in_the_same_node_as
 from vllm.distributed.utils import is_weak_contiguous
 from vllm.logger import init_logger
@@ -123,13 +125,6 @@ class _Verdict:
         self.blockers.append(reason)
 
 
-def _gcn_arch() -> str:
-    try:
-        return getattr(torch.cuda.get_device_properties(0), "gcnArchName", "")
-    except Exception:
-        return "unknown"
-
-
 def _model_dtype():
     """Model dtype if the host config is reachable, else None (tests)."""
     try:
@@ -179,11 +174,6 @@ class QuickAllReduce:
             self._explain(review)
             return
 
-        if "gfx1030" not in _gcn_arch():
-            review.reject(f"arch {_gcn_arch()!r} is not gfx1030")
-            self._explain(review)
-            return
-
         self.group = group
         self.rank = dist.get_rank(group=group)
         self.world = dist.get_world_size(group=group)
@@ -205,9 +195,8 @@ class QuickAllReduce:
             self._explain(review)
             return
 
-        self.device = self._resolve_device(device)
-        if not self._peers_reachable():
-            review.reject("peer GPUs lack direct P2P connectivity")
+        if not self._peers_reachable(device):
+            review.reject("group has ineligible GPU(s), duplicate devices, or lacks a connected P2P clique")
             self._explain(review)
             return
 
@@ -242,36 +231,35 @@ class QuickAllReduce:
 
     # ------------------------------------------------------------------ init
 
-    @staticmethod
-    def _resolve_device(device) -> torch.device:
-        if isinstance(device, int):
-            return torch.device(f"cuda:{device}")
-        if isinstance(device, str):
-            return torch.device(device)
-        if isinstance(device, torch.device):
-            return device
-        return torch.device(f"cuda:{torch.cuda.current_device()}")
+    def _peers_reachable(self, device) -> bool:
+        """Collectively require eligible, distinct, directly connected GPUs.
 
-    def _peers_reachable(self) -> bool:
-        """P2P fabric gate: QR's IPC staging is pointless without it.
-
-        World sizes above 2 additionally require a *fully* connected clique,
-        matching the verified deployment topology constraint.
+        All ranks entering this CPU-group check send a vote even if their
+        local device cannot be resolved. No IPC allocation precedes the vote.
+        A uniform ALU configuration on every participating rank is required.
         """
+        physical = -1
+        ordinal = eligible_device_index(device)
+        if ordinal is not None:
+            try:
+                physical = int(current_platform.visible_device_id_to_physical_device_id(ordinal))
+                self.device = torch.device(f"cuda:{ordinal}")
+            except Exception:
+                physical = -1
         try:
-            ordinal = self.device.index or 0
-            physical = current_platform.visible_device_id_to_physical_device_id(
-                ordinal
-            )
-            seen = [torch.zeros(1, dtype=torch.int32) for _ in range(self.world)]
-            dist.all_gather(seen, torch.tensor([physical], dtype=torch.int32),
-                            group=self.group)
-            clique = current_platform.is_fully_connected([int(t.item()) for t in seen])
-        except Exception:  # noqa: BLE001
+            seen = [None] * self.world
+            dist.all_gather_object(seen, physical, group=self.group)
+            connected = False
+            if all(isinstance(i, int) and i >= 0 for i in seen) and len(set(seen)) == self.world:
+                try:
+                    connected = bool(current_platform.is_fully_connected(seen))
+                except Exception:
+                    pass
+            votes = [None] * self.world
+            dist.all_gather_object(votes, connected, group=self.group)
+            return all(vote is True for vote in votes)
+        except Exception:
             return False
-        if self.world > 2 and not clique:
-            return False
-        return True
 
     def _establish(self) -> None:
         """Allocate the static IPC staging area and exchange peer handles."""
@@ -295,6 +283,8 @@ class QuickAllReduce:
         """Routing answer: can *this* tensor ride the QuickReduce kernel?"""
         if self.disabled or self._native is None:
             return False
+        if inp.device != self.device:
+            return False
         if inp.dtype not in _WIRE_DTYPES:
             return False
         if inp.numel() == 0:
@@ -310,8 +300,12 @@ class QuickAllReduce:
         No graph-mode distinction is needed: the kernel stages through the
         IPC buffer created once in :meth:`_establish`.
         """
+        if not self.should_quick_allreduce(inp):
+            raise RuntimeError("QuickReduce input is ineligible or belongs to a different device")
         if out is None:
             out = torch.empty_like(inp)
+        elif out.device != self.device:
+            raise RuntimeError("QuickReduce output belongs to a different device")
         assert self._native is not None and self._ipc_ptr
         self._native.reduce(
             self._ipc_ptr, inp, out, _REGIME_FP, self._cast_bf16

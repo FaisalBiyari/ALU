@@ -5,7 +5,7 @@
 #     alu_attn.w4a16.plugin.register())
 #   * vllm.model_executor.kernels.linear.register_linear_kernel
 #
-# Priority policy: on gfx10-series (RDNA2) ALU takes index 0 by default —
+# Priority policy: on eligible gfx1030 ROCm hosts ALU takes index 0 by default —
 # cold C1 A/B: 8.5-9.6x prefill and 2-2.7x decode over the stock chain
 # (which falls to TritonW4A16 ~110 t/s on gfx1030 because the RDNA3 hybrid
 # kernel gates itself to gfx11/12). Knobs:
@@ -16,7 +16,7 @@
 import os
 import importlib.util
 import logging
-import torch
+from alu_attn.hardware import inspect_hardware
 
 log = logging.getLogger("alu_attn.w4a16")
 
@@ -36,7 +36,9 @@ def register():
     if _env_on("ALU_W4A16_DISABLE", "ALU_DISABLE_W4A16"):
         print("[alu-w4a16] registration DISABLED (env)", flush=True)
         return
-    if torch.version.hip is None:
+    hardware = inspect_hardware()
+    if not hardware.eligible:
+        print(f"[alu-w4a16] registration OFF: {hardware.reason}", flush=True)
         return
     from vllm.platforms import PlatformEnum
     from vllm.platforms import current_platform
@@ -54,26 +56,14 @@ def register():
     kernel.register_op()
     from vllm.model_executor.kernels.linear import register_linear_kernel
     register_linear_kernel(kernel.AluW4A16LinearKernel, PlatformEnum.ROCM, "mp")
-    # Context-free arch gate: gcnArchName (works BEFORE CUDA context init —
-    # torch.cuda.get_device_capability() fails at plugin time in workers and
-    # silently downgraded priority once; lesson learned, do not revert).
-    try:
-        arch = getattr(torch.cuda.get_device_properties(0),
-                       "gcnArchName", "")
-    except Exception:
-        arch = ""
-    arch = arch.split(":")[0].lower()  # e.g. 'gfx1030'
-    is_gfx10 = arch.startswith("gfx10")
+    arch = ", ".join(hardware.architectures)
     if os.environ.get("ALU_W4A16_APPEND") == "1":
         print(f"[alu-w4a16] kernel registered (appended; "
               f"ALU_W4A16_APPEND=1) [{arch}]", flush=True)
-    elif is_gfx10:
+    else:
         from vllm.model_executor.kernels.linear import _POSSIBLE_KERNELS
         lst = _POSSIBLE_KERNELS[PlatformEnum.ROCM]
         lst.remove(kernel.AluW4A16LinearKernel)
         lst.insert(0, kernel.AluW4A16LinearKernel)
         print(f"[alu-w4a16] kernel registered FIRST on {arch} "
-              "(gfx10-series replacement default)", flush=True)
-    else:
-        print(f"[alu-w4a16] kernel registered (appended; arch {arch} is not "
-              "gfx10-series — stock chain keeps priority)", flush=True)
+              "(gfx1030 replacement default)", flush=True)

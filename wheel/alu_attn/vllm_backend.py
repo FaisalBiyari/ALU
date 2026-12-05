@@ -12,6 +12,9 @@ not used by this backend's forward path.
 
 import torch
 
+from alu_attn.hardware import require_gfx1030
+
+require_gfx1030()
 from alu_attn import _C
 from alu_attn.concurrency import SUPPORTED_GQA, SUPPORTED_HEAD_DIMS
 
@@ -188,25 +191,7 @@ class AluAttentionImpl(TritonAttentionImpl):
                 "ALU Attention requires native decode ABI 3 or newer"
             )
 
-        if not torch.version.hip:
-            raise RuntimeError(
-                "ALU Attention requires ROCm PyTorch"
-            )
-
-        props = torch.cuda.get_device_properties(
-            torch.cuda.current_device()
-        )
-
-        arch = getattr(
-            props,
-            "gcnArchName",
-            "",
-        ).split(":", 1)[0]
-
-        if arch != "gfx1030":
-            raise RuntimeError(
-                f"ALU_ATTN currently supports gfx1030 only; got {arch!r}"
-            )
+        require_gfx1030()
 
     def _unsupported_reason(
         self,

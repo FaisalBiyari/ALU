@@ -56,29 +56,15 @@ _GFX1030_ENV = {
 
 
 def _is_gfx1030():
-    """Return True (gfx1030), False (known non-gfx1030), or None (undetermined
-    because CUDA is not initialized yet at plugin-load time)."""
-    try:
-        import torch
-        if not torch.cuda.is_available():
-            return None
-        props = torch.cuda.get_device_properties(0)
-        arch = getattr(props, "gcnArchName", "") or ""
-        if "gfx1030" in arch:
-            return True
-        cap = torch.cuda.get_device_capability(0)
-        if tuple(int(c) for c in cap) == (10, 3):
-            return True
-        return False
-    except Exception:
-        return None
+    from alu_attn.hardware import inspect_hardware
+    return inspect_hardware().eligible
 
 
 def _bundled_quickreduce_so():
     """Absolute path to the quick-reduce .so bundled in this wheel, or None."""
     pkg_dir = os.path.dirname(os.path.abspath(__file__))
     for sub in ("", "quickreduce"):
-        for name in ("qr_gfx1030.so", "qr_gfx1030_vllm031.so"):
+        for name in ("qr_gfx1030_vllm034.so",):
             p = os.path.join(pkg_dir, sub, name)
             if os.path.isfile(p):
                 return p
@@ -111,8 +97,9 @@ def register():
 
 def _do_register():
     on1030 = _is_gfx1030()
-    if on1030 is False:
-        _logger.info("[alu_attn] not gfx1030 — plugin no-op")
+    from alu_attn.platform import _env_set
+    if not on1030 or _env_set("ALU_DISABLE"):
+        _logger.info("[alu_attn] hardware gate or master disable — legacy plugin no-op")
         return
 
     # Surface (do not block on) whether the GPU extension is importable.

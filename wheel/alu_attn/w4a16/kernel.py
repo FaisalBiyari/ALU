@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# ALU Platform W4A16 linear kernel — from-scratch gfx10-series (RDNA2) binding.
+# ALU Platform W4A16 linear kernel — gfx1030 (RDNA2) binding.
 # Wraps ONLY ALU-owned kernels (alu_w4a16.hip: from-scratch, ALU-owned).
 # Implements the vLLM v0.34 MPLinearKernel interface so it can be
 # installed via the official vllm.kernel-registration extension point.
@@ -19,6 +19,7 @@
 import os
 
 import torch
+from alu_attn.hardware import inspect_hardware
 from vllm.model_executor.kernels.linear.mixed_precision.MPLinearKernel import (
     MPLinearKernel,
     MPLinearLayerConfig,
@@ -75,7 +76,7 @@ def register_op():
 
 
 class AluW4A16LinearKernel(MPLinearKernel):
-    """ALU from-scratch W4A16 GPTQ kernels for gfx10-series (split-K decode,
+    """ALU from-scratch W4A16 GPTQ kernels for gfx1030 (split-K decode,
     v2b/K.8 prefill; unified M-dispatch leaf op)."""
 
     @classmethod
@@ -92,6 +93,9 @@ class AluW4A16LinearKernel(MPLinearKernel):
 
     @classmethod
     def _reject_reason(cls, c: MPLinearLayerConfig):
+        hardware = inspect_hardware()
+        if not hardware.eligible:
+            return hardware.reason
         if _ext is None or not _op_ready:
             return "alu_w4a16_ext/op not loaded"
         if c.weight_type not in (scalar_types.uint4, scalar_types.uint4b8):

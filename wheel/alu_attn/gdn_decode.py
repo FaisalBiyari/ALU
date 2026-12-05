@@ -229,21 +229,23 @@ def _make_impl(module):
 def install_gdn_decode_hook(_env_set=None, _on_gfx1030=None) -> bool:
     """Force-import the GDN module (registers the base op), then install the
     CUDA-key override (last -> wins). Loud on every outcome."""
-    import torch
-    import sys
+    from alu_attn.hardware import inspect_hardware
+    from alu_attn.platform import _env_set as default_env_set
+    _env_set = _env_set or default_env_set
 
-    if _env_set is not None and _env_set("ALU_DISABLE"):
+    if _env_set("ALU_DISABLE"):
         print("[alu-attn] GDN decode part OFF (ALU_DISABLE).", flush=True)
         return False
-    if _env_set is not None and _env_set("ALU_DISABLE_GDN_DECODE"):
+    if _env_set("ALU_DISABLE_GDN_DECODE"):
         print("[alu-attn] GDN decode part OFF (ALU_DISABLE_GDN_DECODE).",
               flush=True)
         return False
-    if (_on_gfx1030 is not None and _env_set is not None
-            and not _on_gfx1030() and not _env_set("ALU_FORCE_GDN_DECODE")):
-        print("[alu-attn] GDN decode part OFF (not gfx1030, no "
-              "ALU_FORCE_GDN_DECODE) -> stock GDN decode.", flush=True)
+    hardware = inspect_hardware()
+    if not hardware.eligible or (_on_gfx1030 is not None and not _on_gfx1030()):
+        print(f"[alu-attn] GDN decode part OFF: {hardware.reason} (force cannot bypass hardware)", flush=True)
         return False
+
+    import torch
 
     try:
         import importlib
