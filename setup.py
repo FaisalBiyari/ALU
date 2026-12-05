@@ -15,7 +15,7 @@ if not torch.version.hip:
     raise RuntimeError("ALU Attention requires a ROCm-enabled PyTorch build")
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE
 policy = runpy.run_path(str(HERE / "alu_build_policy.py"))
 policy["validate_environment"]()
 # PyTorch's ROCm extension helper hipifies this CUDA-spelling stream source at build time.
@@ -35,7 +35,7 @@ setup(
     author="Faisal Biyari",
     package_dir={"": "wheel"},
     description="Linux/ROCm FlashAttention HIP kernels for RDNA2/gfx1030",
-    packages=find_packages(),
+    packages=find_packages(where="wheel", include=["alu_attn", "alu_attn.*"]),
     package_data={"alu_attn": ["quickreduce/*.so"]},
     include_package_data=True,
     ext_modules=[CUDAExtension(

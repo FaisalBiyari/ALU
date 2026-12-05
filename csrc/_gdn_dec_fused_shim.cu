@@ -18,7 +18,7 @@
 // allocations during capture go to the graph pool) and the counter is zeroed
 // with a captured hipMemsetAsync before each launch.
 #include <torch/extension.h>
-#include "../../kernels/gdn_decode_v3_fused.hip"
+#include "../kernels/gdn_decode_v3_fused.hip"
 extern "C" void* alu_current_stream(long long dev);
 
 std::vector<torch::Tensor> gdn_dec_fused(

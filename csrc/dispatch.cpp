@@ -12,7 +12,7 @@
 #include <cstdlib>
 #include <climits>
 #include <c10/core/DeviceGuard.h>
-#include "../../kernels/fa_decode_schedule.hpp"
+#include "../kernels/fa_decode_schedule.hpp"
 #include "fa_iface.h"
 
 // HIP runtime calls are isolated from this host-only torch binding.

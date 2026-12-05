@@ -4,8 +4,8 @@
 // staging + 3 __syncthreads by computing the q/k L2-norm in a single in-register
 // red16_sum (the 16-lane DPP group already spans all 128 q/k cols).
 #include <torch/extension.h>
-#include "../../kernels/gdn_decode.hip"
-#include "../../kernels/gdn_decode_v4.hip"
+#include "../kernels/gdn_decode.hip"
+#include "../kernels/gdn_decode_v4.hip"
 extern "C" void* alu_current_stream(long long dev);
 
 std::vector<torch::Tensor> gdn_dec_v4(

@@ -3,7 +3,7 @@
 // Drop-in for the Triton chunk_gated_delta_rule_fwd_h kernel (packed-B, fp16,
 // natural-log g). Launches gdn_prefill_k64_v3 (VS=32, 48 WGs @B=1).
 #include <torch/extension.h>
-#include "../../kernels/gdn_prefill_v3.hip"
+#include "../kernels/gdn_prefill_v3.hip"
 extern "C" void* alu_current_stream(long long dev);
 
 std::vector<torch::Tensor> gdn_prefill(

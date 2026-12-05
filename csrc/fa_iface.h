@@ -43,7 +43,7 @@ struct BwdParams {
 // --- decode with KV cache (fa_decode.hip) ---
 // Paged-cache layout: canonical separate [num_blocks,page,nheads_k,HD] tensors or an
 // interleaved [K | V] row described by kv_row/v_off.
-#include "../../kernels/fa_decode_params.hpp"
+#include "../kernels/fa_decode_params.hpp"
 
 extern "C" void fa_forward_launch(FwdParams p, int dtype, void* stream);
 extern "C" void alu_attn_backward_launch(BwdParams pr, int MODE, void* stream);
