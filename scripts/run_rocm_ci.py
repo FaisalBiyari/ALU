@@ -113,7 +113,14 @@ def main():
         engine = wheels / f"alu_attn-{engine_version}-cp312-cp312-linux_x86_64.whl"
         addon = wheels / f"alu_qwen3827-{addon_version}-py3-none-any.whl"
         require(set(wheels.glob("*.whl")) == {engine, addon}, "wrong fresh wheel inventory")
+        build_report = engine.with_suffix(".build.json")
+        evidence = json.loads(build_report.read_text(encoding="utf-8"))
         report["wheel_sha256"] = {p.name: digest(p) for p in (engine, addon)}
+        require(evidence["wheel"] == engine.name and evidence["wheel_sha256"] == report["wheel_sha256"][engine.name],
+                "clean-build report and engine wheel disagree")
+        report["native_source_identity"] = evidence["native_source_identity"]
+        report["native_members"] = evidence["native_members"]
+        save()
         step("verified local installation", py("alu_deploy.py", "install",
              "--engine", engine, "--engine-sha256", report["wheel_sha256"][engine.name],
              "--addon", addon, "--addon-sha256", report["wheel_sha256"][addon.name]))

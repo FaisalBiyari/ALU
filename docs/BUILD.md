@@ -148,3 +148,38 @@ See [automated testing and CI](CI.md). Hosted CPU CI checks the complete
 source staging inventory and builds the real add-on wheel. Use the explicit
 isolated ROCm qualification command to rebuild, install and smoke-test both
 wheels on the target stack; this does not replace full serving qualification.
+
+## Clean native build and ABI qualification (Correction 15)
+
+The development engine must be built through the source-only wrapper. Each
+of the ten native targets links a small common C++ build-identity export.
+Its value identifies the exact native inputs and build configuration
+(including transitive local headers), and the compiler policy. Changing
+native inputs changes the expected identity; a documentation-only edit
+does not. This is a consistency check, not cryptographic attestation of
+the compiler, dependency provenance or the full build environment.
+
+The wrapper also inspects real ELF64 x86-64 shared libraries, their Python
+initializers, identity exports, dynamic dependencies and loader search
+paths. Install-time validation compares the verified wheel member hashes
+against the installed binaries and their RECORD entries, checks their
+origin, reads the embedded identity and verifies the existing
+component-specific ABI markers and exported callables. The two explicit
+path loaders are checked under their actual initializer names. Importing
+these extensions is not proof that the GPU kernels work.
+
+Build output includes a private `*.build.json` report with source and
+native member hashes and ELF inspection results. Do not publish reports
+without reviewing them for sensitive environment details. The report
+does not replace the trusted artifact digest or the qualification record.
+Use GNU binutils (`readelf`) and a matching Linux x86-64 CPython 3.12
+ROCm/PyTorch/vLLM 0.34.0 environment.
+
+On an isolated, disposable ROCm worker, run the existing
+`scripts/run_rocm_ci.py` qualification workflow as described in
+[CI.md](CI.md). It requires an explicitly reviewed clean commit and a
+fresh prepared virtual environment. Do not mark the clean build or ABI
+qualification passed until this actually succeeds. GPU smoke results are
+separate from comprehensive numerical and performance qualification.
+Keep the historical prebuilt libraries and release assets unchanged
+until the clean replacement artifacts have been independently verified.

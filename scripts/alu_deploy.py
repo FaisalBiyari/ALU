@@ -116,46 +116,18 @@ def source_versions():
 
 # Run in a fresh isolated interpreter with the loader path set BEFORE startup.
 # Check the actual native ABI, not merely the existence of files or the report.
-PROBE = """import importlib, importlib.util, pathlib, sys, torch
-assert torch.version.hip, 'ROCm-enabled PyTorch required'
-if sys.argv[1] != '0':
-    assert torch.cuda.is_available(), 'no ROCm GPU available'
-    assert torch.cuda.device_count() >= int(sys.argv[1]), 'insufficient visible GPUs'
-import alu_attn
-root = pathlib.Path(alu_attn.__file__).resolve().parent
-assert root.is_relative_to(pathlib.Path(sys.prefix).resolve()), 'ALU imported outside venv'
-checks = {
-    '_C': {'ATTENTION_INTEGRATION_ABI': 1, 'GDN_SLOT_VALIDATION_ABI': 1, 'GDN_DECAY_DTYPE_ABI': 1},
-    'fusednorm_ext': {'NORM_VALIDATION_ABI': 1},
-    'siluact_ext': {'ACT_VALIDATION_ABI': 1},
-    'skinny': {'SKINNY_TUNING_ABI': 1},
-    'smallm_ext': {'SMALLM_VALIDATION_ABI': 1},
-    'midsm_ext': {},
-    'gdn_decode_ext': {'GDN_LEGACY_PRECISION_ABI': 1, 'GDN_SLOT_VALIDATION_ABI': 1},
-    'gdn_fwd_h_ext': {'GDN_PREFILL_VALIDATION_ABI': 1},
-}
-for name, markers in checks.items():
-    module = importlib.import_module('alu_attn.' + name)
-    assert pathlib.Path(module.__file__).resolve().is_relative_to(root), name
-    for marker, value in markers.items():
-        assert getattr(module, marker, None) == value, (name, marker)
-for name, relative, markers in (
-    ('qr_gfx1030_vllm034', 'quickreduce/qr_gfx1030_vllm034.so', {'QR_LIFECYCLE_ABI': 3}),
-    ('alu_w4a16_ext', 'w4a16/alu_w4a16_ext.so', {'W4A16_ZERO_OFFSET_ABI': 1, 'W4A16_BUFFER_ABI': 1}),
-):
-    path = (root / relative).resolve()
-    assert path.is_relative_to(root), name
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec and spec.loader, name
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    for marker, value in markers.items():
-        assert getattr(module, marker, None) == value, (name, marker)
-print('Native import/ABI checks passed (not GPU execution qualification).')
+PROBE = """import json, sys
+sys.path.insert(0, sys.argv[1])
+from alu_build_manifest import native_identity
+from alu_native_contract import verify_installed_native
+from pathlib import Path
+root = Path(sys.argv[1])
+result = verify_installed_native(native_identity(root), tp=int(sys.argv[2]),
+                                 expected_hashes=json.loads(sys.argv[3]))
+print('Native identity, RECORD and ABI checks passed for', len(result), 'extensions.')
 """
 
-
-def verify_installed(env, tp=0):
+def verify_installed(env, tp=0, *, expected_hashes=None):
     engine, addon = source_versions()
     require(installed("alu-attn") == engine, f"expected development engine {engine}")
     actual_addon = installed("alu-qwen3827")
@@ -165,7 +137,7 @@ def verify_installed(env, tp=0):
     if actual_addon is None:
         args.append("--engine-only")
     run(args, env)
-    run([sys.executable, "-I", "-c", PROBE, str(tp)], env)
+    run([sys.executable, "-I", "-c", PROBE, str(ROOT), str(tp), json.dumps(expected_hashes)], env)
     run([sys.executable, "-I", "-c", "import vllm; from vllm.entrypoints.cli.main import main; assert callable(main)"], env)
 
 
@@ -180,16 +152,19 @@ def install(args):
     run([sys.executable, "-I", "-c", "import torch; assert torch.version.hip, \"ROCm-enabled PyTorch required\""], env)
     sys.path.insert(0, str(ROOT))
     from alu_wheel_contract import verify_wheel
+    from alu_native_contract import verify_native_archive
     with tempfile.TemporaryDirectory(prefix="alu-install-") as temporary:
         wheels = [stage_wheel(args.engine, args.engine_sha256, temporary)]
         verify_wheel(wheels[0], ROOT, "engine")
+        native = verify_native_archive(wheels[0])
+        expected_hashes = {name: item["sha256"] for name, item in native.items()}
         if args.addon:
             wheels.append(stage_wheel(args.addon, args.addon_sha256, temporary))
             verify_wheel(wheels[1], ROOT, "addon")
         # No indexes, dependency resolution, downloads, source builds or implicit upgrades.
         pip(["install", "--no-index", "--no-deps", "--no-cache-dir",
              "--only-binary=:all:", *map(str, wheels)], env)
-    verify_installed(env)
+    verify_installed(env, expected_hashes=expected_hashes)
     print("Install verified. Full ROCm execution remains unqualified.")
 
 
