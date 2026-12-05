@@ -48,9 +48,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <atomic>
-#include <unordered_map>
-#include <tuple>
 
 union W4u16 { uint32_t u; half2 h; };
 
@@ -666,38 +663,19 @@ __global__ void alu_w4a16_shuffle_kernel(const uint32_t* __restrict__ x,
 }
 
 // ===========================================================================
-// host side: persistent buffers, capture tracking, config selection, ops
+// host side: invocation-owned buffers, config selection, ops
 // ===========================================================================
 #include <torch/extension.h>
 #include "csrc/alu_native_checks.hpp"
 #include <ATen/cuda/CUDAContext.h>
 #include <torch/torch.h>
 
-// Shared with the fp16 GEMV TU (alu_gemv.hip): capture state + immortal
-// slab table. External linkage (NOT in the anonymous namespace) so both
-// translation units in this .so use the SAME tables.
-std::atomic<int> g_capturing{0};
-std::unordered_map<long, torch::Tensor> g_immortal;
-// K.8: immortal fp16 dequant buffers keyed (dev, K, N) for the
-// dequant+rocBLAS prefill path (capture-safe; contents fully rewritten
-// every call so staleness is irrelevant).
-std::unordered_map<long, torch::Tensor> g_deq_buf;
-
+// Per-invocation tensors use PyTorch's stream-aware caching allocator.
+// During graph capture, allocations belong to the graph allocator pool.
+// Never retain mutable output or scratch in process-global shape tables.
 namespace {
-
-std::atomic<int> g_frozen{0};
-
-torch::Tensor get_out_buf(int dev, int M, int N, bool capturing) {
-    if (!capturing)
-        return torch::zeros({M, N}, torch::TensorOptions()
-            .dtype(torch::kFloat16).device(torch::kCUDA, dev));
-    const long key = (long)dev | ((long)M << 4) | ((long)N << 24);
-    auto it = g_immortal.find(key);
-    if (it != g_immortal.end()) return it->second;
-    auto t = torch::empty({M, N}, torch::TensorOptions()
-        .dtype(torch::kFloat16).device(torch::kCUDA, dev));
-    g_immortal.emplace(key, t);
-    return t;
+torch::Tensor get_out_buf(const torch::Tensor& x, int M, int N) {
+    return torch::empty({M,N}, x.options());
 }
 
 int env_int(const char* name, int dflt) {
@@ -724,8 +702,9 @@ static int resolve_zero_offset(int explicit_offset) {
 
 } // namespace
 
-void alu_w4a16_set_capturing(bool on) { g_capturing.store(on ? 1 : 0); }
-void alu_w4a16_freeze_capture()       { g_frozen.store(1); }
+// Compatibility hooks: capture state is owned by the PyTorch allocator.
+void alu_w4a16_set_capturing(bool /*on*/) {}
+void alu_w4a16_freeze_capture() {}
 
 struct DecodeCfg  { int m_count; int threads; int split; };
 struct PrefillCfg { int m_tile; int threads; int split; int k_chunk; };
@@ -822,8 +801,7 @@ torch::Tensor alu_w4a16_decode(torch::Tensor x, torch::Tensor bqw,
                 cfg.threads * 4, " == 0)");
     TORCH_CHECK(K % cfg.split == 0, "decode cfg: K not divisible by split");
 
-    const bool capturing = g_capturing.load() == 1;
-    auto c = get_out_buf(x.get_device(), M, N, capturing);
+    auto c = get_out_buf(x, M, N);
     // Split-K: fp32 slab buffer [n_splits, M, N]; every cell written exactly
     // once per call (no zeroing), summed to fp16 by the reduce kernel.
     //
@@ -926,8 +904,7 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
 
     TORCH_CHECK(N/(cfg.threads*4) <= 65535 && cfg.split <= 65535 &&
                 (int64_t)cfg.split*M*N <= INT_MAX, "prefill grid/storage exceeds index range");
-    const bool capturing = g_capturing.load() == 1;
-    auto c = get_out_buf(x.get_device(), M, N, capturing);
+    auto c = get_out_buf(x, M, N);
     // Split-K: fp32 slab buffer [split, M, N]; every cell written exactly
     // once per call (no zeroing), summed to fp16 by the reduce kernel.
     torch::Tensor c32;
@@ -955,19 +932,11 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
     // serves M<=50). W6900X fp16 GEMM (rocBLAS, 33.5 TF peak) beats our
     // from-scratch INT4 prefill (20 TF), so at production chunk sizes
     // (>=1024 tokens) this path wins. Per-call cost: one layer's dequant
-    // (bandwidth-trivial, immortal reused buffer) + fp16 GEMM. Decode
+    // (bandwidth-trivial, per-call allocator-owned buffer) + fp16 GEMM. Decode
     // (M<=32) and small-M prefill (M<512) keep the INT4 kernels.
     if (M >= 512 && alu::env_flag("ALU_W4A16_PREF_FP16", true)) {
-        const long wkey = (long)x.get_device() | ((long)K << 2) | ((long)N << 17);
-        auto wit = g_deq_buf.find(wkey);
-        torch::Tensor W;
-        if (wit != g_deq_buf.end()) {
-            W = wit->second;
-        } else {
-            W = torch::empty({K, N}, torch::TensorOptions()
-                .dtype(torch::kFloat16).device(x.device()));
-            g_deq_buf.emplace(wkey, W);
-        }
+        // Dequantization writes the full matrix on this call's stream.
+        auto W = torch::empty({K,N}, x.options());
         const long words = (long)(K / 8) * N;
         const dim3 dgrid((unsigned)((words + 255) / 256));
         alu_w4a16_dequant_kernel<<<dgrid, 256, 0, stream>>>(
@@ -1079,6 +1048,7 @@ torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w,
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.attr("W4A16_ZERO_OFFSET_ABI") = 1;
+    m.attr("W4A16_BUFFER_ABI") = 1;
     m.def("decode",  &alu_w4a16_decode,  "ALU W4A16 decode (M<=32)",
           py::arg("x"), py::arg("bqw"), py::arg("bqs"), py::arg("bsc"), py::arg("zero_offset") = -1);
     m.def("prefill", &alu_w4a16_prefill, "ALU W4A16 prefill (M>=33)",

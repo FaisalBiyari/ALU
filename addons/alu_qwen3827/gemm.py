@@ -47,7 +47,7 @@
 #                       per-shape cache, heuristic under capture)
 #            M>=5    -> F.linear (stock; n==5 was refused since 0.9.1)
 #
-# ALU-KERNEL SELF-TEST (loud, never silent): once per process, at the first
+# ALU-KERNEL SELF-TEST (loud, never silent): once per device, at the first
 # swapped linear-layer init (GPU up, pre-capture), the ALU skinny (M=1) and
 # smallm (M=2..4) kernels are verified against float32 references on this
 # model's per-rank decode shapes and the P-autotune caches are warmed (so no
@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import logging
 import os
+from threading import RLock
 
 import torch
 
@@ -94,11 +95,12 @@ _SMALLM_VERIFY_SHAPES = (
 _VERIFY_REL_TOL = 1e-3   # ALU kernels are fp32-accum (abs err ~2e-5); 1e-3 is generous
 
 _cap_cache: dict | None = None
-_skinny_verify: dict | None = None   # {"ok": bool, "detail": str} (M=1 kernel)
-_smallm_verify: dict | None = None   # {"ok": bool, "detail": str} (M=2..4 kernel)
+_skinny_verify: dict = {}  # device ordinal -> immutable completed verdict
+_smallm_verify: dict = {}
+_verify_lock = RLock()
 _skinny_mod = None                   # cached alu_attn.skinny module (or None)
 _smallm_mod = None                   # cached alu_attn.smallm_ext module (or None)
-_smallm_p_cache: dict = {}           # (M, N, K) -> best P (1/2/4)
+_smallm_p_cache: dict = {}           # (device,M,N,K) -> measured P (1/2/4)
 _decode_op_ok = False                # vllm.alu_qwen3827_decode registered
 
 
@@ -117,7 +119,8 @@ def _get_skinny():
         _get_skinny._tried = True
         try:
             from alu_attn import skinny as _m   # alu_attn/skinny*.so (base wheel)
-            if hasattr(_m, "skinny_mm16"):
+            if (hasattr(_m, "skinny_mm16") and hasattr(_m, "skinny_tune")
+                    and getattr(_m, "SKINNY_TUNING_ABI", 0) == 1):
                 _skinny_mod = _m
         except Exception as e:   # noqa: BLE001
             _logger.warning("[alu-qwen3827] alu_attn.skinny unavailable: %s" % str(e)[:90])
@@ -140,26 +143,31 @@ def _get_smallm():
 
 
 def _verify_skinny_kernel(device: torch.device) -> dict:
-    """One-shot ALU skinny-kernel (M=1) verification + P-autotune warm (see
-    module docstring). Returns {"ok": bool, "detail": str}. Host-agnostic:
-    validates the ALU kernel (not the host _rocm_C), so it is ACTIVE on every
-    tree. Must not run inside a CUDA graph capture (it does .item()); the
-    deferred branch covers that case (kernel-side guard then applies)."""
-    global _skinny_verify
-    if _skinny_verify is not None:
-        return _skinny_verify
-    if torch.cuda.is_current_stream_capturing():
-        return {"ok": False, "detail": "deferred (graph capture)"}
+    """Explicit startup verification; no lazy GPU work during inference."""
+    if device.type != "cuda":
+        return {"ok": False, "detail": "GPU required"}
+    with torch.cuda.device(device):
+        ordinal = torch.cuda.current_device()
+        # Avoid waiting for another thread's GPU warmup while capturing.
+        if torch.cuda.is_current_stream_capturing():
+            return _skinny_verify.get(ordinal, {"ok": False, "detail": "deferred (graph capture)"})
+        with _verify_lock:
+            if ordinal not in _skinny_verify:
+                _skinny_verify[ordinal] = _run_skinny_verification(device)
+            return _skinny_verify[ordinal]
+
+
+def _run_skinny_verification(device: torch.device) -> dict:
 
     mod = _get_skinny()
     if mod is None:
-        _skinny_verify = {"ok": False,
+        verdict = {"ok": False,
                           "detail": "alu_attn.skinny not importable (base wheel < 0.9.2?)"}
         _logger.warning(
             "[alu-qwen3827] GEMM skinny decode: REFUSED (%s). Decode GEMMs stay on the "
             "stock path. Fix: pip install the alu-attn 0.9.2 base wheel (bundles the "
-            "ALU-native skinny kernel)." % _skinny_verify["detail"])
-        return _skinny_verify
+            "ALU-native skinny kernel)." % verdict["detail"])
+        return verdict
 
     detail: list[str] = []
     ok = True
@@ -167,7 +175,7 @@ def _verify_skinny_kernel(device: torch.device) -> dict:
         w = (torch.randn(N, K, device=device, dtype=torch.float16) * 0.02).contiguous()
         x = (torch.randn(K, device=device, dtype=torch.float16) * 0.02).contiguous()
         try:
-            out = mod.skinny_mm16(w, x, -1)       # autotunes P (warms cache) + runs
+            out = mod.skinny_tune(w, x, True)        # explicit pre-capture warmup
             ref = x.float() @ w.float().T         # [N] fp32
             rel = relative_max_error(out, ref)
             if rel >= _VERIFY_REL_TOL:
@@ -178,7 +186,7 @@ def _verify_skinny_kernel(device: torch.device) -> dict:
             detail.append("skinny_mm16 N=%d K=%d exception: %s" % (N, K, str(e)[:50]))
             break
 
-    _skinny_verify = {"ok": ok,
+    verdict = {"ok": ok,
                       "detail": "; ".join(detail) if detail else
                                 "ALU skinny kernel verified on %d decode shapes (fp32-accum, fp16 out)"
                                 % len(_DECODE_SHAPES)}
@@ -191,27 +199,35 @@ def _verify_skinny_kernel(device: torch.device) -> dict:
         _logger.warning(
             "[alu-qwen3827] GEMM skinny decode (M=1): REFUSED - ALU skinny kernel failed "
             "self-test (%s). M=1 decode GEMMs stay on the stock path."
-            % _skinny_verify["detail"])
-    return _skinny_verify
+            % verdict["detail"])
+    return verdict
 
 
 def _verify_smallm_kernel(device: torch.device) -> dict:
-    """One-shot ALU small-M (M=2..4) kernel verification (see module
-    docstring). Same loud-never-silent contract as the M=1 verify."""
-    global _smallm_verify
-    if _smallm_verify is not None:
-        return _smallm_verify
-    if torch.cuda.is_current_stream_capturing():
-        return {"ok": False, "detail": "deferred (graph capture)"}
+    """Explicit startup verification; no lazy GPU work during inference."""
+    if device.type != "cuda":
+        return {"ok": False, "detail": "GPU required"}
+    with torch.cuda.device(device):
+        ordinal = torch.cuda.current_device()
+        # Avoid waiting for another thread's GPU warmup while capturing.
+        if torch.cuda.is_current_stream_capturing():
+            return _smallm_verify.get(ordinal, {"ok": False, "detail": "deferred (graph capture)"})
+        with _verify_lock:
+            if ordinal not in _smallm_verify:
+                _smallm_verify[ordinal] = _run_smallm_verification(device)
+            return _smallm_verify[ordinal]
+
+
+def _run_smallm_verification(device: torch.device) -> dict:
 
     mod = _get_smallm()
     if mod is None:
-        _smallm_verify = {"ok": False,
+        verdict = {"ok": False,
                           "detail": "alu_attn.smallm_ext not importable (base wheel < 0.9.2?)"}
         _logger.warning(
             "[alu-qwen3827] GEMM smallm decode: REFUSED (%s). M=2..4 decode GEMMs stay on "
-            "the stock path." % _smallm_verify["detail"])
-        return _smallm_verify
+            "the stock path." % verdict["detail"])
+        return verdict
 
     detail: list[str] = []
     ok = True
@@ -219,7 +235,7 @@ def _verify_smallm_kernel(device: torch.device) -> dict:
         w = (torch.randn(N, K, device=device, dtype=torch.float16) * 0.02).contiguous()
         for M in (2, 4):
             x = (torch.randn(M, K, device=device, dtype=torch.float16) * 0.02).contiguous()
-            P = 4 if K % 4 == 0 else (2 if K % 2 == 0 else 1)
+            P = _pick_smallm_p(M, N, K, w, x, tune=True)
             try:
                 out = mod.smallm_mm(w, x, M, N, K, P)
                 ref = x.float() @ w.float().T
@@ -232,7 +248,7 @@ def _verify_smallm_kernel(device: torch.device) -> dict:
                 detail.append("smallm_mm M=%d N=%d K=%d exception: %s" % (M, N, K, str(e)[:50]))
                 break
 
-    _smallm_verify = {"ok": ok,
+    verdict = {"ok": ok,
                       "detail": "; ".join(detail) if detail else
                                 "ALU smallm kernel verified (M=2,4) on %d shapes (fp32-accum, fp16 out)"
                                 % len(_SMALLM_VERIFY_SHAPES)}
@@ -244,8 +260,8 @@ def _verify_smallm_kernel(device: torch.device) -> dict:
         _logger.warning(
             "[alu-qwen3827] GEMM smallm decode (M=2..4): REFUSED - ALU smallm kernel failed "
             "self-test (%s). M=2..4 decode GEMMs stay on the stock path."
-            % _smallm_verify["detail"])
-    return _smallm_verify
+            % verdict["detail"])
+    return verdict
 
 
 # ---------------------------------------------------------------------------
@@ -265,21 +281,23 @@ def _skinny_decode_op_impl(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     # Runtime eligibility (real tensors; the traced gate already checked the
     # per-layer constants: fp16, 2-D, bias-less, N%4, K%8, K<=8192).
     if not (x.dtype == torch.float16 and w.dtype == torch.float16
+            and x.device.type == "cuda" and w.device == x.device
             and x.is_contiguous() and w.is_contiguous()
+            and x.data_ptr() % 16 == 0 and w.data_ptr() % 16 == 0
             and x.dim() == 2 and w.dim() == 2
             and x.size(1) == w.size(1)):
         return torch.nn.functional.linear(x, w)
     N, K = w.shape
     if M == 1:
-        v = _skinny_verify
-        mod = _get_skinny()
+        v = _skinny_verify.get(x.device.index)
+        mod = _skinny_mod  # startup-loaded; no import during capture
         if v is None or not v["ok"] or mod is None:
             return torch.nn.functional.linear(x, w)
         # [N] fp16; P autotuned (cached) — capture-safe heuristic when cold.
         return mod.skinny_mm16(w, x.reshape(-1), -1).unsqueeze(0)
-    if M <= 4:
-        v = _smallm_verify
-        mod = _get_smallm()
+    if 2 <= M <= 4:
+        v = _smallm_verify.get(x.device.index)
+        mod = _smallm_mod  # startup-loaded; no import during capture
         if v is None or not v["ok"] or mod is None:
             return torch.nn.functional.linear(x, w)
         P = _pick_smallm_p(M, N, K, w, x)
@@ -325,40 +343,40 @@ def _ensure_decode_op() -> bool:
     return _decode_op_ok
 
 
-def _pick_smallm_p(M: int, N: int, K: int, w: torch.Tensor, x: torch.Tensor) -> int:
-    """Per-(M,N,K) P selection (1/2/4). Autotuned once outside capture;
-    heuristic under capture (never timing events)."""
-    key = (M, N, K)
-    P = _smallm_p_cache.get(key)
-    if P is not None:
-        return P
-    if torch.cuda.is_current_stream_capturing():
-        P = 4 if K % 4 == 0 else (2 if K % 2 == 0 else 1)
-        _smallm_p_cache[key] = P
-        return P
-    mod = _get_smallm()
-    heuristic = 4 if K % 4 == 0 else (2 if K % 2 == 0 else 1)
-    best, bp = 1e30, heuristic
-    for cand in (1, 2, 4):
-        if K % cand:
-            continue
-        try:
-            mod.smallm_mm(w, x, M, N, K, cand)   # warm
+def _pick_smallm_p(M: int, N: int, K: int, w: torch.Tensor,
+                   x: torch.Tensor, *, tune=False) -> int:
+    """Measured plans are device-local; cold dispatch never times kernels."""
+    key = (w.device.index, M, N, K)
+    cached = _smallm_p_cache.get(key)
+    if cached is not None:
+        return cached
+    candidates = [p for p in (1, 2, 4) if K % (p * 8) == 0]
+    if not candidates:
+        raise ValueError("small-M GEMM requires K divisible by eight")
+    heuristic = candidates[-1]
+    if not tune:
+        return heuristic
+    with torch.cuda.device(w.device):
+        if torch.cuda.is_current_stream_capturing():
+            raise RuntimeError("small-M tuning must run before graph capture")
+        mod = _get_smallm()
+        stream = torch.cuda.current_stream(w.device)
+        best, bp = float("inf"), heuristic
+        for cand in candidates:
+            mod.smallm_mm(w, x, M, N, K, cand)
             t0 = torch.cuda.Event(enable_timing=True)
             t1 = torch.cuda.Event(enable_timing=True)
-            t0.record()
+            t0.record(stream)
             for _ in range(10):
                 mod.smallm_mm(w, x, M, N, K, cand)
-            t1.record()
+            t1.record(stream)
             t1.synchronize()
             dt = t0.elapsed_time(t1)
             if dt < best:
                 best, bp = dt, cand
-        except Exception:   # noqa: BLE001
-            pass
-    P = bp if best < 1e30 else heuristic
-    _smallm_p_cache[key] = P
-    return P
+        if len(_smallm_p_cache) >= 4096:
+            _smallm_p_cache.clear()
+        return _smallm_p_cache.setdefault(key, bp)
 
 
 def _gemm_split_impl(x, weight, bias):
@@ -404,10 +422,6 @@ def _gemm_decode_impl(x, weight, bias):
         return None
     if not _decode_op_ok:
         return None
-    v1 = _verify_skinny_kernel(weight.device)
-    vm = _verify_smallm_kernel(weight.device)
-    if not (v1["ok"] or vm["ok"]):
-        return None
     return torch.ops.vllm.alu_qwen3827_decode(x, weight)
 
 
@@ -441,17 +455,16 @@ def make_oot_linear(stock_linear_cls, quant_method_cls=None):
                 self.quant_method, _AluLinearMethod
             ):
                 self.quant_method = _AluLinearMethod()
-                # One-shot ALU-kernel self-tests + autotune warm at the first
-                # swapped linear (GPU up, model load, pre-capture). Lazy retry
-                # on the first decode call covers the non-swapped/edge cases.
+                # Per-device ALU-kernel self-tests + autotune warm at the first
+                # swapped linear (GPU up, model load, pre-capture). Unverified devices use stock dispatch until explicit warmup.
                 if _cap()["GEMM"]["enabled"]:
                     try:
                         dev = self.weight.device
                         if dev.type == "cuda":
                             _verify_skinny_kernel(dev)
                             _verify_smallm_kernel(dev)
-                    except Exception:   # noqa: BLE001 - retried lazily later
-                        pass
+                    except Exception as exc:
+                        _logger.warning("ALU GEMM warmup failed; unverified paths stay stock: %s", exc)
 
     _AluLinear.__name__ = stock_linear_cls.__name__
     _AluLinear.__qualname__ = stock_linear_cls.__qualname__

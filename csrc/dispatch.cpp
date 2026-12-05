@@ -21,6 +21,7 @@
 extern "C" void* alu_current_stream(long long dev);
 extern "C" int alu_device_cu_count(long long dev);
 extern "C" int alu_last_launch_error();
+extern "C" int alu_stream_capture_status(long long dev);
 
 
 static int dt_of(const torch::Tensor& t){
@@ -89,6 +90,10 @@ static void attention_launch_check(const char* name) {
     TORCH_CHECK(error==0, name, ": HIP launch error ", error);
 }
 
+static void require_eager_attention(const torch::Tensor& t, const char* reason) {
+    TORCH_CHECK(alu_stream_capture_status(t.get_device())==0, reason);
+}
+
 static int bf16_shift(const torch::Tensor& t, int dt){
     if (dt!=1) return 0;
     float m = t.abs().max().item<float>();
@@ -121,6 +126,8 @@ static std::vector<torch::Tensor> fwd(
     TORCH_CHECK(Hk>0 && Hq%Hk==0, "Hq must be divisible by positive Hk (GQA)");
     const int dt = dt_of(q), gqa = Hq/Hk;
     TORCH_CHECK(dt!=2 || dropout_p==0.0, "FP32 native forward does not implement dropout");
+    if (dropout_p>0.0)
+        require_eager_attention(q,"ALU dropout uses a host seed; graph replay would reuse its mask");
     // out can be supplied by the wrapper in (B,S,H,D) layout so callers receive a CONTIGUOUS tensor,
     // matching real flash-attn, rather than a transposed view on which .view() fails. The kernel
     // accepts arbitrary output strides through separate stride fields.
@@ -182,6 +189,8 @@ static std::vector<torch::Tensor> bwd(
     const int Hk=k.size(1), SK=k.size(2);
     const int dt = dt_of(q), gqa = Hq/Hk;
     TORCH_CHECK(dt!=2 || D<=224, "FP32 native backward supports head dimension at most 224");
+    if (dt==1 || dropout_p>0.0)
+        require_eager_attention(q,"ALU BF16/dropout backward requires eager execution");
     auto dq = torch::empty_like(q), dk = torch::empty_like(k), dv = torch::empty_like(v);
     auto dsum = torch::empty({B,Hq,SQ}, q.options().dtype(torch::kFloat32));
     const float* al = alibi.has_value() ? alibi->data_ptr<float>() : nullptr;
@@ -242,6 +251,8 @@ static torch::Tensor fwd_varlen(
     TORCH_CHECK(Hk>0 && Hq%Hk==0, "Hq must be divisible by positive Hk (GQA)");
     const int dt = dt_of(q);
     TORCH_CHECK(dt!=2 || dropout_p==0.0, "FP32 native varlen forward does not implement dropout");
+    if (dropout_p>0.0)
+        require_eager_attention(q,"ALU dropout uses a host seed; graph replay would reuse its mask");
     const int batch = (int)cu_q.numel() - 1;
 
     // With seqused_q, the kernel does not write rows beyond the effective length. empty_like would
@@ -497,7 +508,11 @@ std::vector<torch::Tensor> gdn_prefill(
     c10::optional<torch::Tensor> h0, torch::Tensor h, torch::Tensor v_new,
     c10::optional<torch::Tensor> ht);
 
+void gdn_validate_slots(torch::Tensor idx, int64_t slots);
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
+    m.attr("GDN_SLOT_VALIDATION_ABI") = 1;
+    m.def("gdn_validate_slots", &gdn_validate_slots, py::arg("indices"), py::arg("slots"));
     m.attr("GDN_DECAY_DTYPE_ABI") = 1;
     m.attr("COMPILER_POLICY_ID") = ALU_COMPILER_POLICY_ID;
     m.attr("CXX_STANDARD") = 20;

@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from threading import RLock
 
 import torch
 import torch.distributed as dist
 
-from alu_attn.hardware import disabled_by, eligible_device_index
+from alu_attn.hardware import disabled_by, eligible_device_index, env_set
 from alu_attn.quickreduce.protocol import (
     CollectiveFailure, StageRejected, establish, phase, release,
     validate_members, wire_eligible,
@@ -24,7 +25,7 @@ _REGIME_FP = 0
 _WORLD_SIZES = (2, 4)
 _WIRE_DTYPES = (torch.float16,)
 _ALIGN_BYTES = 16
-_LIFECYCLE_ABI = 2
+_LIFECYCLE_ABI = 3
 _NATIVE_API = (
     "init_custom_qr", "qr_destroy", "qr_get_handle", "qr_open_handles",
     "qr_all_reduce", "qr_max_size", "qr_device_identity", "qr_2shot_threshold",
@@ -50,8 +51,8 @@ class _NativeQR:
         self.module = module
         self.path = str(path.resolve())
 
-    def stage(self, rank, world, capacity_bytes, device, threshold):
-        return self.module.init_custom_qr(rank, world, capacity_bytes, device, threshold)
+    def stage(self, rank, world, capacity_bytes, device, threshold, serialized_graph):
+        return self.module.init_custom_qr(rank, world, capacity_bytes, device, threshold, serialized_graph)
 
     def my_handle(self, ptr):
         return self.module.qr_get_handle(ptr)
@@ -72,11 +73,11 @@ class _NativeQR:
         self.module.qr_all_reduce(ptr, src, dst, _REGIME_FP, False)
 
 
-def _model_dtype():
+def _model_config():
     try:
         from vllm.config import get_current_vllm_config_or_none
         cfg = get_current_vllm_config_or_none()
-        return getattr(getattr(cfg, "model_config", None), "dtype", None)
+        return getattr(cfg, "model_config", None)
     except Exception:
         return None
 
@@ -90,12 +91,13 @@ class QuickAllReduce:
     """
 
     def __init__(self, group, device=None, *, force_gfx1030=False,
-                 gfx1030_so_path=None):
+                 gfx1030_so_path=None, require_eager_config=False):
         self.disabled = True
         self._gfx1030_experimental = False
         self._native = None
         self._ipc_ptr = 0
         self._poisoned = False
+        self._submission_lock = RLock()
         self.group = group
         self.rank = dist.get_rank(group=group)
         self.world = dist.get_world_size(group=group)
@@ -113,7 +115,12 @@ class QuickAllReduce:
                 raise RuntimeError(f"disabled ({blocker})")
             if not (force_gfx1030 and gfx1030_so_path):
                 raise RuntimeError("local capability or native path unavailable")
-            dtype = _model_dtype()
+            model = _model_config()
+            dtype = getattr(model, "dtype", None)
+            self._serialized_graph = env_set("ALU_QR_SERIALIZED_GRAPH")
+            if not self._serialized_graph and (require_eager_config or model is not None):
+                if getattr(model, "enforce_eager", None) is not True:
+                    raise RuntimeError("graph-capable/unknown serving mode; enable eager or explicitly opt in to serialized QuickReduce graphs")
             if dtype is not None and dtype not in _WIRE_DTYPES:
                 raise RuntimeError(f"model dtype {dtype}: QuickReduce is FP16-only")
             ordinal = eligible_device_index(device, "QUICK_REDUCE")
@@ -128,7 +135,8 @@ class QuickAllReduce:
             boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
             self._threshold = module.qr_2shot_threshold()
             return (boot_id, physical, module.qr_device_identity(ordinal),
-                    module.QR_LIFECYCLE_ABI, module.qr_max_size(), self._threshold)
+                    module.QR_LIFECYCLE_ABI, module.qr_max_size(), self._threshold,
+                    self._serialized_graph)
 
         def topology(members):
             physical = validate_members(members, _BOUNDARY_BYTES)
@@ -149,7 +157,7 @@ class QuickAllReduce:
         self._gfx1030_experimental = True
         self.disabled = False
         logger.warning_once(
-            "ALU QuickReduce active (lifecycle ABI 2): %s, TP%d, FP16 <= %d bytes",
+            "ALU QuickReduce active (lifecycle ABI 3): %s, TP%d, FP16 <= %d bytes",
             Path(self._native.path).name, self.world, _BOUNDARY_BYTES,
         )
 
@@ -160,7 +168,8 @@ class QuickAllReduce:
 
     def _stage(self):
         self._ipc_ptr = self._native.stage(
-            self.rank, self.world, _BOUNDARY_BYTES, self.device.index, self._threshold)
+            self.rank, self.world, _BOUNDARY_BYTES, self.device.index, self._threshold,
+            self._serialized_graph)
         if not self._ipc_ptr:
             raise RuntimeError("native stage returned no handle")
         return self._native.my_handle(self._ipc_ptr)
@@ -192,6 +201,10 @@ class QuickAllReduce:
                              inp.dtype in _WIRE_DTYPES, _BOUNDARY_BYTES)
 
     def quick_all_reduce(self, inp, *, out=None):
+        with self._submission_lock:
+            return self._submit(inp, out=out)
+
+    def _submit(self, inp, *, out=None):
         if not self.should_quick_allreduce(inp):
             raise RuntimeError("QuickReduce payload is ineligible")
         try:
@@ -214,6 +227,10 @@ class QuickAllReduce:
             raise
 
     def close(self):
+        with self._submission_lock:
+            self._close()
+
+    def _close(self):
         """Collective teardown; call on all ranks before destroying the CPU group.
 
         The caller must have stopped graph replay and new collective submissions.

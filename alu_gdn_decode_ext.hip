@@ -7,6 +7,7 @@
 // eliminates the single-fused kernel's cross-block conv_state data race.
 #include <torch/extension.h>
 #include "csrc/alu_gdn_precision.hpp"
+#include "csrc/alu_gdn_slots.hpp"
 #include <torch/torch.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <hip/hip_runtime.h>
@@ -31,6 +32,7 @@ torch::Tensor gdn_decode_fused(
                 "legacy GDN head counts mismatch");
     TORCH_CHECK(std::isfinite(scale) && std::isfinite(static_cast<float>(scale)), "GDN scale must be finite");
     c10::DeviceGuard guard(mixed.device());
+    alu_check_gdn_slots(state_idx, ssm_state.size(0));
     const int B = (int)mixed.size(0);
     auto stream = at::cuda::getCurrentCUDAStream(mixed.get_device()).stream();
     // conv_b may be None (bias-less conv1d, e.g. Qwen3.8): pass nullptr -> the
@@ -71,6 +73,7 @@ torch::Tensor gdn_decode_fused(
 
 PYBIND11_MODULE(gdn_decode_ext, m) {
     m.attr("GDN_LEGACY_PRECISION_ABI") = 1;
+    m.attr("GDN_SLOT_VALIDATION_ABI") = 1;
     m.def("gdn_decode_fused", &gdn_decode_fused,
           "ALU GDN decode (conv + delta-rule), TP-generic");
 }

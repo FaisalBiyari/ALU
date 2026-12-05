@@ -89,8 +89,20 @@ static inline void launch(Params p, hipStream_t stream) {
 } // namespace alu
 
 namespace {
-struct Key { long N, K; bool operator==(const Key&o) const {return N==o.N&&K==o.K;} };
-struct KeyH { size_t operator()(const Key&k) const { return std::hash<long>()(k.N ^ (k.K<<20)); } };
+struct Key {
+    long N, K; int device; bool f16;
+    bool operator==(const Key& o) const {
+        return N==o.N && K==o.K && device==o.device && f16==o.f16;
+    }
+};
+struct KeyH {
+    size_t operator()(const Key& k) const {
+        size_t h=std::hash<long>()(k.N);
+        for (long v : {k.K, (long)k.device, (long)k.f16})
+            h ^= std::hash<long>()(v) + 0x9e3779b9u + (h<<6) + (h>>2);
+        return h;
+    }
+};
 static std::unordered_map<Key,int,KeyH> g_bestP;
 static std::mutex g_mu;
 
@@ -121,7 +133,7 @@ static int pick_p(long N, long K, const at::Tensor& W, const at::Tensor& x,
     return bp;
 }
 
-at::Tensor skinny_impl(at::Tensor W, at::Tensor x, int64_t P, bool f16) {
+at::Tensor skinny_impl(at::Tensor W, at::Tensor x, int64_t P, bool f16, bool tune=false) {
     alu_native::packed(W, W, at::kHalf, "W");
     alu_native::packed(x, W, at::kHalf, "x");
     TORCH_CHECK(W.dim()==2 && x.dim()==1, "skinny expects W[N,K], x[K]");
@@ -134,23 +146,29 @@ at::Tensor skinny_impl(at::Tensor W, at::Tensor x, int64_t P, bool f16) {
     auto stream = at::cuda::getCurrentCUDAStream((c10::DeviceIndex)at::cuda::current_device()).stream();
     int useP = P <= 0 ? 0 : static_cast<int>(P);
     if (useP <= 0) {
-        Key key{N,K};
-        { std::lock_guard<std::mutex> lk(g_mu);
-          auto it=g_bestP.find(key);
-          if (it==g_bestP.end()) {
-            // CUDA-graph-capture-safe: NEVER run timing events inside capture.
-            hipStreamCaptureStatus cst = hipStreamCaptureStatusNone;
-            alu_native::hip_check(hipStreamIsCapturing(stream, &cst), "skinny capture status");
-            bool capturing = (cst != hipStreamCaptureStatusNone);
-            if (capturing) {
-                int hp = (N>=4096?1:(N>=2048?2:((K%4)==0?4:((K%2)==0?2:1))));
-                while (!alu_native::skinny_split_ok(K, hp)) hp /= 2;
-                it=g_bestP.emplace(key, hp).first;
-            } else {
-                it=g_bestP.emplace(key, pick_p(N,K,W,x,out,f16,stream)).first;
+        const Key key{N,K,W.get_device(),f16};
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            const auto it=g_bestP.find(key);
+            if (it!=g_bestP.end()) useP=it->second;
+        }
+        if (useP<=0) {
+            // Cold dispatch NEVER times kernels. A capture-time heuristic
+            // must not poison the measured per-device cache.
+            useP=N>=4096 ? 1 : (N>=2048 ? 2 : 4);
+            while (!alu_native::skinny_split_ok(K,useP)) useP/=2;
+            if (tune) {
+                hipStreamCaptureStatus status=hipStreamCaptureStatusNone;
+                alu_native::hip_check(hipStreamIsCapturing(stream,&status), "skinny tune capture status");
+                TORCH_CHECK(status==hipStreamCaptureStatusNone,
+                            "skinny tuning requires an explicit non-capturing warmup");
+                // Timing outside the map lock; only scalar plans are shared.
+                const int measured=pick_p(N,K,W,x,out,f16,stream);
+                std::lock_guard<std::mutex> lk(g_mu);
+                if (g_bestP.size() >= 4096) g_bestP.clear();
+                useP=g_bestP.emplace(key,measured).first->second;
             }
-          }
-          useP=it->second; }
+        }
     }
     alu::Params pp; pp.W=(const _Float16*)W.data_ptr(); pp.x=(const _Float16*)x.data_ptr();
     pp.out=out.data_ptr(); pp.out_f16=f16; pp.N=(int)N; pp.K=(int)K; pp.P=useP;
@@ -162,11 +180,16 @@ at::Tensor skinny_impl(at::Tensor W, at::Tensor x, int64_t P, bool f16) {
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
     m.def("skinny_mm", [](at::Tensor W, at::Tensor x, int64_t P){ return skinny_impl(W,x,P,false); },
-          "ALU-native M=1 skinny GEMM: out=x@W^T (W[N,K] fp16, x[K] fp16, out[N] fp32). P<=0 autotuned.",
+          "ALU-native M=1 skinny GEMM: out=x@W^T (W[N,K] fp16, x[K] fp16, out[N] fp32). P<=0 uses warmup cache or capture-safe heuristic.",
           py::arg("W"), py::arg("x"), py::arg("P") = -1);
     m.def("skinny_mm16", [](at::Tensor W, at::Tensor x, int64_t P){ return skinny_impl(W,x,P,true); },
           "ALU-native M=1 skinny GEMM, FP16 out: out=x@W^T (out[N] fp16). fp32-accum internally; "
-          "kills the fp32->fp16 cast tail. P<=0 autotuned.",
+          "kills the fp32->fp16 cast tail. P<=0 uses warmup cache or capture-safe heuristic.",
           py::arg("W"), py::arg("x"), py::arg("P") = -1);
+    m.def("skinny_tune", [](at::Tensor W, at::Tensor x, bool f16){
+        return skinny_impl(W,x,-1,f16,true);
+    }, py::arg("W"),py::arg("x"),py::arg("f16")=true,
+       "Explicit warmup-only timing; caller must exclude concurrent graph capture");
+    m.attr("SKINNY_TUNING_ABI") = 1;
     m.attr("__version__") = "0.9.2";
 }

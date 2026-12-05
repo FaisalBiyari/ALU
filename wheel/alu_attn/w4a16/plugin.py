@@ -46,6 +46,9 @@ def register():
     if getattr(ext, "W4A16_ZERO_OFFSET_ABI", 0) != 1:
         print("[alu-w4a16] registration OFF: rebuild extension for explicit zero-offset ABI", flush=True)
         return
+    if getattr(ext, "W4A16_BUFFER_ABI", 0) != 1:
+        print("[alu-w4a16] registration OFF: rebuild extension for invocation-owned buffers", flush=True)
+        return
     from . import kernel
     kernel.set_ext(ext)
     kernel.register_op()

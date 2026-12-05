@@ -327,9 +327,11 @@ struct AluArComms {
     uint16_t** d_base=nullptr;
     uint32_t* dbg_buf=nullptr;
     bool ready=false, quiesced=false;
+    bool serialized_graph=false, stream_bound=false;
+    hipStream_t owner_stream=nullptr;
     c10::Device owner() const { return c10::Device(c10::DeviceType::CUDA, device); }
 
-    void init(int64_t ws, int64_t rk, int64_t cap, int64_t dev, int64_t threshold) {
+    void init(int64_t ws, int64_t rk, int64_t cap, int64_t dev, int64_t threshold, bool graph) {
         TORCH_CHECK((ws==2 || ws==4) && rk>=0 && rk<ws, "ALU_AR: invalid group rank/size");
         TORCH_CHECK(cap>0 && cap<=MAX_N*2 && cap%16==0, "ALU_AR: invalid capacity");
         TORCH_CHECK(threshold>=0 && threshold<=MAX_N, "ALU_AR: invalid two-shot threshold");
@@ -338,6 +340,7 @@ struct AluArComms {
         TORCH_CHECK(dev>=0 && dev<count && dev<=std::numeric_limits<c10::DeviceIndex>::max(),
                     "ALU_AR: invalid visible device ordinal");
         world=(int)ws; rank=(int)rk; device=(int)dev; max_size=cap; twoshot_thresh=(int)threshold;
+        serialized_graph=graph;
         c10::DeviceGuard guard(owner());
         try {
             ALU_AR_CHECK(hipExtMallocWithFlags((void**)&local_buf, TOTAL_BUF, hipDeviceMallocUncached),
@@ -420,6 +423,19 @@ struct AluArComms {
                     "ALU_AR: payload exceeds capacity or 16-byte alignment");
         TORCH_CHECK((uintptr_t)in%16==0 && (uintptr_t)out%16==0,
                     "ALU_AR: tensor address must be 16-byte aligned");
+        hipStreamCaptureStatus capture=hipStreamCaptureStatusNone;
+        ALU_AR_CHECK(hipStreamIsCapturing(s,&capture),"capture status");
+        TORCH_CHECK(capture!=hipStreamCaptureStatusInvalidated,"ALU_AR: invalidated graph capture");
+        if (!serialized_graph) {
+            TORCH_CHECK(capture==hipStreamCaptureStatusNone,
+                        "ALU_AR: graph capture requires explicit serialized graph contract");
+            TORCH_CHECK(!stream_bound || s==owner_stream,
+                        "ALU_AR: eager communicator is bound to one stream");
+            owner_stream=s;
+            stream_bound=true;
+        }
+        // Opt-in graphs cannot be serialized by a host lock at replay time.
+        // Caller must order every capture/replay/eager submission per rank.
         int grid=(int)((numel+TILE_E-1)/TILE_E);
         int mode=numel>twoshot_thresh ? 1 : 0;
         quiesced=false;
@@ -452,13 +468,13 @@ std::string qr_device_identity(int64_t device) {
     TORCH_CHECK(pci[0], "ALU_AR: empty PCI identity");
     return pci;
 }
-fptr_t init_custom_qr(int64_t rank,int64_t world,int64_t capacity,int64_t device,int64_t threshold){
+fptr_t init_custom_qr(int64_t rank,int64_t world,int64_t capacity,int64_t device,int64_t threshold,bool serialized_graph){
     TORCH_CHECK(next_id<std::numeric_limits<fptr_t>::max(), "ALU_AR: ID range exhausted");
     auto c=std::make_unique<alu_ar::AluArComms>();
     // Reserve registry storage before allocating IPC resources.
     const auto id=next_id++;
     auto it=comms.emplace(id,std::move(c)).first;
-    try { it->second->init(world,rank,capacity,device,threshold); }
+    try { it->second->init(world,rank,capacity,device,threshold,serialized_graph); }
     catch (...) { comms.erase(it); throw; }
     return id;
 }
@@ -515,7 +531,7 @@ std::vector<int64_t> qr_diag(fptr_t p){
     return {(int64_t)h[0],(int64_t)h[1],(int64_t)h[2],(int64_t)h[3],(int64_t)h[4],(int64_t)h[5]};
 }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME,m){
-    m.attr("QR_LIFECYCLE_ABI")=2;
+    m.attr("QR_LIFECYCLE_ABI")=3;
     m.def("init_custom_qr",&init_custom_qr); m.def("qr_destroy",&qr_destroy);
     m.def("qr_quiesce",&qr_quiesce); m.def("qr_close_peers",&qr_close_peers);
     m.def("qr_get_handle",&qr_get_handle); m.def("qr_open_handles",&qr_open_handles);
@@ -523,5 +539,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME,m){
     m.def("qr_all_reduce",&qr_all_reduce,py::arg("ptr"),py::arg("in"),py::arg("out"),py::arg("quant"),py::arg("cast"),py::arg("stream")=0);
     m.def("qr_max_size",&qr_max_size);
     m.def("qr_diag",&qr_diag); m.def("qr_bufview",&qr_bufview);
-    m.def("ALU_AR_VERSION",[]{return "0.9.12-v5-lifecycle2";});
+    m.def("ALU_AR_VERSION",[]{return "0.9.12-v5-lifecycle3";});
 }

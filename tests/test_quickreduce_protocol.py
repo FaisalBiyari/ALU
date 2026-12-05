@@ -127,11 +127,11 @@ class QuickReduceProtocolTests(unittest.TestCase):
             self.assertNotIn("destroy", [name for _, name in group.events])
 
     def test_member_identity_and_configuration_agreement(self):
-        a = ("boot", 4, "0000:01:00.0", 2, 400000, 16384)
-        b = ("boot", 2, "0000:02:00.0", 2, 400000, 16384)
+        a = ("boot", 4, "0000:01:00.0", 3, 400000, 16384, False)
+        b = ("boot", 2, "0000:02:00.0", 3, 400000, 16384, False)
         self.assertEqual(validate_members([a, b], 327680), [4, 2])
         for index, replacement in ((0, "remote"), (1, 4), (2, a[2]),
-                                   (3, 1), (4, 327664), (5, 8192)):
+                                   (3, 2), (4, 327664), (5, 8192), (6, True)):
             bad = list(b)
             bad[index] = replacement
             with self.subTest(index=index), self.assertRaises(ValueError):

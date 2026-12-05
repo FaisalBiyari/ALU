@@ -13,7 +13,7 @@ from typing import Optional
 
 import torch
 
-from .concurrency import DecodePlan, plan_decode
+from .concurrency import DecodePlan, plan_decode, validate_workspace_use
 from .hardware import env_set
 
 
@@ -23,16 +23,20 @@ class DecodeWorkspace:
 
     Create before graph capture. Reusing this object overwrites previous outputs.
     Never share it between simultaneously executing graphs, streams, or TP ranks.
+    Output consumption must finish before reuse. Graphs require explicit opt-in.
     """
     plan: DecodePlan
     output: torch.Tensor
     scratch: torch.Tensor
     lse: Optional[torch.Tensor]
+    owner_stream: Optional[int] = None
+    serialized_graph: bool = False
 
 
 def create_decode_workspace(q: torch.Tensor, k_cache: torch.Tensor,
                             block_table: torch.Tensor, *, num_splits: int = 0,
-                            return_lse: bool = False) -> DecodeWorkspace:
+                            return_lse: bool = False,
+                            serialized_graph: bool = False) -> DecodeWorkspace:
     """Allocate fixed-shape buffers outside capture; metadata VALUES may change on replay."""
     if q.dim() not in (3, 4) or not q.is_cuda:
         raise ValueError("workspace requires a HIP/GPU q with packed or rectangular shape")
@@ -43,10 +47,13 @@ def create_decode_workspace(q: torch.Tensor, k_cache: torch.Tensor,
     plan = plan_decode(rows, q.shape[-2], k_cache.shape[2], q.shape[-1],
                        block_table.shape[1] * k_cache.shape[1], cu, num_splits)
     with torch.cuda.device(q.device):
+        if torch.cuda.is_current_stream_capturing():
+            raise RuntimeError("allocate decode workspace before capture, on its owning stream")
+        owner = torch.cuda.current_stream(q.device).cuda_stream
         return DecodeWorkspace(plan, torch.empty_like(q, memory_format=torch.contiguous_format),
                                torch.empty(plan.scratch_elements, device=q.device, dtype=torch.float32),
                                torch.empty(q.shape[:-1], device=q.device, dtype=torch.float32)
-                               if return_lse else None)
+                               if return_lse else None, owner, bool(serialized_graph))
 
 
 def paged_attention(q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor,
@@ -85,7 +92,7 @@ def paged_attention(q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tenso
     implement rollback, copy-on-write, or tree-attention masks.
 
     Metadata values and writable-page ownership are trusted hot-path inputs.
-    Use lab/concurrency_canary.py on the target GPU before deployment. Unlike the
+    Qualify cache ownership and concurrent replay on the target GPU. Unlike the
     compatibility API, this path does not silently copy/cast query or cache tensors.
     """
     if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
@@ -102,6 +109,16 @@ def paged_attention(q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tenso
     wr = -1 if wr is None or wr < 0 else int(wr)
     output = scratch = lse = None
     if workspace is not None:
+        if workspace.output.device != q.device or workspace.scratch.device != q.device:
+            raise ValueError("workspace must belong to the query GPU")
+        with torch.cuda.device(q.device):
+            validate_workspace_use(owner_stream=workspace.owner_stream,
+                current_stream=torch.cuda.current_stream(q.device).cuda_stream,
+                capturing=torch.cuda.is_current_stream_capturing(),
+                serialized_graph=workspace.serialized_graph)
+        if (workspace.plan.query_rows != q.shape[0] or workspace.plan.query_heads != q.shape[-2]
+                or workspace.plan.head_dim != q.shape[-1]):
+            raise ValueError("workspace was created for a different query geometry")
         if workspace.plan.kv_heads != k_cache.shape[2]:
             raise ValueError("workspace was created for a different KV-head geometry")
         if num_splits not in (0, workspace.plan.num_splits):

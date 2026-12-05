@@ -2,7 +2,7 @@
 
 Correction 10 preserves the gfx1030 FP16 QuickReduce v5 reduction algorithms,
 local TP2/TP4 scope and inclusive 327680-byte routing boundary. The native
-lifecycle ABI is now 2. Old bundled libraries are rejected by development
+lifecycle ABI is now 3 (Correction 11 adds execution policy agreement). Old bundled libraries are rejected by development
 Python code; rebuild the entire engine before qualification. Existing release
 wheels and launchers are unchanged.
 
@@ -13,7 +13,7 @@ handshake, including ranks whose local ALU policy is disabled, GPU is
 ineligible, or native library is missing. The host communicator remains intact.
 
 1. Prepare: vote on local capability, model dtype, selected visible device,
-   native ABI, native capacity, and two-shot threshold. A local failure is a
+   native ABI, native capacity, two-shot threshold, and serialized graph policy. A local failure is a
    group-wide rejection. Require distinct physical identifiers and PCI BDFs,
    a common Linux kernel boot ID, and a fully connected peer clique. A common
    boot ID does not establish IPC namespace/access; the bind vote tests that.
@@ -35,7 +35,7 @@ integer in [0,200000]; all ranks must agree. Other tuning defaults are unchanged
 ## Runtime contract
 
 FP16 payloads with positive element counts, byte counts divisible by 16, and
-payloads <= 327680 bytes select QuickReduce. BF16, larger or unsupported
+payloads <= 327680 bytes select QuickReduce in an active group. BF16, larger or unsupported
 payloads select the host complement. Rank-local pointer alignment and strides
 cannot determine the collective route: an eligible noncontiguous or unaligned
 view is materialized as an aligned contiguous input before native execution.
@@ -60,8 +60,11 @@ are best effort and may be unavailable after a device fault. No additional
 kernel launch or host/device synchronization is added per eligible aligned
 collective. Cross-stream execution, simultaneous graph replay, memory ordering
 on physical links and performance must still be qualified. The current
-protocol assumes ordered execution per communicator; Correction 11 addresses
-concurrency and graph ownership.
+protocol assumes ordered execution per communicator. Development defaults
+require eager serving and one owning stream; graph-capable serving retains
+host collectives unless all ranks explicitly set ALU_QR_SERIALIZED_GRAPH=1.
+That opt-in requires strictly serialized graph/eager use and graph destruction
+before collective teardown. See [concurrency contract](CONCURRENCY.md).
 
 ## Rollback and shutdown
 

@@ -168,7 +168,7 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
             if env_set("ALU_GDN_DECODE_NONFUSED", default=True):
                 try:
                     from alu_attn import _C as _alu_C
-                    _v4 = _alu_C.gdn_dec_v4
+                    _v4 = (_alu_C.gdn_dec_v4 if getattr(_alu_C, "GDN_SLOT_VALIDATION_ABI", 0) == 1 else None)
                     decay_fp32_ok = getattr(_alu_C, "GDN_DECAY_DTYPE_ABI", 0) == 1
                 except Exception:
                     _v4 = None
@@ -184,7 +184,11 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
                     return _delegate()
                 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
                     causal_conv1d_update)
-                mutation_started = True
+                # Validate replay-time indices before stock convolution mutates cache.
+                if cs.device != ss.device or cs.size(0) != ss.size(0):
+                    return _delegate()
+                mutation_started = True  # any later failure is fatal, not a stock retry
+                _alu_C.gdn_validate_slots(idx, ss.size(0))
                 mixed_c = causal_conv1d_update(
                     mixed, cs, cw, self.conv1d.bias, self.activation,
                     conv_state_indices=idx, validate_data=False)
@@ -198,7 +202,7 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
             # Legacy fused extension is a DIFFERENT ABI: FP16 state and
             # decay vectors only. Never reinterpret FP32 state as FP16.
             ext = _ext_loaded()
-            if ext is None:
+            if ext is None or getattr(ext, "GDN_SLOT_VALIDATION_ABI", 0) != 1:
                 return _delegate()
             reason = gdn_decode_reason(mixed, a, b, self.A_log, self.dt_bias,
                                        ss, idx, _outbuf, legacy=True)

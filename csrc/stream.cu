@@ -25,3 +25,13 @@ extern "C" int alu_device_cu_count(long long dev){
 extern "C" int alu_last_launch_error(){
     return (int)hipGetLastError();
 }
+
+
+// Only queried by capture-unsafe optional attention paths. No synchronization.
+extern "C" int alu_stream_capture_status(long long dev) {
+    auto stream=at::cuda::getCurrentCUDAStream((c10::DeviceIndex)dev).stream();
+    hipStreamCaptureStatus status=hipStreamCaptureStatusNone;
+    auto error=hipStreamIsCapturing(stream,&status);
+    if(error!=hipSuccess) return -1;
+    return status==hipStreamCaptureStatusNone ? 0 : 1;
+}

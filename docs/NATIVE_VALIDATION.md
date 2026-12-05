@@ -22,12 +22,13 @@ HSA/force/disable policies. Rebuild the complete engine before using them.
   trap before an invalid state access. Null slots retain their prior handling.
   A device trap is an asynchronous fatal error, not recoverable stock
   fallback: discard affected request state and restart the worker if needed.
-  Duplicate state slots, all alias combinations, and fused inter-workgroup
-  barrier safety still need qualification. The stock convolution scheduler
-  remains responsible for indices before that separate operation.
+  Correction 11 adds device-side duplicate/bounds checks before convolution
+  and recurrence, and disables the experimental v3 spin barrier. Cross-call
+  writable slot ownership and remaining alias combinations are scheduler
+  contracts; see [concurrency contract](CONCURRENCY.md).
 - Checked HIP return codes report immediate launch errors without adding a
-  device-wide synchronization. Existing skinny autotuning waits remain
-  outside graph capture. Asynchronous memory faults may surface later;
+  device-wide synchronization. Skinny autotuning waits are restricted to explicit warmup
+  outside concurrent graph capture. Asynchronous memory faults may surface later;
   successful launch is not proof of execution or numerical correctness.
 
 ## Tests

@@ -5,6 +5,7 @@
 // red16_sum (the 16-lane DPP group already spans all 128 q/k cols).
 #include <torch/extension.h>
 #include "alu_gdn_precision.hpp"
+#include "alu_gdn_slots.hpp"
 #include "../kernels/gdn_decode.hip"
 #include "../kernels/gdn_decode_v4.hip"
 extern "C" void* alu_current_stream(long long dev);
@@ -18,6 +19,7 @@ std::vector<torch::Tensor> gdn_dec_v4(
     TORCH_CHECK(mixed_qkv.is_cuda(), "gdn_dec_v4 requires HIP tensors");
     alu_check_gdn_recurrence(mixed_qkv, a, b, A_log, dt_bias, ssm_state, ssm_idx, out);
     c10::DeviceGuard guard(mixed_qkv.device());
+    alu_check_gdn_slots(ssm_idx, ssm_state.size(0));
     TORCH_CHECK(mixed_qkv.scalar_type()==torch::kHalf, "gdn_dec_v4 supports fp16 io only");
     TORCH_CHECK(ssm_state.scalar_type()==torch::kFloat32, "ssm_state must be fp32");
     TORCH_CHECK(mixed_qkv.dim()==2 && out.dim()==4 && ssm_idx.dim()==1, "bad dims");
@@ -54,4 +56,9 @@ std::vector<torch::Tensor> gdn_dec_v4(
     gdn_dec_v4_launch(p, alu_current_stream((long long)mixed_qkv.get_device()));
     alu_native::launch_check("gdn_dec_v4_launch");
     return {out, ssm_state};
+}
+
+
+void gdn_validate_slots(torch::Tensor idx, int64_t slots) {
+    alu_check_gdn_slots(idx,slots);
 }

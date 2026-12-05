@@ -27,17 +27,10 @@
 #include "csrc/alu_native_checks.hpp"
 #include <ATen/cuda/CUDAContext.h>
 #include <hip/hip_runtime.h>
-#include <atomic>
 #include <cstdint>
-#include <unordered_map>
 #include <algorithm>
 
 // Capture state + immortal table live in the w4a16 ext TU (same .so) at
-// GLOBAL scope — declare them here at global scope too (NOT inside an
-// anonymous namespace, or the symbols get mangled per-TU).
-extern std::atomic<int> g_capturing;
-extern std::unordered_map<long, torch::Tensor> g_immortal;
-
 namespace {
 
 __device__ inline float dot8(const uint4 wv, const uint4 xv) {
@@ -152,25 +145,10 @@ torch::Tensor alu_fp16_gemv(torch::Tensor x, torch::Tensor w) {
     torch::Tensor slab; // retain allocation through all dependent launches
     float* slabp = nullptr;
     if (ksplit > 1) {
-        const bool capturing = g_capturing.load() == 1;
-        if (capturing) {
-            // immortal slab: fixed pointer across graph replays
-            const long key = (long)dev | 0x10000000000L |
-                             ((long)N << 8) | (long)ksplit;
-            auto it = g_immortal.find(key);
-            if (it != g_immortal.end()) {
-                slab = it->second;
-            } else {
-                slab = torch::zeros({(long)ksplit, N}, torch::TensorOptions()
-                    .dtype(torch::kFloat32).device(torch::kCUDA, dev));
-                g_immortal.emplace(key, slab);
-            }
-            slabp = slab.data_ptr<float>();
-        } else {
-            slab = torch::zeros({(long)ksplit, N}, torch::TensorOptions()
-                .dtype(torch::kFloat32).device(torch::kCUDA, dev));
-            slabp = slab.data_ptr<float>();
-        }
+        // Each split kernel writes its own slab. The owning tensor remains
+        // alive through reduction; graph capture uses allocator-owned storage.
+        slab = torch::empty({(long)ksplit, N}, x.options().dtype(torch::kFloat32));
+        slabp = slab.data_ptr<float>();
     }
 
     const int warps_per_block = 8;   // 256 threads
@@ -211,7 +189,7 @@ torch::Tensor alu_fp16_gemv(torch::Tensor x, torch::Tensor w) {
 //     the x and W loads are fully coalesced;
 //   * fp32 accumulation via fdot2 (shared dot8 helper above);
 //   * ksplit>1 (only when M*blocks_n < 40, i.e. M=1): fp32 slab
-//     [M, KSPLIT, N] + reduce, immortal path under CUDA-graph capture;
+//     [M, KSPLIT, N] + reduce, per-call allocator-owned storage under graph capture;
 //   * M large (prefill): ksplit=1, direct to out, grid fills the CUs.
 // ============================================================================
 namespace {
@@ -377,27 +355,10 @@ torch::Tensor alu_ba_any(torch::Tensor x, torch::Tensor w, torch::Tensor bias) {
     torch::Tensor slab; // retain allocation through all dependent launches
     float* slabp = nullptr;
     if (ksplit > 1) {
-        const bool capturing = g_capturing.load() == 1;
-        if (capturing) {
-            const long key = ((long)dev << 40) | (1L << 39) |
-                             ((long)N << 32) | ((long)ksplit << 24) |
-                             (long)M;
-            auto it = g_immortal.find(key);
-            if (it != g_immortal.end()) {
-                slab = it->second;
-            } else {
-                slab = torch::zeros({(long)M, (long)ksplit, (long)N},
-                    torch::TensorOptions()
-                        .dtype(torch::kFloat32).device(torch::kCUDA, dev));
-                g_immortal.emplace(key, slab);
-            }
-            slabp = slab.data_ptr<float>();
-        } else {
-            slab = torch::zeros({(long)M, (long)ksplit, (long)N},
-                torch::TensorOptions()
-                    .dtype(torch::kFloat32).device(torch::kCUDA, dev));
-            slabp = slab.data_ptr<float>();
-        }
+        // Each split kernel writes its own slab. The owning tensor remains
+        // alive through reduction; graph capture uses allocator-owned storage.
+        slab = torch::empty({(long)M, (long)ksplit, (long)N}, x.options().dtype(torch::kFloat32));
+        slabp = slab.data_ptr<float>();
     }
 
     alu_ba_gemv_kernel<<<dim3(blocks_n, (unsigned)M, (unsigned)ksplit), 256,

@@ -57,10 +57,10 @@ def establish(gather, world, stage, bind, quiesce, close_peers, destroy):
 
 
 def validate_members(members, boundary):
-    """Shared vote data: kernel boot ID, physical ID, PCI BDF, ABI, capacity, threshold."""
-    if not members or any(not isinstance(m, tuple) or len(m) != 6 for m in members):
+    """Shared vote data: kernel boot ID, physical ID, PCI BDF, ABI, capacity, threshold, serialized graph mode."""
+    if not members or any(not isinstance(m, tuple) or len(m) != 7 for m in members):
         raise ValueError("invalid member metadata")
-    boot, physical, pci, abi, capacities, thresholds = zip(*members)
+    boot, physical, pci, abi, capacities, thresholds, graph_modes = zip(*members)
     if not all(isinstance(b, str) and b for b in boot) or len(set(boot)) != 1:
         raise ValueError("group must share one host kernel")
     if (any(type(p) is not int or p < 0 for p in physical) or
@@ -68,13 +68,15 @@ def validate_members(members, boundary):
             any(not isinstance(p, str) or not p for p in pci) or
             len(set(pci)) != len(members)):
         raise ValueError("distinct physical GPU identities required")
-    if any(a != 2 for a in abi):
-        raise ValueError("matching lifecycle ABI 2 required")
+    if any(a != 3 for a in abi):
+        raise ValueError("matching lifecycle ABI 3 required")
     if any(type(c) is not int or c < boundary for c in capacities):
         raise ValueError("native capacity is below routing boundary")
     if any(type(t) is not int or t < 0 or t > min(capacities) // 2
            for t in thresholds) or len(set(thresholds)) != 1:
         raise ValueError("ranks must agree on two-shot threshold")
+    if any(type(g) is not bool for g in graph_modes) or len(set(graph_modes)) != 1:
+        raise ValueError("ranks must agree on serialized graph policy")
     return list(physical)
 
 

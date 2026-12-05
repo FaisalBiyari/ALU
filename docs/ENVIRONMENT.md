@@ -52,6 +52,7 @@ libraries, invent devices, or waive tensor/ABI/topology requirements.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | ALU_GDN_DECODE_NONFUSED | on | Prefer base GDN v4/nonfused route; off selects legacy route if its existing constraints allow |
+| ALU_QR_SERIALIZED_GRAPH | off | Explicit operator promise of strictly serialized native QuickReduce graph replay; group agreement required |
 | ALU_W4A16_APPEND | off | Keep stock kernel priority when registering ALU W4A16 |
 | ALU_QWEN3827_RESOLVE | off | Re-evaluate cached add-on capabilities for diagnostics; not recommended in timed runs |
 | ALU_DISPATCH_DEBUG | off | Emit attention route diagnostics |

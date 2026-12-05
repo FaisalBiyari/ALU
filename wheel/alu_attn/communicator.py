@@ -42,6 +42,7 @@ class AluCommunicator(_HostCudaCommunicator):
         self._alu_qr_comm = _AluQuickAllReduce(
             group=self.cpu_group, device=self.device,
             force_gfx1030=force, gfx1030_so_path=path,
+            require_eager_config=True,
         )
         qr = self._alu_qr_comm
         if not qr.disabled:

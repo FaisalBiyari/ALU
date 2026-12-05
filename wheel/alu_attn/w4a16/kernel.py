@@ -10,9 +10,8 @@
 #     offset, default 1. Symmetric GPTQ synthesizes exact z=8.
 #   * ONE opaque torch custom-op leaf ("alu_w4a16::gemm"); NO M-branch or
 #     shape logic in traced Python — runtime dispatch lives inside the op.
-#   * fake_impl promises a fresh [M, N] fp16 tensor; the ext returns a fresh
-#     allocation in eager mode (capture-mode reuses a stable buffer, which is
-#     exactly what CUDA-graph replay needs).
+#   * fake_impl promises a fresh [M, N] fp16 tensor; native execution uses
+#     a fresh allocation in eager AND capture mode. PyTorch owns graph storage.
 #   * ineligible configs never reach the op (can_implement gates at load;
 #     stock chain stays available as fallback for anything we reject).
 import os
@@ -34,6 +33,8 @@ _ext = None  # set once by plugin.register() after the .so is loaded
 
 def set_ext(ext):
     global _ext
+    if getattr(ext, "W4A16_BUFFER_ABI", 0) != 1:
+        raise RuntimeError("W4A16 invocation-owned buffer ABI required; rebuild engine")
     _ext = ext
 
 

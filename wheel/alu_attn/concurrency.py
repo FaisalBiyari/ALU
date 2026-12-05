@@ -109,3 +109,16 @@ def full_attention_kv_bytes(sequence_lengths: Iterable[int], *, attention_layers
         _integer(length, "sequence length", 0)
         pages += (length + lookahead_tokens + page_size - 1) // page_size
     return pages * page_size * attention_layers * local_kv_heads * head_dim * element_bytes * 2
+
+
+def validate_workspace_use(*, owner_stream: int | None, current_stream: int,
+                           capturing: bool, serialized_graph: bool) -> None:
+    """Validate host-observable workspace ownership, not graph replay itself.
+
+    Explicit graph opt-in promises no simultaneous execution/replay using this
+    workspace; Python cannot enforce that promise after graph capture.
+    """
+    if owner_stream is None or owner_stream != current_stream:
+        raise RuntimeError("decode workspace belongs to a different stream; allocate one per stream")
+    if capturing and not serialized_graph:
+        raise RuntimeError("decode workspace capture requires explicit serialized_graph=True")

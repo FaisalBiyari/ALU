@@ -46,12 +46,15 @@ from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (  # noqa:
 _ALU_GDN = None
 _ALU_GDN_V4 = None
 _DECAY_FP32_OK = False
+_VALIDATE_SLOTS = None
 try:
     import alu_attn as _alu_pkg
 
     _ALU_GDN = _alu_pkg._C.gdn_dec
     _ALU_GDN_V4 = getattr(_alu_pkg._C, "gdn_dec_v4", None)
     _DECAY_FP32_OK = getattr(_alu_pkg._C, "GDN_DECAY_DTYPE_ABI", 0) == 1
+    if getattr(_alu_pkg._C, "GDN_SLOT_VALIDATION_ABI", 0) == 1:
+        _VALIDATE_SLOTS = _alu_pkg._C.gdn_validate_slots
 except Exception as _e:  # noqa: BLE001 - loud, never silent
     _logger.error("alu-qwen3827: _C.gdn_dec import FAILED: %r (GDN decode will use stock)", _e)
 
@@ -79,6 +82,8 @@ def _cap() -> dict:
 
 
 def _fn():
+    if _VALIDATE_SLOTS is None:
+        return None
     return _ALU_GDN_V4 if (_PREF == "v4" and _ALU_GDN_V4 is not None) else _ALU_GDN
 
 
@@ -179,6 +184,10 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
             return super()._forward_core_decode_aiter(qkvz, ba, z_out, core_attn_out, attn_metadata)
         if z_out is not None and z_view is not None:
             z_out.copy_(z_view.reshape(z_out.shape))
+        # Replay-time slot validation precedes the stateful convolution.
+        if conv_state.device != ssm_state.device or conv_state.size(0) != ssm_state.size(0):
+            raise RuntimeError("GDN convolution and recurrent slot storage disagree")
+        _VALIDATE_SLOTS(state_idx, ssm_state.size(0))
         # Stateful convolution begins here. A later failure must not replay it.
         mixed_qkv_non_spec = causal_conv1d_update(
             mixed_qkv[:num_actual],
@@ -250,6 +259,9 @@ class AluQwenGatedDeltaNetAttention(_StockGDN):  # type: ignore[misc, valid-type
         conv_weights = self.conv1d.weight.view(
             self.conv1d.weight.size(0), self.conv1d.weight.size(2)
         )
+        if conv_state.device != ssm_state.device or conv_state.size(0) != ssm_state.size(0):
+            raise RuntimeError("GDN convolution and recurrent slot storage disagree")
+        _VALIDATE_SLOTS(state_idx, ssm_state.size(0))
         mixed_qkv_non_spec = causal_conv1d_update(
             mixed_qkv,
             conv_state,
