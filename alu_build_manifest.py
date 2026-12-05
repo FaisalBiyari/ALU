@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Source and output inventory for the Linux/ROCm engine build."""
 from pathlib import Path
+import hashlib
+import json
 import re
 import shutil
 import sysconfig
@@ -23,9 +25,12 @@ NATIVE_SOURCES = {
     "alu_attn.smallm_ext": ("alu_smallm_ext.hip",),
     "alu_attn.w4a16.alu_w4a16_ext": ("alu_w4a16.hip", "alu_gemv.hip"),
 }
+IDENTITY_HEADER = "csrc/alu_build_identity.generated.h"
+COMMON_SOURCE = "csrc/alu_build_identity.cpp"
+NATIVE_SOURCES = {name: (*sources, COMMON_SOURCE) for name, sources in NATIVE_SOURCES.items()}
 FIXED_NAMES = frozenset({"qr_gfx1030_vllm034", "alu_w4a16_ext"})
 SUPPORT_FILES = (
-    "setup.py", "alu_build_policy.py", "alu_build_manifest.py", "README.md",
+    "setup.py", "alu_build_policy.py", "alu_build_manifest.py", "alu_native_contract.py", "README.md",
     "LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "docs/PURITY.md",
     "docs/BUILD.md", "docs/VERSIONING.md", "docs/HARDWARE.md", "docs/ENVIRONMENT.md", "docs/NUMERICS.md", "docs/NATIVE_VALIDATION.md", "docs/QUICKREDUCE.md", "docs/CONCURRENCY.md", "docs/VLLM_INTEGRATION.md", "docs/DEPLOYMENT.md", "docs/CI.md", "MANIFEST.in",
 )
@@ -51,11 +56,9 @@ def native_inputs(root):
     return sorted(p.relative_to(root).as_posix() for p in seen)
 
 
-def stage_engine(root, destination):
-    """Copy only source inputs into a new directory, never shipped binaries."""
-    root, destination = Path(root).resolve(), Path(destination).resolve()
-    if destination.exists():
-        raise RuntimeError("Engine staging directory must not already exist")
+def stage_inputs(root):
+    """Exact, source-only inputs; the generated identity header is not an input."""
+    root = Path(root).resolve()
     package = root / "wheel/alu_attn"
     if not (package / "__init__.py").is_file():
         raise RuntimeError("Missing engine Python package")
@@ -65,11 +68,48 @@ def stage_engine(root, destination):
         source = root / rel
         if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(root):
             raise RuntimeError(f"Missing or unsafe staging input: {rel}")
+    return sorted(inputs)
+
+
+def input_digests(root):
+    root = Path(root).resolve()
+    return {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in stage_inputs(root)}
+
+
+def build_identity(digests):
+    """Canonical digest of native/packaging inputs; independent of absolute paths."""
+    return hashlib.sha256(json.dumps(digests, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def native_identity(root):
+    """Identity of native sources and build configuration, not documentation."""
+    root = Path(root).resolve()
+    paths = set(native_inputs(root)) | {"setup.py", "alu_build_manifest.py", "alu_build_policy.py"}
+    return build_identity({rel: hashlib.sha256((root / rel).read_bytes()).hexdigest()
+                           for rel in sorted(paths)})
+
+
+def identity_header(identity):
+    if not re.fullmatch(r"[0-9a-f]{64}", identity):
+        raise ValueError("invalid source identity")
+    return '#pragma once\n#define ALU_NATIVE_BUILD_ID "' + identity + '"\n'
+
+
+def stage_engine(root, destination):
+    """Copy only source inputs into a new directory, never shipped binaries."""
+    root, destination = Path(root).resolve(), Path(destination).resolve()
+    if destination.exists():
+        raise RuntimeError("Engine staging directory must not already exist")
+    inputs = stage_inputs(root)
     destination.mkdir(parents=True)
-    for rel in sorted(inputs):
+    for rel in inputs:
         target = destination / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / rel, target)
+    digests = input_digests(destination)
+    identity = native_identity(destination)
+    (destination / IDENTITY_HEADER).write_text(identity_header(identity), encoding="ascii")
+    return digests, identity
 
 
 def expected_native_members(ext_suffix=None):

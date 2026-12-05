@@ -16,6 +16,12 @@ if any((ROOT / "wheel/alu_attn").rglob("*.so")):
 
 manifest = runpy.run_path(str(ROOT / "alu_build_manifest.py"))
 dependencies = manifest["native_inputs"](ROOT)
+identity_header = ROOT / manifest["IDENTITY_HEADER"]
+identity = os.environ.get("ALU_EXPECTED_BUILD_ID", "")
+if (not identity_header.is_file() or identity != manifest["native_identity"](ROOT)
+        or identity_header.read_text(encoding="ascii") != manifest["identity_header"](identity)):
+    raise RuntimeError("Missing or inconsistent clean-build identity; use scripts/build_engine_wheel.py")
+dependencies.append(str(identity_header.relative_to(ROOT)))
 policy = runpy.run_path(str(ROOT / "alu_build_policy.py"))
 policy["validate_environment"]()
 arch = os.environ.setdefault("PYTORCH_ROCM_ARCH", "gfx1030")
@@ -56,7 +62,8 @@ class AluBuildExtension(BuildExtension):
 extensions = []
 for name, sources in manifest["NATIVE_SOURCES"].items():
     qr = name.endswith(".qr_gfx1030_vllm034")
-    flags = {"cxx": [], "nvcc": ["--offload-arch=gfx1030"]}
+    flags = {"cxx": ["-include", str(identity_header)],
+             "nvcc": ["--offload-arch=gfx1030"]}
     macros = []
     if qr:
         flags["nvcc"].append("-fno-gpu-rdc")

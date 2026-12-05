@@ -54,8 +54,10 @@ class SetupContractTests(unittest.TestCase):
 
     def invoke(self, arch="gfx1030"):
         cwd = Path.cwd()
+        identity = manifest.native_identity(self.repo)
+        (self.repo / manifest.IDENTITY_HEADER).write_text(manifest.identity_header(identity), encoding="ascii")
         try:
-            with patch.dict(os.environ, {"PYTORCH_ROCM_ARCH": arch}), \
+            with patch.dict(os.environ, {"PYTORCH_ROCM_ARCH": arch, "ALU_EXPECTED_BUILD_ID": identity}), \
                  patch.dict(sys.modules, self.modules), patch("setuptools.setup") as setup:
                 runpy.run_path(str(self.repo / "setup.py"), run_name="__main__")
                 return setup.call_args.kwargs
@@ -75,6 +77,9 @@ class SetupContractTests(unittest.TestCase):
         for ext in extensions:
             self.assertEqual(tuple(ext.sources), manifest.NATIVE_SOURCES[ext.name])
             self.assertIn("--offload-arch=gfx1030", ext.extra_compile_args["nvcc"])
+            self.assertIn(manifest.COMMON_SOURCE, ext.sources)
+            self.assertIn(str(self.repo / manifest.IDENTITY_HEADER), ext.extra_compile_args["cxx"])
+            self.assertIn(manifest.IDENTITY_HEADER, ext.depends)
         command = result["cmdclass"]["build_ext"](Distribution({"ext_modules": extensions}))
         command.ensure_finalized()
         suffix = sysconfig.get_config_var("EXT_SUFFIX")
