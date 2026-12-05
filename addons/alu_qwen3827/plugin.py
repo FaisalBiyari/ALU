@@ -116,8 +116,14 @@ def _register_addon_plugins() -> None:
 try:
     from alu_attn.integration import startup_once
 except ImportError:
-    register_addon_plugins = _register_addon_plugins
+    _register_once = _register_addon_plugins
 else:
-    register_addon_plugins = startup_once(_register_addon_plugins)
+    _register_once = startup_once(_register_addon_plugins)
+
+
+def register_addon_plugins() -> None:
+    """Public wheel entry point; preserve the process-local startup guard."""
+    return _register_once()
+
 
 register_plugins = register_addon_plugins

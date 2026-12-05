@@ -147,6 +147,68 @@ class WheelContractTests(unittest.TestCase):
         self.assertEqual(verify_wheel(built[0], self.root, "addon")["entry_points"], 1)
 
 
+    def test_actual_addon_wheel_entry_point(self):
+        # Exercise the real package, not a synthetic top-level function fixture.
+        output = self.root.parent / "real-addon-wheel"
+        result = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/build_addon_wheel.py"),
+                                 "--output-dir", str(output)], cwd=ROOT,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        wheels = list(output.glob("*.whl"))
+        self.assertEqual(len(wheels), 1)
+        self.assertEqual(verify_wheel(wheels[0], ROOT, "addon")["entry_points"], 1)
+        installed = self.root.parent / "real-addon-installed"
+        with zipfile.ZipFile(wheels[0]) as archive:
+            archive.extractall(installed)
+        code = r'''import importlib.abc
+from importlib import metadata
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, patch
+import sys
+
+installed, engine, mode = sys.argv[1:]
+sys.path.insert(0, installed)
+if mode == "engine-present":
+    sys.path.insert(0, engine)
+
+class Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        root = fullname.split(".")[0]
+        if root in {"torch", "vllm"} or fullname == "alu_attn._C":
+            raise AssertionError("Premature GPU or host import: " + fullname)
+        if mode == "engine-missing" and root == "alu_attn":
+            raise ModuleNotFoundError(fullname)
+
+sys.meta_path.insert(0, Block())
+dist, = metadata.distributions(path=[installed])
+entry, = dist.entry_points
+assert entry.value == "alu_qwen3827.plugin:register_addon_plugins"
+register = entry.load()
+from alu_qwen3827 import plugin, policy
+assert register is plugin.register_addon_plugins
+assert plugin.register_plugins is register
+if mode == "engine-present":
+    resolve = Mock(return_value={"base_on": False})
+    report = Mock()
+    with patch.object(policy, "resolve_addon_capability", resolve), patch.object(policy, "report_addon_capability", report):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda _: register(), range(32)))
+        plugin.register_plugins()
+    resolve.assert_called_once_with()
+    report.assert_called_once_with({"base_on": False})
+else:
+    assert not policy.resolve_addon_capability()["base_on"]
+    register()
+assert "torch" not in sys.modules
+assert "vllm" not in sys.modules
+'''
+        for mode in ("engine-present", "engine-missing"):
+            with self.subTest(mode=mode):
+                result = subprocess.run([sys.executable, "-I", "-c", code, str(installed),
+                                         str(ROOT / "wheel"), mode], cwd=ROOT,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_installed_metadata_discovery(self):
         installed = self.root.parent / "installed"
         installed.mkdir()
