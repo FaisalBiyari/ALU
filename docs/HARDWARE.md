@@ -24,6 +24,9 @@ import time.
 
 ## Environment controls and precedence
 
+See the [environment variable reference](ENVIRONMENT.md) for the complete
+runtime control inventory and defaults.
+
 Set variables before starting the process; they are startup controls, not
 a mechanism for undoing registered operators in a running worker.
 

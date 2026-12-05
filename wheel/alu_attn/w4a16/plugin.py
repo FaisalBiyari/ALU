@@ -16,7 +16,7 @@
 import os
 import importlib.util
 import logging
-from alu_attn.hardware import inspect_hardware, part_disabled
+from alu_attn.hardware import component_status, env_set
 
 log = logging.getLogger("alu_attn.w4a16")
 
@@ -26,10 +26,7 @@ SO = os.environ.get("ALU_W4A16_EXT", "") or os.path.join(
 
 
 def register():
-    if part_disabled("W4A16"):
-        print("[alu-w4a16] registration DISABLED (env)", flush=True)
-        return
-    hardware = inspect_hardware("W4A16")
+    hardware = component_status("W4A16")
     if not hardware.eligible:
         print(f"[alu-w4a16] registration OFF: {hardware.reason}", flush=True)
         return
@@ -52,7 +49,7 @@ def register():
     from vllm.model_executor.kernels.linear import register_linear_kernel
     register_linear_kernel(kernel.AluW4A16LinearKernel, PlatformEnum.ROCM, "mp")
     arch = ", ".join(hardware.architectures)
-    if os.environ.get("ALU_W4A16_APPEND") == "1":
+    if env_set("ALU_W4A16_APPEND"):
         print(f"[alu-w4a16] kernel registered (appended; "
               f"ALU_W4A16_APPEND=1) [{arch}]", flush=True)
     else:

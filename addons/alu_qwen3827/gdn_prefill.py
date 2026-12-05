@@ -45,12 +45,10 @@ def _base_gdn_prefill_state() -> str:
     no vLLM needed). Returns a human string: the state + why.
     """
     try:
-        from alu_attn.hardware import inspect_hardware, part_disabled
+        from alu_attn.hardware import component_status
     except Exception:  # noqa: BLE001
         return "absent (base alu-attn hardware policy unavailable)"
-    if part_disabled("GDN_PREFILL"):
-        return "OFF (ALU_DISABLE or ALU_DISABLE_GDN_PREFILL)"
-    hardware = inspect_hardware("GDN_PREFILL")
+    hardware = component_status("GDN_PREFILL")
     if not hardware.eligible:
         return f"OFF ({hardware.reason})"
     try:

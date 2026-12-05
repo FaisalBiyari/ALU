@@ -1,5 +1,5 @@
 include LICENSE NOTICE README.md alu_build_manifest.py alu_build_policy.py
-include LICENSES/Apache-2.0.txt docs/PURITY.md docs/BUILD.md docs/VERSIONING.md docs/HARDWARE.md
+include LICENSES/Apache-2.0.txt docs/PURITY.md docs/BUILD.md docs/VERSIONING.md docs/HARDWARE.md docs/ENVIRONMENT.md
 include *.hip
 recursive-include csrc *.h *.hpp *.cu *.cpp
 recursive-include kernels *.h *.hpp *.hip *.inc

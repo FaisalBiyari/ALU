@@ -31,7 +31,6 @@
 from __future__ import annotations
 
 import logging
-import os
 
 _logger = logging.getLogger("alu_attn.triton_winners")
 
@@ -90,13 +89,10 @@ def install_winners() -> bool:
     if _installed:
         return True
     try:
-        from alu_attn.platform import resolve_capability
-        if not resolve_capability().get("TRITON_PIN", {}).get("enabled"):
-            print("[alu-attn] TRITON_PIN part OFF (ALU_DISABLE%s) -> stock "
-                  "Triton autotune behavior." % (
-                      "/ALU_DISABLE_TRITON_PIN"
-                      if os.environ.get("ALU_DISABLE_TRITON_PIN")
-                      else ""), flush=True)
+        from alu_attn.hardware import component_status
+        status = component_status("TRITON_PIN")
+        if not status.eligible:
+            print(f"[alu-attn] TRITON_PIN part OFF: {status.reason} -> stock Triton behavior.", flush=True)
             return False
     except Exception as e:  # noqa: BLE001
         print("[alu-attn] TRITON_PIN winners: capability check failed (%r) "

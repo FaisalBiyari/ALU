@@ -42,6 +42,7 @@
 // Eager calls use ordinary torch allocations. Capture state is a process-wide
 // atomic set from Python (hipStreamIsCapturing false-positives on gfx1030).
 // ============================================================================
+#include "csrc/alu_env.hpp"
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 #include <cstdint>
@@ -912,7 +913,7 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
     // (>=1024 tokens) this path wins. Per-call cost: one layer's dequant
     // (bandwidth-trivial, immortal reused buffer) + fp16 GEMM. Decode
     // (M<=32) and small-M prefill (M<512) keep the INT4 kernels.
-    if (M >= 512 && env_int("ALU_W4A16_PREF_FP16", 1)) {
+    if (M >= 512 && alu::env_flag("ALU_W4A16_PREF_FP16", true)) {
         const long wkey = (long)x.get_device() | ((long)K << 2) | ((long)N << 17);
         auto wit = g_deq_buf.find(wkey);
         torch::Tensor W;
@@ -938,7 +939,7 @@ torch::Tensor alu_w4a16_prefill(torch::Tensor x, torch::Tensor bqw,
     // bar, rel-L2 ~1.7e-4). With FP16 prefill default-ON (K.8 above,
     // M >= 512) this branch serves as the opt-out path and the M<512
     // small-batch prefill kernel.
-    if (env_int("ALU_W4A16_PREF_V2", 0) >= 1 && M >= 512) {
+    if (alu::env_flag("ALU_W4A16_PREF_V2") && M >= 512) {
         TORCH_CHECK(N % 512 == 0, "prefill-v2: N %% 512 == 0 (got ", N, ")");
         TORCH_CHECK(K % 128 == 0, "prefill-v2: K %% 128 == 0 (got ", K, ")");
         dim3 grid(N / 512, (M + 7) / 8);

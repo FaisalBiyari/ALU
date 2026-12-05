@@ -67,7 +67,7 @@ def register_addon_plugins() -> None:
         return
 
     cap = resolve_addon_capability()
-    report_addon_capability()
+    report_addon_capability(cap)
 
     if not cap["base_on"]:
         print("[alu-qwen3827] base alu-attn not active -> add-on parts OFF "

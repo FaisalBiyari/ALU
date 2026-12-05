@@ -168,9 +168,9 @@ def _alu_gdn_decode(qkv_or_qkvz, b_or_ba, a_or_z_out, core_attn_out,
             # production per-rank shape (iso7: state 1.2e-7, out<=1.5e-5, 0 NaN).
             # Default-ON via ALU_GDN_DECODE_NONFUSED (unset/1); =0 forces the
             # legacy fused path (which then requires an fp16 SSM state).
-            import os as _os
+            from alu_attn.hardware import env_set
             _v4 = None
-            if _os.environ.get("ALU_GDN_DECODE_NONFUSED", "1") != "0":
+            if env_set("ALU_GDN_DECODE_NONFUSED", default=True):
                 try:
                     from alu_attn import _C as _alu_C
                     _v4 = _alu_C.gdn_dec_v4
@@ -229,18 +229,9 @@ def _make_impl(module):
 def install_gdn_decode_hook(_env_set=None, _on_gfx1030=None) -> bool:
     """Force-import the GDN module (registers the base op), then install the
     CUDA-key override (last -> wins). Loud on every outcome."""
-    from alu_attn.hardware import inspect_hardware
-    from alu_attn.platform import _env_set as default_env_set
-    _env_set = _env_set or default_env_set
-
-    if _env_set("ALU_DISABLE"):
-        print("[alu-attn] GDN decode part OFF (ALU_DISABLE).", flush=True)
-        return False
-    if _env_set("ALU_DISABLE_GDN_DECODE"):
-        print("[alu-attn] GDN decode part OFF (ALU_DISABLE_GDN_DECODE).",
-              flush=True)
-        return False
-    hardware = inspect_hardware("GDN_DECODE")
+    from alu_attn.hardware import component_status
+    # Keep optional legacy arguments, but use one authoritative policy.
+    hardware = component_status("GDN_DECODE")
     if not hardware.eligible:
         print(f"[alu-attn] GDN decode part OFF: {hardware.reason}", flush=True)
         return False

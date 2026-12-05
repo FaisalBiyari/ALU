@@ -102,9 +102,9 @@ def register_addon_model() -> None:
             "  Reasons:\n"
             + "\n".join("    - %s" % r for r in drift)
             + "\n\n"
-            "  To disable the add-on parts explicitly, set any of:\n"
-            "    ALU_DISABLE (master) / ALU_DISABLE_GDN_DECODE / "
-            "ALU_DISABLE_GDN_PREFILL / ALU_DISABLE_GEMM\n"
+            "  To disable the entire integration set ALU_DISABLE=1, or disable\n"
+            "  all three add-on parts: ALU_DISABLE_GDN_DECODE=1,\n"
+            "  ALU_DISABLE_GDN_PREFILL=1, ALU_DISABLE_GEMM=1.\n"
             "  Or bump the alu-qwen3827 wheel to a build validated against this\n"
             "  host vLLM version.\n"
             "================================================================\n"

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """gfx1030_plugin — vLLM platform plugin for ALU Attention (RDNA2 / gfx1030).
 
-Installed as a vLLM ``vllm.platform_plugins`` entry point
-(``alu_attn_gfx1030``). vLLM calls :func:`register` at startup, before
-model/platform init. This function:
+Legacy reference-stack compatibility helper, formerly installed as the
+``alu_attn_gfx1030`` entry point. It is not the development wheel's current
+platform entry point. When explicitly called before model/platform init, it:
 
   1. Detects gfx1030 (RDNA2) via the PyTorch/ROCm device arch.
   2. Sets the full gfx1030-optimized env-var config that the reference vLLM stack
@@ -54,6 +54,23 @@ _GFX1030_ENV = {
     "VLLM_USE_NCCL_SYMM_MEM": "0",
 }
 
+# Apply only the defaults belonging to a requested, eligible component.
+_ENV_PARTS = {
+    "VLLM_ROCM_GFX1030_GDN_ALU": ("GDN_DECODE",),
+    "VLLM_ROCM_GFX1030_GDN_PREFILL_ALU": ("GDN_PREFILL",),
+    "VLLM_ROCM_GFX1030_GDN_STATIC_WINNERS": ("TRITON_PIN",),
+    "VLLM_TRITON_FORCE_FIRST_CONFIG": ("TRITON_PIN",),
+    "VLLM_ROCM_USE_SKINNY_GEMM": ("GEMM",),
+    "VLLM_ROCM_GFX1030_WVSPLITK": ("GEMM",),
+    "VLLM_ROCM_GFX1030_WIDE_UA": ("BACKEND",),
+    "VLLM_ROCM_GFX1030_SPLITKV": ("BACKEND",),
+    "VLLM_ROCM_GFX1030_QUICK_REDUCE": ("QUICK_REDUCE",),
+    "VLLM_ROCM_QUICK_REDUCE_QUANTIZATION": ("QUICK_REDUCE",),
+    "VLLM_ROCM_QUICK_REDUCE_CAST_BF16_TO_FP16": ("QUICK_REDUCE",),
+    "VLLM_ROCM_GFX1030_CUSTOM_AR": ("CUSTOM_AR",),
+    "VLLM_USE_NCCL_SYMM_MEM": ("QUICK_REDUCE", "CUSTOM_AR"),
+}
+
 
 def _is_gfx1030():
     from alu_attn.hardware import inspect_hardware
@@ -96,38 +113,32 @@ def register():
 
 
 def _do_register():
-    from alu_attn.hardware import env_set
+    from alu_attn.hardware import component_status, env_set, probe_hardware
     if env_set("ALU_DISABLE"):
         return
-    on1030 = _is_gfx1030()
-    if not on1030:
-        _logger.info("[alu_attn] hardware gate or master disable — legacy plugin no-op")
+    hardware = probe_hardware()
+    parts = {part for group in _ENV_PARTS.values() for part in group}
+    enabled = {part for part in parts if component_status(part, hardware).eligible}
+    if not enabled:
+        _logger.info("[alu_attn] no eligible legacy components")
         return
-
-    # Surface (do not block on) whether the GPU extension is importable.
-    try:
-        from alu_attn import _C  # noqa: F401
-        have_c = True
-    except Exception as e:  # noqa: BLE001
-        have_c = False
-        _logger.warning("[alu_attn] alu_attn._C not importable: %s", e)
 
     # Set the runtime env config (respect user overrides).
     applied = []
     for k, v in _GFX1030_ENV.items():
-        if k not in os.environ:
+        if k not in os.environ and enabled.intersection(_ENV_PARTS[k]):
             os.environ[k] = v
             applied.append(f"{k}={v}")
 
     # Quick-reduce .so bundled in the wheel (if present).
-    qr = _bundled_quickreduce_so()
+    qr = _bundled_quickreduce_so() if "QUICK_REDUCE" in enabled else None
     if qr and "VLLM_ROCM_GFX1030_QUICK_REDUCE_SO" not in os.environ:
         os.environ["VLLM_ROCM_GFX1030_QUICK_REDUCE_SO"] = qr
         applied.append("QUICK_REDUCE_SO=<bundled>")
 
     backend_in_tree = _backend_already_registered()
     _logger.info(
-        "[alu_attn] gfx1030 plugin active (detection=%s, _C=%s, backend-in-tree=%s); "
-        "set %s", on1030, have_c, backend_in_tree,
+        "[alu_attn] legacy compatibility defaults (parts=%s, backend-in-tree=%s); "
+        "set %s", sorted(enabled), backend_in_tree,
         ", ".join(applied) if applied else "no vars (all already set)",
     )

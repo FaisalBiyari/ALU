@@ -4,6 +4,7 @@
 // Modified by ALU contributors; ALU distribution under GPL-3.0-only.
 // Upstream terms and attribution: see NOTICE and LICENSES/Apache-2.0.txt.
 #include "alu_compiler_policy.h" // ALU_COMPILER_HARDENING_POLICY
+#include "alu_env.hpp"
 // dispatch.cpp — host-side torch wrapper around the HIP kernels: fa_forward_launch for forward and
 // alu_attn_backward_launch for backward. Exposes torch.ops.alu_attn.{fwd,bwd}. ROCm intentionally
 // uses the CUDA dispatch key for HIP tensors in torch; this is standard behavior, not a workaround.
@@ -304,8 +305,7 @@ static std::vector<torch::Tensor> dec(
     // path is byte-identical to the 0.6.x fixed-nsplit behavior. The tensor outlives the
     // launch on purpose (named local): its device pointer is captured in the graph.
     // 0.7.1: block recovered against the 0.7.0 decode ABI (original 0.7.0 source was lost).
-    const char* nsched_env = getenv("ALU_DEC_NSPLIT_SCHED");
-    const bool nsched = (nsched_env != nullptr) && (nsched_env[0] == '1');
+    const bool nsched = alu::env_flag("ALU_DEC_NSPLIT_SCHED");
     torch::Tensor ns_row_t;
     if(nsched && nsplit>1) ns_row_t=torch::empty({T},q.options().dtype(torch::kInt32));
     const int64_t scratch_count=alu_decode_scratch_elements(T,Hq,D,nsplit);

@@ -23,8 +23,8 @@ from __future__ import annotations
 import logging
 import os
 
-from alu_attn.hardware import (authorize_hardware, env_set as _env_set,
-                               inspect_hardware, part_disabled, probe_hardware)
+from alu_attn.hardware import (component_status, env_set as _env_set,
+                               inspect_hardware, probe_hardware)
 
 _logger = logging.getLogger("alu_attn.platform")
 
@@ -49,6 +49,8 @@ _QR_SO_MAP = {"0.34": "qr_gfx1030_vllm034.so"}
 
 def _on_gfx1030(*parts):
     """True for an eligible target or an explicit compatibility request."""
+    if len(parts) == 1:
+        return component_status(parts[0]).eligible
     return inspect_hardware(*parts).eligible
 
 
@@ -75,9 +77,9 @@ def _vllm_abi_key(version: str) -> str:
 
 def _backend_binary_available(*parts) -> tuple[bool, str]:
     """Check the shared native engine for the requesting component(s)."""
-    hardware = inspect_hardware(*(parts or ("BACKEND",)))
-    if not hardware.eligible:
-        return False, hardware.reason
+    statuses = [component_status(part) for part in (parts or ("BACKEND",))]
+    if not any(status.eligible for status in statuses):
+        return False, statuses[0].reason
     try:
         from alu_attn import _C  # noqa: F401
         if int(getattr(_C, "DECODE_ABI_VERSION", 0) or 0) < 3:
@@ -89,7 +91,7 @@ def _backend_binary_available(*parts) -> tuple[bool, str]:
 
 def _qr_binary_available() -> tuple[bool, str]:
     """Resolve the bundled QuickReduce .so for the host vLLM ABI."""
-    hardware = inspect_hardware("QUICK_REDUCE")
+    hardware = component_status("QUICK_REDUCE")
     if not hardware.eligible:
         return False, hardware.reason
     try:
@@ -140,12 +142,7 @@ def resolve_capability() -> dict:
     }
 
     for part in _BASE_PARTS:
-        # POLICY precedence: DISABLE (master or part) beats FORCE (master or part).
-        disabled = part_disabled(part)
-        if disabled:
-            cap[part] = {"enabled": False, "reason": "disabled (ALU_DISABLE)", "source": "n/a"}
-            continue
-        status = authorize_hardware(hardware, part)
+        status = component_status(part, hardware)
         if not status.eligible:
             cap[part] = {"enabled": False, "reason": status.reason, "source": "n/a"}
             continue

@@ -41,7 +41,7 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
-from alu_attn.hardware import eligible_device_index, part_disabled
+from alu_attn.hardware import disabled_by, eligible_device_index
 
 from vllm.distributed.parallel_state import in_the_same_node_as
 from vllm.distributed.utils import is_weak_contiguous
@@ -166,8 +166,9 @@ class QuickAllReduce:
         self._cast_bf16 = False
 
         review = _Verdict()
-        if part_disabled("QUICK_REDUCE"):
-            review.reject("disabled by ALU environment controls")
+        blocker = disabled_by("QUICK_REDUCE")
+        if blocker:
+            review.reject(f"disabled ({blocker})")
             self._explain(review)
             return
         if not (force_gfx1030 and gfx1030_so_path):

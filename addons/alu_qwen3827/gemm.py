@@ -63,6 +63,7 @@ import os
 
 import torch
 
+from alu_attn.hardware import env_set
 from alu_qwen3827.policy import resolve_addon_capability
 
 _logger = logging.getLogger("alu_qwen3827.gemm")
@@ -102,7 +103,7 @@ _decode_op_ok = False                # vllm.alu_qwen3827_decode registered
 
 def _cap() -> dict:
     global _cap_cache
-    if _cap_cache is None or os.environ.get("ALU_QWEN3827_RESOLVE") == "1":
+    if _cap_cache is None or env_set("ALU_QWEN3827_RESOLVE"):
         _cap_cache = resolve_addon_capability()
     return _cap_cache
 

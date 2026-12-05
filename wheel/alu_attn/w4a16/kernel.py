@@ -19,7 +19,7 @@
 import os
 
 import torch
-from alu_attn.hardware import inspect_hardware, part_disabled
+from alu_attn.hardware import component_status
 from vllm.model_executor.kernels.linear.mixed_precision.MPLinearKernel import (
     MPLinearKernel,
     MPLinearLayerConfig,
@@ -93,11 +93,11 @@ class AluW4A16LinearKernel(MPLinearKernel):
 
     @classmethod
     def _reject_reason(cls, c: MPLinearLayerConfig):
-        if part_disabled("W4A16"):
-            return "ALU W4A16 disabled by environment"
-        hardware = inspect_hardware("W4A16")
+        hardware = component_status("W4A16")
         if not hardware.eligible:
             return hardware.reason
+        if ZERO_CONV not in ("host", "legacy"):
+            return "ALU_W4A16_ZERO_CONVENTION must be host or legacy"
         if _ext is None or not _op_ready:
             return "alu_w4a16_ext/op not loaded"
         if c.weight_type not in (scalar_types.uint4, scalar_types.uint4b8):

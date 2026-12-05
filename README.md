@@ -46,6 +46,9 @@ bash vLLM-0.34.0-ALU-v0.13.3-Qwen3.8-27B-fp16-serve.sh
 Wheels + scripts: [Releases](https://github.com/FaisalBiyari/ALU/releases). One-shot installer: `ALU-v0.13.3-Install.sh`.
 Prove it engaged: server log must show the `[alu-attn]` capability report and `QUICK_REDUCE` in the all-reduce dispatch order.
 
+See [environment controls](docs/ENVIRONMENT.md) for force/disable precedence,
+HSA compatibility overrides and tuning switches.
+
 ## Build from source
 
 From a complete checkout, activate the matching vLLM 0.34.0 / ROCm development environment:

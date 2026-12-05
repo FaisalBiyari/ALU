@@ -1,0 +1,114 @@
+# Environment variable reference
+
+This reference describes the development source, not a retrofit of published
+versioned launchers. Configure the environment before starting vLLM and keep
+it uniform across TP ranks. These are startup policies, not an API to undo
+registered operators or invalidate an already captured GPU graph.
+
+## Activation controls
+
+The Python component decision is centralized in
+`alu_attn.hardware.component_status`. Master disable takes precedence over
+a component disable (including W4A16's historical alias), then explicit
+force/compatibility requests and automatic detection determine eligibility.
+A disabled component is rejected before its own hardware probe or binary load.
+The base platform and add-on reports name the actual disabling variable.
+Eligibility does not establish that a binary imported, registered or executed
+successfully; component-specific checks and runtime logs remain authoritative.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| ALU_DISABLE | off | Disable automatic ALU integration |
+| ALU_FORCE | off | Explicit compatibility request for otherwise-enabled parts |
+| ALU_DISABLE_<PART> | off | Disable that component, even if forced |
+| ALU_FORCE_<PART> | off | Request that component on visible ROCm hardware |
+| ALU_W4A16_DISABLE | off | Alias of ALU_DISABLE_W4A16; either disables |
+| HSA_OVERRIDE_GFX_VERSION | unset | ROCm override; 10.3.0 compatibility mode is supported |
+| HSA_OVERRIDE_GFX_VERSION_<N> | unset | Per-device ROCm override; honor effective reports |
+
+PART is one of BACKEND, QUICK_REDUCE, CUSTOM_AR, TRITON_PIN, NORM, ACT,
+GDN_DECODE, GDN_PREFILL, GEMM, W4A16. GEMM includes the add-on's logits
+optimization; GDN_DECODE/PREFILL controls are shared across engine and add-on.
+Disabling BACKEND does not disable independent GDN or GEMM components.
+Disabling CUSTOM_AR disables ALU's opt-in, not necessarily the host's own
+stock all-reduce implementation. An explicit vLLM backend selection still
+takes precedence over ALU's default selection.
+
+The boolean convention is unchanged from the original engine policy:
+unset uses the documented default; explicit empty, 0, false, no, and off
+are false (case insensitive, whitespace trimmed); other nonempty values
+are true. Use 1/0 for automation and compatibility with older releases.
+Native route flags use the same ASCII convention. Use only ASCII boolean
+values. An explicit empty value on a default-on route flag now means off,
+rather than treating it as unset.
+
+See [hardware compatibility](HARDWARE.md) for automatic versus operator
+asserted compatibility, required ROCm runtime, and collective constraints.
+ALU never changes HSA override settings. Force cannot supply missing
+libraries, invent devices, or waive tensor/ABI/topology requirements.
+
+## Other boolean controls
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| ALU_GDN_DECODE_NONFUSED | on | Prefer base GDN v4/nonfused route; off selects legacy route if its existing constraints allow |
+| ALU_W4A16_APPEND | off | Keep stock kernel priority when registering ALU W4A16 |
+| ALU_QWEN3827_RESOLVE | off | Re-evaluate cached add-on capabilities for diagnostics; not recommended in timed runs |
+| ALU_DISPATCH_DEBUG | off | Emit attention route diagnostics |
+| ALU_DEC_NSPLIT_SCHED | off | Enable native per-row decode split scheduling |
+| ALU_W4A16_PREF_FP16 | on | Enable eligible FP16-dequantized prefill path |
+| ALU_W4A16_PREF_V2 | off | Enable eligible alternate W4A16 prefill path |
+
+These switches do not enable a disabled parent component. The base GDN
+route flag is not a selector for the add-on's independently implemented
+GDN decoder. The build-only ALU_WARNINGS_AS_ERRORS retains its strict 0/1
+compiler policy.
+
+## Numeric, path and format controls
+
+| Variable | Default |
+| --- | --- |
+| ALU_PREFILL_TRITON_MAX | -1 (negative disables; integer token threshold, read at backend init) |
+| ALU_W4A16_EXT | bundled alu_w4a16_ext.so |
+| ALU_W4A16_ZERO_CONVENTION | host (other supported value: legacy) |
+| ALU_W4A16_ZERO_OFFSET | 1 |
+| ALU_W4A16_DEC_THREADS | 0 (automatic) |
+| ALU_W4A16_DEC_SPLIT | 0 (automatic) |
+| ALU_W4A16_PREF_THREADS | 0 (automatic) |
+| ALU_W4A16_PREF_MTILE | 0 (automatic) |
+| ALU_W4A16_PREF_KCHUNK | 512 |
+| ALU_W4A16_PREF_SPLIT | 0 (automatic) |
+| ALU_GEMV_KSPLIT | 0 (automatic) |
+| ALU_BA_KSPLIT | 0 (automatic) |
+| ALU_AR_2SHOT_THRESH | 16384 (half elements) |
+
+These are not boolean flags. Numerical tuning defaults are unchanged.
+Do not use arbitrary kernel geometry or quantization settings without
+qualification. Native numeric range validation is a separate release task.
+An invalid Python prefill threshold now fails with a named configuration
+error at initialization; an unknown zero convention is rejected instead
+of silently selecting legacy handling. Only load trusted extension files.
+
+## Legacy host defaults
+
+The old gfx1030_plugin helper is not a registered development entry point.
+If manually called on the reference stack, it sets only defaults associated
+with eligible parts, leaving pre-existing VLLM_* values untouched. The current
+platform also respects an existing VLLM_TRITON_FORCE_FIRST_CONFIG value.
+Host-owned configuration may still activate host features independently;
+ALU_DISABLE controls ALU's automatic integration, not arbitrary host code.
+
+## Examples
+
+```bash
+# Existing operator-qualified compatible cards:
+export HSA_OVERRIDE_GFX_VERSION=10.3.0
+export ALU_FORCE=1
+export ALU_DISABLE_QUICK_REDUCE=1
+# Stock comparison (restart the process):
+export ALU_DISABLE=1
+```
+
+Use the installed-plugin diagnostic to check entry-point discovery. Use
+the environment-policy tests for CPU-side precedence and parsing checks.
+GPU execution and accuracy require actual target-stack qualification.

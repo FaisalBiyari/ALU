@@ -121,6 +121,7 @@ python -m unittest discover -s tests -p 'test_setup_contract.py' -v
 python -m unittest discover -s tests -p 'test_version_metadata.py' -v
 python -m unittest discover -s tests -p 'test_wheel_contract.py' -v
 python -m unittest discover -s tests -p 'test_hardware_policy.py' -v
+python -m unittest discover -s tests -p 'test_environment_policy.py' -v
 ```
 
 These tests use synthetic fixtures and mocked build configuration. ELF

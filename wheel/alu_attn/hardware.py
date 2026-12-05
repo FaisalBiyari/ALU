@@ -12,14 +12,24 @@ PARTS = ("BACKEND", "QUICK_REDUCE", "CUSTOM_AR", "TRITON_PIN", "NORM", "ACT",
 ENGINE_PARTS = ("BACKEND", "GDN_DECODE", "GDN_PREFILL", "GEMM")
 
 
-def env_set(name):
-    """Preserve ALU's existing presence/truthiness convention across packages."""
-    return os.environ.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
+def env_set(name, default=False):
+    """Read a boolean: the default applies only when the variable is unset."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def disabled_by(part):
+    """Return the actual disabling variable, in precedence order, or None."""
+    names = ("ALU_DISABLE", f"ALU_DISABLE_{part}")
+    if part == "W4A16":
+        names += ("ALU_W4A16_DISABLE",)
+    return next((name for name in names if env_set(name)), None)
 
 
 def part_disabled(part):
-    return (env_set("ALU_DISABLE") or env_set(f"ALU_DISABLE_{part}")
-            or (part == "W4A16" and env_set("ALU_W4A16_DISABLE")))
+    return disabled_by(part) is not None
 
 
 def part_forced(part):
@@ -96,6 +106,21 @@ def authorize_hardware(status, *parts):
 
 def inspect_hardware(*parts):
     return authorize_hardware(probe_hardware(), *parts)
+
+
+def component_status(part, status=None):
+    """Resolve plugin activation, not raw hardware eligibility.
+
+    A disable is authoritative even on an automatically eligible target;
+    do not probe hardware when this component has been explicitly disabled.
+    A caller can supply one hardware snapshot for a complete boot report.
+    """
+    blocker = disabled_by(part)
+    if blocker:
+        if status is None:
+            return HardwareStatus(False, (), f"disabled ({blocker})")
+        return replace(status, eligible=False, mode="off", reason=f"disabled ({blocker})")
+    return authorize_hardware(probe_hardware() if status is None else status, part)
 
 
 def require_gfx1030(*parts):

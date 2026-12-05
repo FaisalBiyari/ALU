@@ -12,7 +12,7 @@ not used by this backend's forward path.
 
 import torch
 
-from alu_attn.hardware import part_disabled, require_gfx1030
+from alu_attn.hardware import env_set, part_disabled, require_gfx1030
 
 if part_disabled("BACKEND"):
     raise RuntimeError("ALU attention backend disabled by environment")
@@ -144,7 +144,7 @@ class AluAttentionMetadataBuilder(TritonAttentionMetadataBuilder):
         # SPP = single-request paged prefill (_C.fwd_varlen),
         # DEC = native paged decode (_C.dec). All three are native ALU
         # kernels; Triton is inherited for metadata only.
-        if __import__("os").environ.get("ALU_DISPATCH_DEBUG") == "1":
+        if env_set("ALU_DISPATCH_DEBUG"):
             _sw = getattr(self, "sliding_window", (-1, -1))
             if isinstance(_sw, (tuple, list)):
                 _sw0, _sw1 = _sw[0], _sw[1]
@@ -196,6 +196,12 @@ class AluAttentionImpl(TritonAttentionImpl):
         if part_disabled("BACKEND"):
             raise RuntimeError("ALU attention backend disabled by environment")
         require_gfx1030("BACKEND")
+        import os
+        raw = os.environ.get("ALU_PREFILL_TRITON_MAX", "-1")
+        try:
+            self._alu_prefill_triton_max = int(raw)
+        except ValueError as exc:
+            raise ValueError("ALU_PREFILL_TRITON_MAX must be an integer (negative disables)") from exc
 
     def _unsupported_reason(
         self,
@@ -411,7 +417,7 @@ class AluAttentionImpl(TritonAttentionImpl):
         # vs 1152) while ALU wins deep context (240K: 562 vs 552) — the knob
         # keeps the win on both ends. default -1 = disabled = ALU owns every
         # batch (0.13.0 behavior). Decode (DEC) batches never touch this.
-        _pt_max = int(__import__("os").environ.get("ALU_PREFILL_TRITON_MAX", "-1"))
+        _pt_max = self._alu_prefill_triton_max
         if (
             _pt_max >= 0
             and int(attn_metadata.num_actual_tokens) <= _pt_max
@@ -433,7 +439,7 @@ class AluAttentionImpl(TritonAttentionImpl):
         # DEC = _C.dec; all native ALU, no Triton) including the
         # fresh-prefill demotions (key/value None, sliding-window layers,
         # non-fp16, capture).
-        if __import__("os").environ.get("ALU_DISPATCH_DEBUG") == "1":
+        if env_set("ALU_DISPATCH_DEBUG"):
             _sw = self.sliding_window
             _fresh_r = (
                 bool(getattr(attn_metadata, "alu_all_fresh_prefill", False))
