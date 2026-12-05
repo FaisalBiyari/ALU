@@ -38,8 +38,9 @@ preserved. Runtime behavior still requires target-stack testing.
 
 Native component revision strings are not distribution versions. Historical
 comments, previous versioned scripts and release filenames retain their
-original identifiers. Versioned installers under scripts/ refer to their
-named release, not to development builds.
+original identifiers. Versioned installers under scripts/ refer to their named release or development
+version. Historical release launchers are archived and active historical names
+refuse execution. See [deployment](DEPLOYMENT.md) for the matching development pair.
 
 ## Updating versions
 

@@ -33,18 +33,21 @@ To be added later.
 - vLLM **0.34.0** + its PyTorch ROCm stack (build: release asset `vLLM-0.34.0-Build.sh`)
 - Multi-GPU TP: compatible ranks with uniform ALU configuration; QuickReduce additionally requires a supported local group size and a directly connected peer clique.
 
-## Install (existing release binaries)
+## Deployment (development)
 
-The following commands refer to the existing 0.13.3 release, not the development source above.
+The current source is unqualified. Use the matching development wheels, the
+verified local installer and the secure serving launchers described in
+[deployment and tuned serving](docs/DEPLOYMENT.md). Begin with the
+qualification profile; the versioned FP16 and GPTQ-INT4 launchers default to
+the original tuned Qwen3.8 settings for use after qualification.
 
-```bash
-pip install alu_attn-0.13.3-cp312-cp312-linux_x86_64.whl \
-            alu_qwen3827-0.9.16-py3-none-any.whl
-bash vLLM-0.34.0-ALU-v0.13.3-Qwen3.8-27B-fp16-serve.sh
-```
+Existing 0.13.3 / 0.9.16 release assets are available in
+[Releases](https://github.com/FaisalBiyari/ALU/releases) for historical use.
+The earlier installers and launchers are archived and do not implement the
+new security policy. Do not mix historical wheels with development source.
 
-Wheels + scripts: [Releases](https://github.com/FaisalBiyari/ALU/releases). One-shot installer: `ALU-v0.13.3-Install.sh`.
-Prove it engaged: server log must show the `[alu-attn]` capability report and `QUICK_REDUCE` in the all-reduce dispatch order.
+Check component registration and native dispatch separately: a capability
+report is not evidence that a kernel executed, and QuickReduce is optional.
 
 See [environment controls](docs/ENVIRONMENT.md) for force/disable precedence,
 HSA compatibility overrides and tuning switches.

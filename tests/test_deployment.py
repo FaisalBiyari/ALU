@@ -1,0 +1,266 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""CPU-only deployment policy tests; no package install or GPU launch."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import alu_deploy as deploy
+from build_vllm_host import validate_lock
+
+
+class DeploymentTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='alu policy ')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.model = self.root / 'model with spaces'
+        self.model.mkdir()
+        (self.model / 'config.json').write_text('{}')
+
+    def args(self, *options):
+        return deploy.parser().parse_args(['serve', '--model', str(self.model), *options])
+
+    def command(self, *options, env=None):
+        env = {} if env is None else env
+        return deploy.serve_command(self.args(*options), env), env
+
+    def test_qualification_defaults(self):
+        cmd, env = self.command()
+        self.assertEqual(cmd[2], str(self.model))
+        self.assertEqual(cmd[cmd.index('--host') + 1], '127.0.0.1')
+        self.assertEqual(cmd[cmd.index('--gpu-memory-utilization') + 1], '0.85')
+        self.assertEqual(cmd[cmd.index('--max-model-len') + 1], '8192')
+        self.assertIn('--enforce-eager', cmd)
+        self.assertNotIn('--trust-remote-code', cmd)
+        self.assertEqual(cmd[cmd.index('--load-format') + 1], 'safetensors')
+        self.assertEqual(env['HF_HUB_OFFLINE'], '1')
+        self.assertNotIn('VLLM_API_KEY', env)
+
+    def test_tuned_original_arguments(self):
+        cmd, env = self.command('--profile', 'tuned')
+        expected = {'--gpu-memory-utilization': '0.92', '--max-model-len': '262144',
+                    '--tensor-parallel-size': '4', '--block-size': '1024',
+                    '--max-num-seqs': '3', '--max-num-batched-tokens': '8192',
+                    '--dtype': 'float16', '--kv-cache-dtype': 'float16',
+                    '--mamba-cache-mode': 'align', '--prefix-match-unit': '64',
+                    '--prefix-cache-retention-interval': '1024',
+                    '--tool-call-parser': 'qwen3_coder', '--reasoning-parser': 'qwen3',
+                    '--generation-config': 'auto', '--served-model-name': 'qwen3.8-27b'}
+        for flag, value in expected.items():
+            self.assertEqual(cmd[cmd.index(flag) + 1], value, flag)
+        for flag in ('--enable-custom-all-reduce', '--enable-prefix-caching',
+                     '--enable-mamba-shared-prefix-checkpoint', '--enable-chunked-prefill',
+                     '--skip-mm-profiling', '--language-model-only', '--enable-auto-tool-choice',
+                     '--enable-per-request-metrics', '--enable-force-include-usage',
+                     '--enable-prompt-tokens-details'):
+            self.assertIn(flag, cmd)
+        graph = json.loads(cmd[cmd.index('--compilation-config') + 1])
+        self.assertEqual(graph, {'mode': 3, 'cudagraph_mode': 'FULL_DECODE_ONLY',
+                                 'cudagraph_capture_sizes': list(range(1, 10))})
+        self.assertNotIn('--enforce-eager', cmd)
+        self.assertNotIn('--trust-remote-code', cmd)
+        self.assertEqual(env['HIP_FORCE_DEV_KERNARG'], '1')
+        self.assertEqual(env['VLLM_SKIP_P2P_CHECK'], '0')
+        self.assertNotIn('ALU_QR_SERIALIZED_GRAPH', env)
+        self.assertNotIn('HSA_OVERRIDE_GFX_VERSION', env)
+
+    def test_tuned_int4_and_overrides(self):
+        cmd, env = self.command('--profile', 'tuned', '--int4', '--no-graphs',
+                                '--gmu', '0.8', '--max-len', '16384', '--tp', '2',
+                                env={'ALU_FORCE': '1', 'ALU_DISABLE_ACT': '1',
+                                     'HSA_OVERRIDE_GFX_VERSION': '10.3.0', 'OMP_NUM_THREADS': '16'})
+        self.assertEqual(cmd[cmd.index('--quantization') + 1], 'gptq')
+        self.assertEqual(cmd[cmd.index('--served-model-name') + 1], 'qwen3.8-27b-gptq-4bit')
+        self.assertEqual(cmd[cmd.index('--max-model-len') + 1], '16384')
+        self.assertEqual(cmd[cmd.index('--gpu-memory-utilization') + 1], '0.8')
+        self.assertIn('--enforce-eager', cmd)
+        self.assertNotIn('--compilation-config', cmd)
+        self.assertEqual(env['ALU_FORCE'], '1')
+        self.assertEqual(env['ALU_DISABLE_ACT'], '1')
+        self.assertEqual(env['HSA_OVERRIDE_GFX_VERSION'], '10.3.0')
+        self.assertEqual(env['OMP_NUM_THREADS'], '16')
+
+    def test_remote_bind_requires_both_controls(self):
+        keyfile = self.root / 'key'
+        keyfile.write_text('x' * 40 + '\n')
+        keyfile.chmod(0o600)
+        for flags in ((), ('--allow-network',), ('--api-key-file', str(keyfile))):
+            with self.assertRaisesRegex(ValueError, 'non-loopback'):
+                self.command('--host', '0.0.0.0', *flags, env={'VLLM_API_KEY': 'inherited'})
+        cmd, env = self.command('--host', '192.0.2.1', '--allow-network', '--api-key-file', str(keyfile))
+        self.assertEqual(env['VLLM_API_KEY'], 'x' * 40)
+        self.assertNotIn('x' * 40, cmd)
+        self.assertEqual(env['VLLM_SERVER_DEV_MODE'], '0')
+
+    def test_key_file_permission_symlink_and_content(self):
+        keyfile = self.root / 'key'
+        keyfile.write_text('x' * 40)
+        keyfile.chmod(0o644)
+        with self.assertRaises(ValueError):
+            deploy.read_key(keyfile)
+        keyfile.chmod(0o600)
+        link = self.root / 'symlink'
+        link.symlink_to(keyfile)
+        with self.assertRaises(OSError):
+            deploy.read_key(link)
+        keyfile.write_text('short')
+        with self.assertRaises(ValueError):
+            deploy.read_key(keyfile)
+
+    def test_download_requires_immutable_revision(self):
+        for flags in ((), ('--allow-download',), ('--allow-download', '--revision', 'main')):
+            with self.assertRaises(ValueError):
+                deploy.serve_command(self.args('--model', 'Qwen/Qwen3.8-27B', *flags), {})
+        env = {}
+        cmd = deploy.serve_command(self.args('--model', 'Qwen/Qwen3.8-27B', '--allow-download',
+                                             '--revision', 'a' * 40), env)
+        self.assertEqual(cmd[cmd.index('--revision') + 1], 'a' * 40)
+        self.assertNotIn('--trust-remote-code', cmd)
+        self.assertEqual(env['HF_HUB_OFFLINE'], '0')
+        with self.assertRaises(ValueError):
+            deploy.serve_command(self.args('--model', 'Qwen/Qwen3.8-27B', '--allow-download',
+                                           '--revision', 'a' * 40, '--trust-local-code'), {})
+
+    def test_reviewed_local_code_only(self):
+        cmd, env = self.command('--trust-local-code')
+        self.assertIn('--trust-remote-code', cmd)
+        self.assertEqual(env['HF_HUB_OFFLINE'], '1')
+
+    def test_masks_never_broaden_inherited_scope(self):
+        for env, requested in (({'ROCR_VISIBLE_DEVICES': '2,3'}, '0,1'),
+                               ({'HIP_VISIBLE_DEVICES': '2,3'}, '2,3'),
+                               ({}, '1,1'), ({}, '1'), ({}, '1,-1')):
+            with self.assertRaises(ValueError):
+                deploy.apply_gpu_mask(env, requested, 2)
+        env = {'ROCR_VISIBLE_DEVICES': '2,3'}
+        deploy.apply_gpu_mask(env, None, 2)
+        self.assertEqual(env['ROCR_VISIBLE_DEVICES'], '2,3')
+        deploy.apply_gpu_mask(env, '2,3', 2)
+
+    def test_numeric_and_host_validation(self):
+        for flag, value in (('--port', '65536'), ('--port', '0'), ('--tp', '0'),
+                            ('--gmu', 'nan'), ('--gmu', '1.1'), ('--max-len', '-1'),
+                            ('--host', 'example.org')):
+            with self.assertRaises(ValueError):
+                self.command(flag, value)
+
+    def test_clean_env(self):
+        env = deploy.clean_env({'LD_PRELOAD': '/tmp/inject', 'PIP_INDEX_URL': 'https://example.org',
+                                'PYTHONPATH': '/tmp', 'VLLM_API_KEY': 'secret', 'GIT_CONFIG_COUNT': '1',
+                                'ALU_FORCE': '1', 'HSA_OVERRIDE_GFX_VERSION': '10.3.0',
+                                'ROCR_VISIBLE_DEVICES': '2,3'})
+        for name in ('LD_PRELOAD', 'PIP_INDEX_URL', 'PYTHONPATH', 'VLLM_API_KEY', 'GIT_CONFIG_COUNT'):
+            self.assertNotIn(name, env)
+        self.assertEqual(env['ALU_FORCE'], '1')
+        self.assertEqual(env['HSA_OVERRIDE_GFX_VERSION'], '10.3.0')
+        self.assertEqual(env['ROCR_VISIBLE_DEVICES'], '2,3')
+
+    def test_wheel_staging_integrity(self):
+        wheel = self.root / 'fixture.whl'
+        wheel.write_bytes(b'wheel fixture')
+        target = self.root / 'stage'
+        target.mkdir()
+        sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        copied = deploy.stage_wheel(wheel, sha, target)
+        self.assertEqual(deploy.digest(copied), sha)
+        wheel.write_bytes(b'changed')
+        self.assertEqual(deploy.digest(copied), sha)
+        with self.assertRaises(FileExistsError):
+            deploy.stage_wheel(wheel, sha, target)
+        target2 = self.root / 'stage2'
+        target2.mkdir()
+        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+            deploy.stage_wheel(wheel, sha, target2)
+        with self.assertRaises(ValueError):
+            deploy.stage_wheel(wheel, '', target2)
+
+    def test_exact_host_version(self):
+        for good in ('0.34.0', '0.34.0+rocm10.0'):
+            self.assertIsNotNone(deploy.HOST_VERSION.fullmatch(good))
+        for bad in ('0.34', '0.34.1', '0.34.0rc1', '0.340.0'):
+            self.assertIsNone(deploy.HOST_VERSION.fullmatch(bad))
+
+    def test_private_per_run_cache(self):
+        root = self.root / 'caches'
+        one, two = {}, {}
+        a, b = deploy.private_cache(one, root), deploy.private_cache(two, root)
+        self.assertNotEqual(a, b)
+        self.assertEqual(a.stat().st_mode & 0o777, 0o700)
+        for name in ('TORCHINDUCTOR_CACHE_DIR', 'TRITON_CACHE_DIR', 'VLLM_CACHE_ROOT'):
+            self.assertTrue(Path(one[name]).is_relative_to(a))
+        root.chmod(0o755)
+        with self.assertRaises(ValueError):
+            deploy.private_cache({}, root)
+
+    def test_reused_cache_lock_and_configuration_key(self):
+        cmd, env = self.command('--profile', 'tuned')
+        root = self.root / 'caches'
+        fds = []
+        def capture_fd(fd, inheritable):
+            fds.append(fd)
+        with patch.object(deploy.os, 'set_inheritable', side_effect=capture_fd):
+            try:
+                first = deploy.private_cache(dict(env), root, cmd)
+                with self.assertRaisesRegex(RuntimeError, 'cache in use'):
+                    deploy.private_cache(dict(env), root, cmd)
+                changed = deploy.private_cache(dict(env, ALU_DISABLE_ACT='1'), root, cmd)
+                self.assertNotEqual(first, changed)
+            finally:
+                for fd in fds:
+                    os.close(fd)
+
+    def test_check_only_does_not_launch_or_install(self):
+        args = self.args('--profile', 'tuned', '--check-only')
+        with patch.object(deploy, 'check_target'), patch.object(deploy, 'sdk_env', return_value={}), \
+                patch.object(deploy, 'verify_installed') as verify, patch.object(deploy.Path, 'is_file', return_value=True), \
+                patch.object(deploy.os, 'access', return_value=True), patch.object(deploy.os, 'execve') as execute, \
+                patch.object(deploy, 'private_cache') as cache, patch.object(deploy, 'pip') as pip:
+            deploy.serve(args)
+        verify.assert_called_once()
+        execute.assert_not_called()
+        cache.assert_not_called()
+        pip.assert_not_called()
+
+    def test_lock_only_exact_hashed_local_requirements(self):
+        h = '--hash=sha256:' + 'a' * 64
+        self.assertEqual(validate_lock(f'# example\ntorch==2.13.0+rocm10.0.0 {h}\n'),
+                         f'torch==2.13.0+rocm10.0.0 {h}\n')
+        for line in ('torch', f'torch>=2 {h}', f'torch==2.* {h}', 'torch==2',
+                     f'torch@https://example.org/a.whl {h}', f'--extra-index-url=https://example.org {h}',
+                     f'vllm==0.34.0 {h}', f'torch==2 {h}\nTorch==2 {h}', ''):
+            with self.assertRaises(ValueError):
+                validate_lock(line)
+
+    def test_shell_launchers_syntax(self):
+        names = ('ALU-v0.14.0a1-Install.sh', 'vLLM-0.34.0-Build.sh',
+                 'vLLM-0.34.0-ALU-v0.14.0a1-Qwen3.8-27B-fp16-serve.sh',
+                 'vLLM-0.34.0-ALU-v0.14.0a1-Qwen3.8-27B-INT4-serve.sh')
+        for name in names:
+            subprocess.run(['bash', '-n', str(ROOT / 'scripts' / name)], check=True)
+
+    def test_shell_wrapper_preserves_quoted_model_path(self):
+        venv = self.root / 'venv with spaces'
+        (venv / 'bin').mkdir(parents=True)
+        python = venv / 'bin/python'
+        python.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+        python.chmod(0o700)
+        script = ROOT / 'scripts/vLLM-0.34.0-ALU-v0.14.0a1-Qwen3.8-27B-fp16-serve.sh'
+        env = {'PATH': os.defpath, 'VENV': str(venv), 'MODEL': str(self.model),
+               'GU': '2,3', 'TP': '2'}
+        args = subprocess.check_output(['bash', str(script), '--check-only'], env=env, text=True).splitlines()
+        self.assertIn(str(self.model), args)
+        self.assertIn('2,3', args)
+        self.assertIn('tuned', args)
+        self.assertEqual(args[-1], '--check-only')
+
+
+if __name__ == '__main__':
+    unittest.main()

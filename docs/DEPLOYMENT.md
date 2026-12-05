@@ -1,0 +1,81 @@
+# Deployment (development)
+
+Target: ALU 0.14.0a1 / add-on 0.10.0a1, vLLM 0.34.0, Linux x86_64, Python 3.12, matching ROCm/TheRock SDK. These are unqualified development builds; the earlier published release assets are unchanged.
+
+## Host and installation
+
+Use a dedicated non-root virtual environment. Provision Python, pip, packaging, ROCm SDK, ROCm PyTorch, compatible Triton, AMD SMI, Rust and build tools from reviewed sources. Initialize the SDK separately. The historical build recipe used TheRock 10.0.0, torch 2.13.0+rocm10.0.0 and Triton 669b31ac; these are historical inputs, not a verified transitive lock.
+
+```bash
+export VENV=/path/to/dedicated-venv
+# VLLM_COMMIT is the independently verified full v0.34.0 commit SHA.
+bash scripts/vLLM-0.34.0-Build.sh \
+  --source /path/to/trusted/vllm-git --commit "$VLLM_COMMIT" \
+  --wheelhouse /path/to/verified-wheelhouse \
+  --lock /path/to/reviewed-requirements.lock \
+  --output-dir dist/host --install
+```
+
+The host builder checks the exact local tag/commit, creates a fresh detached checkout and builds exactly one new wheel. The optional reviewed lock requires exact package pins and SHA-256 hashes for the dependency closure, without URLs, indexes or nested requirements. Both lock and local wheelhouse may be omitted in an already provisioned venv; existing packages are the operator's responsibility. Pip may consider existing packages satisfied without hashing them again. No automatic bootstrap, unpinned checkout, nightly index scraping, or torch METADATA/RECORD editing. A metadata conflict fails. Submodules require a separately reviewed pinned recipe; Cargo needs an offline cache. Upstream build tools can access the network; restrict the build environment itself if network isolation is required. No trusted upstream lock or commit digest is supplied by this repository yet.
+
+Follow [BUILD.md](BUILD.md) to build the two development wheels. Obtain expected digests from the trusted build/manifest, not from an untrusted copy alone.
+
+```bash
+bash scripts/ALU-v0.14.0a1-Install.sh \
+  --engine dist/source-build/alu_attn-0.14.0a1-cp312-cp312-linux_x86_64.whl \
+  --engine-sha256 "$ENGINE_SHA256" \
+  --addon dist/source-build/alu_qwen3827-0.10.0a1-py3-none-any.whl \
+  --addon-sha256 "$ADDON_SHA256"
+```
+
+Omit both add-on arguments for engine-only. Installer requires a fresh venv without ALU, verifies the copied wheel digest and source wheel contract before offline local installation, then checks dependencies, plugin discovery, host import and native ABI markers. Recreate the venv after a failed install; never serve from a partially installed environment. The checks do not qualify GPU execution.
+
+## Qualification first, tuned serving afterward
+
+Both profiles have identical security policies. The versioned FP16/INT4 launchers default to the original tuned settings; select --profile qualification for initial testing. The generic Python launcher defaults to qualification.
+
+| Setting | Qualification | Tuned |
+| --- | --- | --- |
+| TP | 4 | 4 |
+| GPU utilization | 0.85 | 0.92 |
+| Context | 8192 | 262144 |
+| Max sequences / batched tokens | 3 / 8192 | 3 / 8192 |
+| Precision | FP16 / FP16 KV | FP16 / FP16 KV |
+| Graphs | eager | FULL_DECODE_ONLY, mode 3, capture sizes 1 through 9 |
+| Block size | host default | 1024 |
+| Prefix and Mamba checkpoint caching | host defaults | original align mode, match unit 64, retention 1024 |
+| Chunked prefill / custom all-reduce request | host defaults | enabled |
+| Tool/reasoning parsers | host defaults | qwen3_coder / qwen3 |
+
+The tuned profile preserves the original language-model-only, skip-MM profiling, generation config, preserve-thinking, request metrics, usage details and ROCm tuning defaults. INT4 uses GPTQ. Existing VENV, MODEL, TP, GU, PORT, GMU, MAX_LEN, MAX_SEQS, MBT and SMN overrides work; explicit CLI options override them. HSA override and ALU force/disable policies are preserved; set HSA_OVERRIDE_GFX_VERSION=10.3.0 explicitly on operator-qualified compatible cards. GPU masks are inherited unless explicitly selected; conflicting masks are rejected.
+
+```bash
+export MODEL=/path/to/local/Qwen3.8-27B
+export TP=4 GU=0,1,2,3
+bash scripts/vLLM-0.34.0-ALU-v0.14.0a1-Qwen3.8-27B-fp16-serve.sh --profile qualification --check-only
+bash scripts/vLLM-0.34.0-ALU-v0.14.0a1-Qwen3.8-27B-fp16-serve.sh --profile qualification
+```
+
+Check health, actual inference, correctness, memory, routing and graph replay. Stop the qualification server. Check and run the tuned profile:
+
+```bash
+bash scripts/vLLM-0.34.0-ALU-v0.14.0a1-Qwen3.8-27B-fp16-serve.sh --check-only
+bash scripts/vLLM-0.34.0-ALU-v0.14.0a1-Qwen3.8-27B-fp16-serve.sh --reuse-cache
+```
+
+For GPTQ use the INT4 launcher and the actual local GPTQ SafeTensors checkpoint. Both support --no-graphs, --graphs, --max-len, --gmu, --check-only and other documented CLI options. Check-only performs import and configuration preflight, not GPU correctness or a server readiness check. QuickReduce graph opt-in is not automatic: see [CONCURRENCY.md](CONCURRENCY.md). Matching historical throughput after kernel changes must be measured.
+
+## Security and lifecycle
+
+- Loopback is the default in both profiles. Non-loopback IP binding requires explicit --allow-network and --api-key-file. Prefer loopback behind an authenticating TLS reverse proxy; vLLM's key does not protect every route. Restrict worker and HTTP ports, and verify authentication before exposing the listener.
+- Supply a strong key in an owner-only regular file outside the checkout. It is passed via the host API key environment, not argv or logs. A non-secret placeholder checks host environment support; actual middleware behavior requires runtime testing.
+- SafeTensors loading is required. Remote model downloads need --allow-download and a full immutable --revision. Remote code is not enabled automatically; --trust-local-code is limited to an explicitly reviewed local snapshot including its dependencies. Offline flags are not an OS sandbox.
+- Serving never installs packages. Managed deployment refuses external W4A16 extension paths to enforce the verified bundled ABI. Local sources and environment must be trusted.
+- Private per-run compiler caches are the default. After qualification, --reuse-cache uses an owner-only fingerprinted cache with an exclusive process lock. The fingerprint includes installed distribution RECORDs, host, model config/revision and selected runtime options. Use immutable model/stack inputs and fresh caches after other dependency or driver changes. No historical alu0914 caches are used.
+- Foreground serving preserves exit status. Manage the complete worker process group, logs, readiness, timeouts and restarts with a supervisor; there are no stale PID files, automatic daemonization or unrelated process kills.
+
+The original 0.13.3 scripts and host bootstrap are preserved under scripts/deprecated. The active old release filenames refuse execution instead of silently mixing development and released wheels. Published historical assets are unchanged and are not covered by the hardened launcher.
+
+## Validation
+
+Run python -m unittest discover -s tests -p 'test_deployment.py' -v. CPU checks exercise both profiles, original tuning arguments, shell quoting, security decisions, checksums, masks, lock parsing, cache isolation and check-only behavior. Actual dependency provisioning, native builds, vLLM startup/authentication and FP16/GPTQ GPU performance remain qualification gates.

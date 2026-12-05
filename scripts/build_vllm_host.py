@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Build vLLM 0.34.0 from a pinned local Git object in a prepared ROCm venv."""
+import argparse
+from importlib import metadata
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from alu_deploy import (HOST_VERSION, REVISION, check_target, clean_env,
+                        digest, installed, pip, require, run, sdk_env)
+
+
+def git(args, env, cwd="/"):
+    return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", *args],
+                                   env=env, cwd=cwd, text=True).strip()
+
+
+def validate_lock(text):
+    """Restrict the offline lock to exact requirements and SHA-256 hashes."""
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
+
+    seen = set()
+    result = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"(\S+)((?:\s+--hash=sha256:[0-9a-fA-F]{64})+)", line)
+        require(match is not None, "lock requires one exact pin and SHA-256 hash(es) per line")
+        req = Requirement(match[1])
+        specs = list(req.specifier)
+        require(req.url is None and req.marker is None and len(specs) == 1
+                and specs[0].operator == "==" and "*" not in specs[0].version,
+                "lock must contain exact versions, no URLs, markers or nested options")
+        Version(specs[0].version)
+        name = canonicalize_name(req.name)
+        require(name not in seen and name not in ("vllm", "alu-attn", "alu-qwen3827"),
+                "duplicate or disallowed lock package")
+        seen.add(name)
+        result.append(line)
+    require(result, "empty dependency lock")
+    return "\n".join(result) + "\n"
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True,
+                        help="trusted local vLLM Git repository, including the v0.34.0 tag")
+    parser.add_argument("--commit", required=True,
+                        help="independently verified full v0.34.0 commit SHA")
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--max-jobs", type=int, default=8)
+    parser.add_argument("--gpu-arch", default="gfx1030")
+    parser.add_argument("--wheelhouse", type=Path)
+    parser.add_argument("--lock", type=Path,
+                        help="operator-reviewed full transitive hash lock; optional if venv prepared")
+    parser.add_argument("--install", action="store_true",
+                        help="also install the newly built wheel, without dependency resolution")
+    args = parser.parse_args()
+    try:
+        check_target(require_host=False)
+        require(installed("vllm") is None and installed("alu-attn") is None
+                and installed("alu-qwen3827") is None, "build in a dedicated venv without vLLM or ALU")
+        require(REVISION.fullmatch(args.commit), "full 40-hex source commit required")
+        require(re.fullmatch(r"gfx[0-9a-f]+", args.gpu_arch), "invalid GPU architecture")
+        require(1 <= args.max_jobs <= 256, "invalid MAX_JOBS")
+        require(bool(args.wheelhouse) == bool(args.lock), "provide both wheelhouse and hash lock, or neither")
+        source = args.source.resolve(strict=True)
+        output = args.output_dir.resolve()
+        env = clean_env()
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
+        expected = args.commit.lower()
+        require(git(["-C", str(source), "rev-parse", "refs/tags/v0.34.0^{commit}"], env) == expected,
+                "local v0.34.0 tag does not match the supplied commit")
+        with tempfile.TemporaryDirectory(prefix="alu-vllm-build-") as tmp:
+            tmp = Path(tmp)
+            checkout, built = tmp / "source", tmp / "wheels"
+            built.mkdir()
+            # Never reuse an existing working tree, untracked source or stale build output.
+            git(["clone", "--no-local", "--no-checkout", "--", str(source), str(checkout)], env)
+            git(["checkout", "--detach", expected], env, checkout)
+            require(git(["rev-parse", "HEAD"], env, checkout) == expected, "checkout mismatch")
+            require(not git(["status", "--porcelain", "--untracked-files=all"], env, checkout),
+                    "fresh checkout not clean")
+            require(not any(line.startswith("160000 ") for line in
+                            git(["ls-files", "--stage"], env, checkout).splitlines()),
+                    "source has submodules: provide a separately reviewed build recipe with pinned submodule sources")
+            if args.lock:
+                wheelhouse = args.wheelhouse.resolve(strict=True)
+                require(wheelhouse.is_dir(), "wheelhouse must be local")
+                lock = tmp / "requirements.lock"
+                lock.write_text(validate_lock(args.lock.read_text(encoding="utf-8")))
+                pip(["install", "--no-index", "--find-links", str(wheelhouse),
+                     "--only-binary=:all:", "--require-hashes", "--no-cache-dir",
+                     "-r", str(lock)], env)
+            # The prepared stack must satisfy its own metadata. Never remove
+            # torch's triton dependency or change RECORD to hide a conflict.
+            env = sdk_env()
+            env.update(PYTORCH_ROCM_ARCH=args.gpu_arch, MAX_JOBS=str(args.max_jobs),
+                       ROCPROFILER_QUEUE_INTERPOSITION="0", HSA_NO_SCRATCH_RECLAIM="1",
+                       CARGO_NET_OFFLINE="true", HF_HUB_OFFLINE="1",
+                       PIP_NO_INDEX="1")
+            devel = Path(env["ROCM_HOME"])
+            env.update(HIP_CLANG_PATH=str(devel / "lib/llvm/bin"),
+                       HIP_DEVICE_LIB_PATH=str(devel.parent / "_rocm_sdk_core/lib/llvm/amdgcn/bitcode"))
+            env["PATH"] = os.pathsep.join([str(devel / "bin"),
+                str(devel / "lib/llvm/bin"), str(devel.parent / "_rocm_sdk_core/bin"), env["PATH"]])
+            require((devel / "bin/hipcc").is_file(), "ROCm SDK compiler missing; initialize the SDK first")
+            pip(["check"], env)
+            run([sys.executable, "-I", "-c",
+                 "import torch,triton; assert torch.version.hip, 'ROCm PyTorch required'; print(torch.__version__, triton.__version__)"], env)
+            # setup.py needs the checkout on sys.path; invoke only the pinned
+            # trusted source with sanitized environment and no pip build isolation.
+            run([sys.executable, "setup.py", "bdist_wheel", "-d", str(built)], env, checkout)
+            wheels = list(built.glob("*.whl"))
+            require(len(wheels) == 1, "expected exactly one fresh vLLM wheel")
+            from packaging.utils import parse_wheel_filename
+            from email.parser import BytesParser
+            import zipfile
+            name, version, _, tags = parse_wheel_filename(wheels[0].name)
+            require(name == "vllm" and HOST_VERSION.fullmatch(str(version))
+                    and any(t.interpreter == "cp312" and t.platform.endswith("x86_64") for t in tags),
+                    "unexpected vLLM wheel name, version or platform")
+            with zipfile.ZipFile(wheels[0]) as archive:
+                entries = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
+                require(len(entries) == 1, "unexpected vLLM metadata inventory")
+                info = BytesParser().parsebytes(archive.read(entries[0]))
+                require(info["Name"].lower() == "vllm" and info["Version"] == str(version),
+                        "vLLM metadata mismatch")
+            output.mkdir(parents=True, exist_ok=True)
+            target = output / wheels[0].name
+            # Exclusive creation; never select newest among old artifacts.
+            with wheels[0].open("rb") as src, target.open("xb") as dst:
+                try:
+                    shutil.copyfileobj(src, dst)
+                except BaseException:
+                    dst.close()
+                    target.unlink()
+                    raise
+            print(f"Built {target}\nSHA-256: {digest(target)}\nSource commit: {expected}", flush=True)
+            if args.install:
+                pip(["install", "--no-index", "--no-deps", "--no-cache-dir", str(target)], env)
+                pip(["check"], env)
+                run([sys.executable, "-I", "-c", "import vllm,torch; assert torch.version.hip; print(vllm.__version__)"], env)
+            print("Build complete; target runtime/GPU qualification remains required.")
+    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+        print(f"Build refused or failed: {exc}", file=sys.stderr)
+        print("Use a fresh environment after a failed package install. No metadata workaround is attempted.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

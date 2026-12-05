@@ -11,8 +11,8 @@ Use the same Python and ROCm development/runtime stack that will load the
 extensions. Install the build tools (setuptools, wheel, packaging and ninja) into that
 environment. The add-on requires setuptools >=77 (for SPDX license metadata);
 use a version compatible with the vLLM build environment, such as >=77,<80.
-The release's vLLM build script documents the required SDK
-layout. Activate the environment and ensure ROCM_HOME points to the
+The pinned host build and reviewed dependency-lock workflow are described in
+[deployment](DEPLOYMENT.md). Activate the environment and ensure ROCM_HOME points to the
 development SDK, not just the runtime. The host C++ compiler should be Clang
 compatible with the installed PyTorch ABI.
 
@@ -84,11 +84,12 @@ Python and dependency metadata, wheel tags, and the exact three declared
 entry points. It rejects duplicate or unsafe archive paths and unexpected
 files. The check does not prove compiled binary provenance or execution.
 
-In the target Python 3.12 / vLLM 0.34.0 environment, install the matching
-local development wheels (the ROCm stack must already be installed):
+In a fresh target Python 3.12 / vLLM 0.34.0 environment, install the matching
+development wheels using the checksum-verifying installer described in
+[deployment](DEPLOYMENT.md). After installation, use the SDK runtime
+environment to run these checks:
 
 ```bash
-python -m pip install --no-deps dist/source-build/alu_attn-0.14.0a1-cp312-cp312-linux_x86_64.whl dist/source-build/alu_qwen3827-0.10.0a1-py3-none-any.whl
 python scripts/check_installed_plugins.py
 ALU_DISABLE=1 python scripts/check_installed_plugins.py --expect-platform inactive
 python scripts/check_installed_plugins.py --expect-platform active

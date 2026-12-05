@@ -115,3 +115,11 @@ export ALU_DISABLE=1
 Use the installed-plugin diagnostic to check entry-point discovery. Use
 the environment-policy tests for CPU-side precedence and parsing checks.
 GPU execution and accuracy require actual target-stack qualification.
+
+## Managed deployment
+
+The versioned development launchers retain the original tuned serving defaults,
+respect existing ALU/HSA settings and reject conflicting GPU visibility masks.
+The managed launcher requires the bundled W4A16 binary; the external path remains
+available to direct developer APIs. See [deployment](DEPLOYMENT.md) for the
+qualification and tuned profiles, network opt-in and cache rules.
