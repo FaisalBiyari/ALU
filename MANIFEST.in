@@ -1,0 +1,8 @@
+include LICENSE NOTICE README.md alu_build_manifest.py alu_build_policy.py
+include LICENSES/Apache-2.0.txt docs/PURITY.md docs/BUILD.md
+include *.hip
+recursive-include csrc *.h *.hpp *.cu *.cpp
+recursive-include kernels *.h *.hpp *.hip *.inc
+include src/alu_ar/alu_ar_gfx1030_v5.cu
+recursive-include wheel/alu_attn *.py
+global-exclude *.so *.so.* *.o *.a *.pyc

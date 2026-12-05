@@ -34,20 +34,22 @@ bash vLLM-0.34.0-ALU-v0.13.3-Qwen3.8-27B-fp16-serve.sh
 Wheels + scripts: [Releases](https://github.com/FaisalBiyari/ALU/releases). One-shot installer: `ALU-v0.13.3-Install.sh`.
 Prove it engaged: server log must show the `[alu-attn]` capability report and `QUICK_REDUCE` in the all-reduce dispatch order.
 
-## Build from scratch
+## Build from source
+
+From a complete checkout, activate the matching vLLM 0.34.0 / ROCm development environment:
 
 ```bash
-git clone https://github.com/FaisalBiyari/ALU.git && cd ALU
-source <vllm-0.34.0-venv>/bin/activate              # load-bearing: sets ROCm SDK env
-export PYTORCH_ROCM_ARCH=gfx1030 HSA_OVERRIDE_GFX_VERSION=10.3.0
-python setup.py -q bdist_wheel -o dist               # kernels/ + csrc/ -> engine + package
-python src/alu_ar/build_v5/build.py                  # QuickReduce .so -> alu_attn/quickreduce/
-pip wheel -q addons/alu_qwen3827 -w dist             # Qwen3.8 add-on (pure Python)
-pip install dist/alu_attn-*.whl dist/alu_qwen3827-*.whl
+source /path/to/vllm-venv/bin/activate
+export PYTORCH_ROCM_ARCH=gfx1030
+python scripts/build_engine_wheel.py --output-dir dist/source-build
+python -m pip wheel --no-build-isolation --no-deps --no-index --no-cache-dir \
+    --wheel-dir dist/source-build addons/alu_qwen3827
 ```
 
-Requires ROCm ≥ 6.4 devel (hipcc), torch installed, gfx1030 GPU present at build time.
-Kernel policy (`alu_build_policy.py`) forbids fast-math reassociation — builds are bit-reproducible by design.
+The clean-build wrapper compiles the ten native engine extensions rather than
+reusing tracked binaries. See [build requirements and validation](docs/BUILD.md).
+The source-build recipe is pending end-to-end ROCm qualification. Do not
+replace existing release assets with local qualification builds.
 
 ## License
 

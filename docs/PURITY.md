@@ -72,3 +72,14 @@ Before public distribution:
 
 `scripts/verify_artifact_lineage.py` checks selected wheel consistency
 properties; it is not an authorship, copyright, or legal compliance test.
+
+## Recovered legacy GDN source
+
+The source-build repair restores `alu_gdn_decode.hip` and
+`alu_gdn_decode_ext.hip` byte-for-byte from ALU commit
+`8d32828cb95e2aed574419da7bb609d26d9997bd`. Their Git blob IDs are
+`5f72a773379b08663058fc962b9989566a85a09d` and
+`2717b2aa785a60c26dd08706895dcca7d7ac206b`, respectively. This records
+historical provenance, not verified original authorship or equivalence to the
+shipped binary. The later-implementation licensing and correctness review
+remains outstanding.

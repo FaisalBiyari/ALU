@@ -24,5 +24,8 @@ alu_qwen3827 = "alu_qwen3827.plugin:register_addon_plugins"
 [tool.setuptools]
 packages = ["alu_qwen3827"]
 
+[tool.setuptools.package-dir]
+alu_qwen3827 = "."
+
 [tool.setuptools.package-data]
 alu_qwen3827 = ["*.py"]
