@@ -12,7 +12,7 @@ and reference arithmetic, not HIP execution.
 | Attention FP16 | Existing optimized paths; reduced-precision input/output with FP32 math where implemented. |
 | Attention BF16 | Stock vLLM by default. Direct ALU API rejects without explicit narrowing opt-in. |
 | Attention FP32 | Native supported paths; forward/varlen dropout is rejected; backward head dimension must be at most 224. |
-| QuickReduce v5 | Contiguous FP16 tensors only; local group sizes 2 and 4. BF16 and unsupported group sizes use the host collective. |
+| QuickReduce v5 | FP16 tensors only; native storage is contiguous and aligned (views are normalized); local group sizes 2 and 4. BF16 and unsupported group sizes use the host collective. |
 | Modern GDN v2/v4 | FP16 activations/output, FP32 recurrent state, independently FP16 or FP32 decay parameters. |
 | Separate legacy GDN extension | FP16 state, activations, decay vectors and convolution storage. |
 | GDN prefill | FP16 activations/intermediates where implemented; FP32 recurrent state. |

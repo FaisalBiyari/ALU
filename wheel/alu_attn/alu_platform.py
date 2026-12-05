@@ -90,13 +90,10 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
 
     @classmethod
     def get_device_communicator_cls(cls):
-        cap = resolve_capability()
-        if cap["QUICK_REDUCE"]["enabled"] or cap["CUSTOM_AR"]["enabled"]:
-            _logger.info(
-                "ALU platform: selecting wheel communicator (QuickReduce/custom AR)."
-            )
-            return _ALU_COMMUNICATOR_QUALNAME
-        return super().get_device_communicator_cls()
+        # All ranks already using ALUPlatform must enter the same communicator
+        # handshake, even if one rank locally disables QuickReduce/custom AR.
+        # The communicator delegates to the unmodified stock path on rejection.
+        return _ALU_COMMUNICATOR_QUALNAME
 
     @classmethod
     def use_custom_allreduce(cls):

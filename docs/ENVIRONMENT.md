@@ -82,11 +82,11 @@ compiler policy.
 | ALU_W4A16_PREF_SPLIT | 0 (automatic) |
 | ALU_GEMV_KSPLIT | 0 (automatic) |
 | ALU_BA_KSPLIT | 0 (automatic) |
-| ALU_AR_2SHOT_THRESH | 16384 (half elements) |
+| ALU_AR_2SHOT_THRESH | 16384 (half elements; integer 0..200000, group agreement required) |
 
 These are not boolean flags. Kernel tuning defaults are unchanged. See [precision contracts](NUMERICS.md) for the explicit zero-point and dtype rules. Force and architecture overrides do not waive these contracts.
 Do not use arbitrary kernel geometry or quantization settings without
-qualification. Native numeric range validation is a separate release task.
+qualification. Native tuning ranges are checked in the development implementation; see [QuickReduce lifecycle](QUICKREDUCE.md).
 An invalid Python prefill threshold now fails with a named configuration
 error at initialization; an unknown zero convention is rejected instead
 of silently selecting legacy handling. Only load trusted extension files.

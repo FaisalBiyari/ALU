@@ -78,23 +78,12 @@ its results. Raw imports and external native callers can bypass Python policy.
 
 ## QuickReduce
 
-QuickReduce advertises the bundled vLLM 0.34 library. Groups remain limited
-to local sizes 2 and 4 in the tracked v5 source. TP8 and BF16 tensors use the host collective instead. Before IPC allocation, participating ranks exchange
-selected-device eligibility and require distinct physical devices and a
-connected peer clique, including TP2. Force and HSA overrides do not waive
-these constraints. These checks assume all ranks enter the same collectives;
-they do not establish cross-process platform consensus or recover from a rank
-that never enters the check. The selected device is checked on the tensor
-routing path.
-
-P2P and collective behavior require target-stack tests. Do not weaken PCIe
-isolation or hypervisor protections merely to make a capability report pass.
-
-## Qualification
-
-Run the CPU-side hardware policy regression tests and test actual vLLM
-startup and native kernels on the target GPU stack. Confirm automatic
-activation, explicitly opted-in compatible devices, master/part disable
-precedence, and consistent TP rank decisions. CPU mocks do not qualify
-drivers, device code, collective execution, graph capture or numerical
-results.
+QuickReduce uses the bundled vLLM 0.34 library, local TP2/TP4, FP16 only,
+with a 327680-byte boundary. Development lifecycle ABI 2 requires unanimous
+CPU-group preparation and IPC bind votes, selected physical GPU identities,
+a connected peer clique, and matching two-shot thresholds. A rank-local
+disable or missing binary rejects the entire ALU QuickReduce group. The
+native kernel requires aligned contiguous storage; rank-local views are
+normalized after a collective-invariant payload decision. BF16 and TP8
+retain host collective routing. See [QuickReduce lifecycle](QUICKREDUCE.md)
+for rollback, shutdown, and remaining qualification requirements.

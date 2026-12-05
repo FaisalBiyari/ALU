@@ -33,9 +33,15 @@
 //   [ p1   : 2*MAX_BLK*TILE h ]   mode-1 reduced
 //   [ pf0  : 2*MAX_BLK*W u32 ]    phase/shot1 flags
 //   [ pf1  : 2*MAX_BLK*W u32 ]    shot2 flags
-//   [ seq  : 1 u32 ]              device sequence (graph-replay safe)
+//   [ seq  : MAX_BLK u32 ]        one device sequence per tile (same-stream replay)
 // ============================================================================
 #include <torch/extension.h>
+#include <c10/core/DeviceGuard.h>
+#include "../../csrc/alu_native_limits.hpp"
+#include <memory>
+#include <unordered_map>
+#include <limits>
+#include <stdexcept>
 #include <c10/cuda/CUDAStream.h>
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
@@ -71,7 +77,7 @@ static constexpr size_t OFF_P1   = OFF_P0 + P0_BYTES;
 static constexpr size_t OFF_PF0  = OFF_P1 + P0_BYTES;
 static constexpr size_t OFF_PF1  = OFF_PF0 + sizeof(uint32_t)*(size_t)KPAR*MAX_BLK*kMaxWorld;
 static constexpr size_t OFF_SEQ  = OFF_PF1 + sizeof(uint32_t)*(size_t)KPAR*MAX_BLK*kMaxWorld;
-static constexpr size_t TOTAL_BUF= OFF_SEQ + sizeof(uint32_t);
+static constexpr size_t TOTAL_BUF= OFF_SEQ + MAX_BLK*sizeof(uint32_t);
 
 static constexpr uint32_t K_AUX =
 #if defined(__gfx1030__)
@@ -124,12 +130,15 @@ ALU_AR_run5(
     const int ngroups= (tend - tstart) >> 3;
 
     uint8_t*  self_base = (uint8_t*)d_base[rank];
-    uint32_t* self_seq  = (uint32_t*)(self_base + OFF_SEQ);
+    uint32_t* self_seq  = (uint32_t*)(self_base + OFF_SEQ) + b;
 
     __shared__ uint32_t s_flag;
-    if (threadIdx.x == 0) s_flag = *self_seq + 1;
+    __shared__ int s_timeout;
+    if (threadIdx.x == 0) { s_flag = *self_seq + 1; s_timeout = 0; }
+    // Each tile owns its sequence. No workgroup can advance another tile's flag.
     __syncthreads();
     const uint32_t flag = s_flag;
+    if (flag == 0) { __builtin_trap(); return; } // never reuse zero-initialized flags
     const int      p    = flag & 1;                 // parity region for this call
 
     // parity-pinned per-block base pointers
@@ -164,15 +173,18 @@ ALU_AR_run5(
         if (threadIdx.x < W && threadIdx.x != rank) {
             long sp = 0;
             uint32_t* mine = &self_pf0[threadIdx.x];
-            while (__atomic_load_n(mine, __ATOMIC_RELAXED) != flag) {
+            while (__atomic_load_n(mine, __ATOMIC_ACQUIRE) != flag) {
                 if (++sp > 400000000LL) {
-                    if (diag) { diag[0]=1; diag[1]=rank; diag[2]=b; diag[3]=flag;
-                                diag[4]=__atomic_load_n(mine,__ATOMIC_RELAXED); diag[5]=threadIdx.x; }
-                    return;
+                    if (atomicCAS(&s_timeout,0,1)==0 && diag) {
+                        diag[0]=1; diag[1]=rank; diag[2]=b; diag[3]=flag;
+                        diag[4]=__atomic_load_n(mine,__ATOMIC_RELAXED); diag[5]=threadIdx.x;
+                    }
+                    break; // every lane still reaches the next workgroup barrier
                 }
             }
         }
         __syncthreads();
+        if (s_timeout) { __builtin_trap(); return; } // uniform fatal exit
         // reduce: out[i] = sum_j recv[j][i]
         for (int g = threadIdx.x; g < ngroups; g += KTHREADS) {
             const size_t base = tstart + 8*g;
@@ -203,7 +215,7 @@ ALU_AR_run5(
                 for (int k=0;k<8;k++) out[base+k] = __half_as_ushort(__float2half(acc[k]));
             }
         }
-        if (threadIdx.x == 0 && b == 0) *self_seq = flag;
+        if (threadIdx.x == 0) *self_seq = flag;
     } else {
         // ============ MODE 1: 2-shot all-to-all, 2(W-1)/W volume (2 RT) ============
         const int CHUNK_E = TILE_E / W;
@@ -232,15 +244,18 @@ ALU_AR_run5(
         if (threadIdx.x < W && threadIdx.x != rank) {
             long sp = 0;
             uint32_t* mine = &self_pf0[threadIdx.x];
-            while (__atomic_load_n(mine, __ATOMIC_RELAXED) != flag) {
+            while (__atomic_load_n(mine, __ATOMIC_ACQUIRE) != flag) {
                 if (++sp > 400000000LL) {
-                    if (diag) { diag[0]=2; diag[1]=rank; diag[2]=b; diag[3]=flag;
-                                diag[4]=__atomic_load_n(mine,__ATOMIC_RELAXED); diag[5]=threadIdx.x; }
-                    return;
+                    if (atomicCAS(&s_timeout,0,1)==0 && diag) {
+                        diag[0]=2; diag[1]=rank; diag[2]=b; diag[3]=flag;
+                        diag[4]=__atomic_load_n(mine,__ATOMIC_RELAXED); diag[5]=threadIdx.x;
+                    }
+                    break; // every lane still reaches the next workgroup barrier
                 }
             }
         }
         __syncthreads();
+        if (s_timeout) { __builtin_trap(); return; } // uniform fatal exit
         // reduce my chunk: p1.slot[rank] = sum_t p0.slot[t][my chunk]
         for (int g = my_chunk_start/8 + threadIdx.x; g < my_chunk_end/8; g += KTHREADS) {
             const int wcoff = 8*g - rank*CHUNK_E;
@@ -276,15 +291,18 @@ ALU_AR_run5(
         if (threadIdx.x < W && threadIdx.x != rank) {
             long sp = 0;
             uint32_t* mine = &self_pf1[threadIdx.x];
-            while (__atomic_load_n(mine, __ATOMIC_RELAXED) != flag) {
+            while (__atomic_load_n(mine, __ATOMIC_ACQUIRE) != flag) {
                 if (++sp > 400000000LL) {
-                    if (diag) { diag[0]=3; diag[1]=rank; diag[2]=b; diag[3]=flag;
-                                diag[4]=__atomic_load_n(mine,__ATOMIC_RELAXED); diag[5]=threadIdx.x; }
-                    return;
+                    if (atomicCAS(&s_timeout,0,1)==0 && diag) {
+                        diag[0]=3; diag[1]=rank; diag[2]=b; diag[3]=flag;
+                        diag[4]=__atomic_load_n(mine,__ATOMIC_RELAXED); diag[5]=threadIdx.x;
+                    }
+                    break; // every lane still reaches the next workgroup barrier
                 }
             }
         }
         __syncthreads();
+        if (s_timeout) { __builtin_trap(); return; } // uniform fatal exit
         // gather: out[i] = p1.slot[c(i)][wcoff]
         for (int g = threadIdx.x; g < ngroups; g += KTHREADS) {
             const int local = 8*g;
@@ -295,88 +313,215 @@ ALU_AR_run5(
             #pragma unroll
             for (int k=0;k<8;k++) out[tstart + local + k] = (uint16_t)((d[k>>1] >> (16*(k&1))) & 0xFFFF);
         }
-        if (threadIdx.x == 0 && b == 0) *self_seq = flag;
+        if (threadIdx.x == 0) *self_seq = flag;
     }
 }
 
+// Ownership and lifecycle are process-local; Python coordinates the phases
+// across the CPU group before any exporter allocation is released.
 struct AluArComms {
-    int rank=0, world=1; int64_t max_size=0; int twoshot_thresh=0;
-    uint8_t* local_buf=nullptr; void* peer_buf[kMaxWorld]={0};
-    uint16_t** d_base=nullptr; uint32_t* dbg_buf=nullptr;
-    void init(int ws, int rk, std::optional<int64_t> qr_max_size){
-        world=ws; rank=rk;
-        if (world!=2 && world!=4) throw std::invalid_argument("ALU_AR v5: world must be 2 or 4");
-        max_size = qr_max_size.has_value()? qr_max_size.value() : (int64_t(1)<<31);
-        const char* e=getenv("ALU_AR_2SHOT_THRESH");
-        twoshot_thresh = e? atoi(e) : 16384;   // halves; mode1 above this
-        ALU_AR_CHECK(hipSetDevice(rank),"hipSetDevice");
-        ALU_AR_CHECK(hipExtMallocWithFlags((void**)&local_buf, (size_t)TOTAL_BUF, hipDeviceMallocUncached),"hipExtMallocWithFlags(uncached)");
-        ALU_AR_CHECK(hipMemset(local_buf,0,(size_t)TOTAL_BUF),"hipMemset");
+    int rank=0, world=0, device=-1, twoshot_thresh=0;
+    int64_t max_size=0;
+    uint8_t* local_buf=nullptr;
+    void* peer_buf[kMaxWorld]={};
+    uint16_t** d_base=nullptr;
+    uint32_t* dbg_buf=nullptr;
+    bool ready=false, quiesced=false;
+    c10::Device owner() const { return c10::Device(c10::DeviceType::CUDA, device); }
+
+    void init(int64_t ws, int64_t rk, int64_t cap, int64_t dev, int64_t threshold) {
+        TORCH_CHECK((ws==2 || ws==4) && rk>=0 && rk<ws, "ALU_AR: invalid group rank/size");
+        TORCH_CHECK(cap>0 && cap<=MAX_N*2 && cap%16==0, "ALU_AR: invalid capacity");
+        TORCH_CHECK(threshold>=0 && threshold<=MAX_N, "ALU_AR: invalid two-shot threshold");
+        int count=0;
+        ALU_AR_CHECK(hipGetDeviceCount(&count), "device count");
+        TORCH_CHECK(dev>=0 && dev<count && dev<=std::numeric_limits<c10::DeviceIndex>::max(),
+                    "ALU_AR: invalid visible device ordinal");
+        world=(int)ws; rank=(int)rk; device=(int)dev; max_size=cap; twoshot_thresh=(int)threshold;
+        c10::DeviceGuard guard(owner());
+        try {
+            ALU_AR_CHECK(hipExtMallocWithFlags((void**)&local_buf, TOTAL_BUF, hipDeviceMallocUncached),
+                         "allocate uncached IPC buffer");
+            ALU_AR_CHECK(hipMemset(local_buf,0,TOTAL_BUF), "zero IPC buffer");
+            ALU_AR_CHECK(hipDeviceSynchronize(), "initialize IPC buffer");
+            quiesced=true;
+        } catch (...) {
+            // Nothing has been exported yet. Best effort rollback; on a
+            // fatal device error the worker/driver owns remaining allocations.
+            if (local_buf) { (void)hipFree(local_buf); local_buf=nullptr; }
+            throw;
+        }
     }
-    hipIpcMemHandle_t get_handle() const { hipIpcMemHandle_t h; ALU_AR_CHECK(hipIpcGetMemHandle(&h,local_buf),"hipIpcGetMemHandle"); return h; }
-    void open_ipc_handles(const std::vector<hipIpcMemHandle_t>& hs){
-        for(int i=0;i<world;i++){ if(i==rank){peer_buf[i]=(void*)local_buf;continue;}
-            hipError_t e=hipIpcOpenMemHandle(&peer_buf[i],hs[i],hipIpcMemLazyEnablePeerAccess);
-            if(e!=hipSuccess) throw std::runtime_error("ALU_AR hipIpcOpenMemHandle[" + std::to_string(i) + "]: "+hipGetErrorString(e)); }
-        std::vector<uint16_t*> hb(world); for(int j=0;j<world;j++) hb[j]=(uint16_t*)peer_buf[j];
-        ALU_AR_CHECK(hipMalloc(&d_base,sizeof(uint16_t*)*world),"hipMalloc d_base");
-        ALU_AR_CHECK(hipMemcpyAsync(d_base,hb.data(),sizeof(uint16_t*)*world,hipMemcpyHostToDevice,0),"memcpy d_base");
-        ALU_AR_CHECK(hipStreamSynchronize(0),"open sync");
-        ALU_AR_CHECK(hipMalloc(&dbg_buf,6*sizeof(uint32_t)),"hipMalloc dbg"); ALU_AR_CHECK(hipMemset(dbg_buf,0,6*sizeof(uint32_t)),"memset dbg");
+    hipIpcMemHandle_t get_handle() const {
+        c10::DeviceGuard guard(owner());
+        TORCH_CHECK(local_buf, "ALU_AR: missing exporter allocation");
+        hipIpcMemHandle_t h{};
+        ALU_AR_CHECK(hipIpcGetMemHandle(&h,local_buf), "export IPC handle");
+        return h;
     }
-    void destroy(){ for(int i=0;i<world;i++){ if(i==rank)continue; if(peer_buf[i]){hipIpcCloseMemHandle(peer_buf[i]);peer_buf[i]=nullptr;} }
-        if(d_base){hipFree(d_base);d_base=nullptr;} if(dbg_buf){hipFree(dbg_buf);dbg_buf=nullptr;} if(local_buf){hipFree(local_buf);local_buf=nullptr;} }
-    void allreduce(const void* in, void* out, int64_t numel, bool is_bf16, hipStream_t s){
-        if(numel>MAX_N) throw std::runtime_error("ALU_AR: numel exceeds buffer");
-        if((numel & 7) != 0) throw std::runtime_error("ALU_AR: numel must be a multiple of 8 halves (16B)");
-        if(!d_base) throw std::runtime_error("ALU_AR: not initialized");
-        int grid = (int)std::min<int64_t>(MAX_BLK, (numel + TILE_E - 1) / TILE_E);
-        int mode = (numel > twoshot_thresh) ? 1 : 0;
-        if(is_bf16) ALU_AR_run5<__hip_bfloat16><<<grid,KTHREADS,0,s>>>((uint16_t*)in,(uint16_t*)out,d_base,dbg_buf,(int)numel,world,rank,mode);
-        else        ALU_AR_run5<__half><<<grid,KTHREADS,0,s>>>((uint16_t*)in,(uint16_t*)out,d_base,dbg_buf,(int)numel,world,rank,mode);
+    void open_ipc_handles(const std::vector<hipIpcMemHandle_t>& hs) {
+        TORCH_CHECK(local_buf && !ready && !d_base && hs.size()==(size_t)world,
+                    "ALU_AR: invalid IPC bind state or handle count");
+        for (int i=0;i<world;i++) TORCH_CHECK(!peer_buf[i], "ALU_AR: duplicate IPC bind");
+        c10::DeviceGuard guard(owner());
+        // Retain every successful mapping even if a later operation fails.
+        // Only collective rollback may release the exported allocations.
+        quiesced=false;
+        for (int i=0;i<world;i++) {
+            if(i==rank) { peer_buf[i]=local_buf; continue; }
+            void* mapped=nullptr;
+            ALU_AR_CHECK(hipIpcOpenMemHandle(&mapped,hs[i],hipIpcMemLazyEnablePeerAccess),
+                         "import IPC handle");
+            peer_buf[i]=mapped;
+        }
+        std::vector<uint16_t*> hb(world);
+        for(int i=0;i<world;i++) hb[i]=(uint16_t*)peer_buf[i];
+        ALU_AR_CHECK(hipMalloc(&d_base,sizeof(uint16_t*)*world), "allocate pointer table");
+        ALU_AR_CHECK(hipMemcpy(d_base,hb.data(),sizeof(uint16_t*)*world,hipMemcpyHostToDevice),
+                     "copy pointer table");
+        ALU_AR_CHECK(hipMalloc(&dbg_buf,6*sizeof(uint32_t)), "allocate diagnostics");
+        ALU_AR_CHECK(hipMemset(dbg_buf,0,6*sizeof(uint32_t)), "zero diagnostics");
+        ALU_AR_CHECK(hipDeviceSynchronize(), "finish IPC bind");
+        quiesced=true;
+        ready=true;
+    }
+    void quiesce() {
+        c10::DeviceGuard guard(owner());
+        ready=false;
+        ALU_AR_CHECK(hipDeviceSynchronize(), "quiesce owning device");
+        quiesced=true;
+    }
+    void close_peers() {
+        TORCH_CHECK(quiesced && !ready, "ALU_AR: quiesce before closing IPC mappings");
+        c10::DeviceGuard guard(owner());
+        // Attempt all imports even if one close fails; retain failed mappings.
+        hipError_t first=hipSuccess;
+        for(int i=0;i<world;i++) {
+            if(i==rank || !peer_buf[i]) continue;
+            hipError_t status=hipIpcCloseMemHandle(peer_buf[i]);
+            if(status==hipSuccess) peer_buf[i]=nullptr;
+            else if(first==hipSuccess) first=status;
+        }
+        ALU_AR_CHECK(first, "close IPC imports");
+        peer_buf[rank]=nullptr;
+    }
+    void destroy() {
+        TORCH_CHECK(quiesced && !ready, "ALU_AR: quiesce before destroy");
+        for(int i=0;i<world;i++) TORCH_CHECK(!peer_buf[i], "ALU_AR: close all IPC mappings first");
+        c10::DeviceGuard guard(owner());
+        if(d_base) { ALU_AR_CHECK(hipFree(d_base), "free pointer table"); d_base=nullptr; }
+        if(dbg_buf) { ALU_AR_CHECK(hipFree(dbg_buf), "free diagnostics"); dbg_buf=nullptr; }
+        // Host must have received every rank's successful close-peers vote.
+        if(local_buf) { ALU_AR_CHECK(hipFree(local_buf), "free IPC exporter"); local_buf=nullptr; }
+    }
+    void allreduce(const void* in, void* out, int64_t numel, hipStream_t s) {
+        TORCH_CHECK(ready && d_base && local_buf, "ALU_AR: communicator not ready");
+        TORCH_CHECK(numel>0 && numel<=MAX_N && numel<=max_size/2 && numel%8==0,
+                    "ALU_AR: payload exceeds capacity or 16-byte alignment");
+        TORCH_CHECK((uintptr_t)in%16==0 && (uintptr_t)out%16==0,
+                    "ALU_AR: tensor address must be 16-byte aligned");
+        int grid=(int)((numel+TILE_E-1)/TILE_E);
+        int mode=numel>twoshot_thresh ? 1 : 0;
+        quiesced=false;
+        ALU_AR_run5<__half><<<grid,KTHREADS,0,s>>>(
+            (const uint16_t*)in,(uint16_t*)out,d_base,dbg_buf,(int)numel,world,rank,mode);
         ALU_AR_CHECK(hipGetLastError(),"kernel launch");
     }
 };
 } // namespace alu_ar
 
-static alu_ar::AluArComms* fp(fptr_t p){ return reinterpret_cast<alu_ar::AluArComms*>(p); }
-fptr_t init_custom_qr(int64_t rank, int64_t world, std::optional<int64_t> qr_max_size){ auto* c=new alu_ar::AluArComms(); c->init((int)world,(int)rank,qr_max_size); return (fptr_t)c; }
-void qr_destroy(fptr_t p){ auto* c=fp(p); if(c){c->destroy();delete c;} }
-torch::Tensor qr_get_handle(fptr_t p){ auto* c=fp(p); hipIpcMemHandle_t h=c->get_handle();
-    auto t=torch::empty({(int64_t)sizeof(hipIpcMemHandle_t)},torch::TensorOptions().dtype(torch::kUInt8).device(torch::kCPU));
-    std::memcpy(t.data_ptr(),&h,sizeof(hipIpcMemHandle_t)); return t; }
-void qr_open_handles(fptr_t p, const std::vector<torch::Tensor>& hs){ auto* c=fp(p); std::vector<hipIpcMemHandle_t> v;
-    for(auto& h:hs){ hipIpcMemHandle_t hh; std::memcpy(&hh,h.data_ptr(),sizeof(hipIpcMemHandle_t)); v.push_back(hh);} c->open_ipc_handles(v); }
-void qr_all_reduce(fptr_t p, torch::Tensor& in, torch::Tensor& out, int64_t quant, bool cast, int64_t stream=0){
+// Opaque monotonically allocated IDs instead of unchecked raw host pointers.
+// pybind entry points hold the GIL; no registry lock or GPU sync on hot path.
+static std::unordered_map<fptr_t,std::unique_ptr<alu_ar::AluArComms>> comms;
+static fptr_t next_id=1;
+static alu_ar::AluArComms* fp(fptr_t p) {
+    auto it=comms.find(p);
+    TORCH_CHECK(it!=comms.end(), "ALU_AR: invalid or destroyed communicator");
+    return it->second.get();
+}
+int64_t qr_max_size(){ return (int64_t)alu_ar::MAX_N*2; }
+int qr_2shot_threshold(){
+    return alu_native::env_int("ALU_AR_2SHOT_THRESH",16384,0,alu_ar::MAX_N);
+}
+std::string qr_device_identity(int64_t device) {
+    int count=0;
+    ALU_AR_CHECK(hipGetDeviceCount(&count), "device count");
+    TORCH_CHECK(device>=0 && device<count, "ALU_AR: invalid device ordinal");
+    char pci[64]={};
+    ALU_AR_CHECK(hipDeviceGetPCIBusId(pci,sizeof(pci),(int)device), "device PCI identity");
+    TORCH_CHECK(pci[0], "ALU_AR: empty PCI identity");
+    return pci;
+}
+fptr_t init_custom_qr(int64_t rank,int64_t world,int64_t capacity,int64_t device,int64_t threshold){
+    TORCH_CHECK(next_id<std::numeric_limits<fptr_t>::max(), "ALU_AR: ID range exhausted");
+    auto c=std::make_unique<alu_ar::AluArComms>();
+    // Reserve registry storage before allocating IPC resources.
+    const auto id=next_id++;
+    auto it=comms.emplace(id,std::move(c)).first;
+    try { it->second->init(world,rank,capacity,device,threshold); }
+    catch (...) { comms.erase(it); throw; }
+    return id;
+}
+void qr_quiesce(fptr_t p){ fp(p)->quiesce(); }
+void qr_close_peers(fptr_t p){ fp(p)->close_peers(); }
+void qr_destroy(fptr_t p){ fp(p)->destroy(); comms.erase(p); }
+torch::Tensor qr_get_handle(fptr_t p){
+    auto h=fp(p)->get_handle();
+    auto t=torch::empty({(int64_t)sizeof(h)},torch::TensorOptions().dtype(torch::kUInt8).device(torch::kCPU));
+    std::memcpy(t.data_ptr(),&h,sizeof(h)); return t;
+}
+void qr_open_handles(fptr_t p,const std::vector<torch::Tensor>& hs){
     auto* c=fp(p);
-    if(in.scalar_type()!=out.scalar_type()) throw std::runtime_error("ALU_AR: dtype mismatch");
-    if(in.sizes()!=out.sizes()) throw std::runtime_error("ALU_AR: shape mismatch");
-    if(!in.is_cuda() || !out.is_cuda() || in.device()!=out.device() || !in.is_contiguous() || !out.is_contiguous())
-        throw std::runtime_error("ALU_AR: contiguous tensors on one GPU required");
-    if(quant!=0) throw std::runtime_error("ALU_AR: only FP (quant=0) supported");
-    auto st = in.scalar_type();
-    // Both v5 reduction modes implement FP16 arithmetic on raw payload bits.
-    // BF16 must use the host collective until a real BF16 implementation is qualified.
-    if(st!=torch::ScalarType::Half || cast)
-        throw std::runtime_error("ALU_AR v5: FP16 only, no BF16 reinterpretation or cast");
-    hipStream_t s = stream ? (hipStream_t)stream
-                           : (hipStream_t)c10::cuda::getCurrentCUDAStream().stream();
-    c->allreduce(in.data_ptr(),out.data_ptr(),out.numel(),false,s); }
-int64_t qr_max_size(){ return (int64_t(1)<<31); }
-torch::Tensor qr_bufview(fptr_t p, int64_t j, int64_t n){
+    TORCH_CHECK(hs.size()==(size_t)c->world,"ALU_AR: wrong number of IPC handles");
+    std::vector<hipIpcMemHandle_t> v;
+    for(const auto& h:hs){
+        TORCH_CHECK(h.device().is_cpu() && h.scalar_type()==torch::kUInt8 &&
+                    h.dim()==1 && h.is_contiguous() && h.numel()==sizeof(hipIpcMemHandle_t),
+                    "ALU_AR: invalid IPC handle storage");
+        hipIpcMemHandle_t hh{};
+        std::memcpy(&hh,h.data_ptr(),sizeof(hh)); v.push_back(hh);
+    }
+    for(size_t i=0;i<v.size();i++) for(size_t j=0;j<i;j++)
+        TORCH_CHECK(std::memcmp(&v[i],&v[j],sizeof(v[i]))!=0,"ALU_AR: duplicate IPC handles");
+    c->open_ipc_handles(v);
+}
+void qr_all_reduce(fptr_t p,torch::Tensor& in,torch::Tensor& out,int64_t quant,bool cast,int64_t stream=0){
     auto* c=fp(p);
-    uint16_t* slot = (uint16_t*)c->local_buf + (size_t)j*alu_ar::MAX_N;
-    auto t = torch::empty({n}, torch::TensorOptions().dtype(torch::kUInt16).device(torch::kCPU));
-    ALU_AR_CHECK(hipMemcpy(t.data_ptr(), slot, (size_t)n*2, hipMemcpyDeviceToHost),"bufview copy");
+    TORCH_CHECK(in.device()==c->owner() && out.device()==c->owner() &&
+                in.is_contiguous() && out.is_contiguous() && in.sizes()==out.sizes(),
+                "ALU_AR: matching contiguous tensors on the owning GPU required");
+    TORCH_CHECK(in.scalar_type()==torch::kHalf && out.scalar_type()==torch::kHalf && quant==0 && !cast,
+                "ALU_AR: FP16 only, no quantization or BF16 cast");
+    TORCH_CHECK(!in.is_alias_of(out),"ALU_AR: input and output must not alias");
+    c10::DeviceGuard guard(c->owner());
+    auto s=(hipStream_t)c10::cuda::getCurrentCUDAStream(c->device).stream();
+    TORCH_CHECK(!stream || stream==(int64_t)s,"ALU_AR: explicit stream must match owning device current stream");
+    c->allreduce(in.data_ptr(),out.data_ptr(),out.numel(),s);
+}
+torch::Tensor qr_bufview(fptr_t p,int64_t j,int64_t n){
+    auto* c=fp(p);
+    TORCH_CHECK(c->local_buf && j>=0 && j<c->world && n>=0 && n<=alu_ar::MAX_N,
+                "ALU_AR: invalid diagnostic buffer bounds");
+    c10::DeviceGuard guard(c->owner());
+    auto t=torch::empty({n},torch::TensorOptions().dtype(torch::kUInt16).device(torch::kCPU));
+    if(n) ALU_AR_CHECK(hipMemcpy(t.data_ptr(),(uint16_t*)c->local_buf+(size_t)j*alu_ar::MAX_N,
+                               (size_t)n*2,hipMemcpyDeviceToHost),"bufview copy");
     return t;
 }
-std::vector<int64_t> qr_diag(fptr_t p){ auto* c=fp(p); std::vector<uint32_t> h(6,0);
-    if(c&&c->dbg_buf) hipMemcpy(h.data(),c->dbg_buf,6*sizeof(uint32_t),hipMemcpyDeviceToHost);
-    return {(int64_t)h[0],(int64_t)h[1],(int64_t)h[2],(int64_t)h[3],(int64_t)h[4],(int64_t)h[5]}; }
-
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
+std::vector<int64_t> qr_diag(fptr_t p){
+    auto* c=fp(p); std::vector<uint32_t> h(6,0);
+    c10::DeviceGuard guard(c->owner());
+    if(c->dbg_buf) ALU_AR_CHECK(hipMemcpy(h.data(),c->dbg_buf,6*sizeof(uint32_t),hipMemcpyDeviceToHost),"diagnostic copy");
+    return {(int64_t)h[0],(int64_t)h[1],(int64_t)h[2],(int64_t)h[3],(int64_t)h[4],(int64_t)h[5]};
+}
+PYBIND11_MODULE(TORCH_EXTENSION_NAME,m){
+    m.attr("QR_LIFECYCLE_ABI")=2;
     m.def("init_custom_qr",&init_custom_qr); m.def("qr_destroy",&qr_destroy);
+    m.def("qr_quiesce",&qr_quiesce); m.def("qr_close_peers",&qr_close_peers);
     m.def("qr_get_handle",&qr_get_handle); m.def("qr_open_handles",&qr_open_handles);
-    m.def("qr_all_reduce",&qr_all_reduce,py::arg("ptr"),py::arg("in"),py::arg("out"),py::arg("quant"),py::arg("cast"),py::arg("stream")=0); m.def("qr_max_size",&qr_max_size);
-    m.def("qr_diag",&qr_diag); m.def("qr_bufview",&qr_bufview); m.def("ALU_AR_VERSION",[]{return "0.9.12-v5";});
+    m.def("qr_device_identity",&qr_device_identity); m.def("qr_2shot_threshold",&qr_2shot_threshold);
+    m.def("qr_all_reduce",&qr_all_reduce,py::arg("ptr"),py::arg("in"),py::arg("out"),py::arg("quant"),py::arg("cast"),py::arg("stream")=0);
+    m.def("qr_max_size",&qr_max_size);
+    m.def("qr_diag",&qr_diag); m.def("qr_bufview",&qr_bufview);
+    m.def("ALU_AR_VERSION",[]{return "0.9.12-v5-lifecycle2";});
 }
