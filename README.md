@@ -54,12 +54,13 @@ From a complete checkout, activate the matching vLLM 0.34.0 / ROCm development e
 source /path/to/vllm-venv/bin/activate
 export PYTORCH_ROCM_ARCH=gfx1030
 python scripts/build_engine_wheel.py --output-dir dist/source-build
-python -m pip wheel --no-build-isolation --no-deps --no-index --no-cache-dir \
-    --wheel-dir dist/source-build addons/alu_qwen3827
+python scripts/build_addon_wheel.py --output-dir dist/source-build
 ```
 
 The clean-build wrapper compiles the ten native engine extensions rather than
-reusing tracked binaries. See [build requirements and validation](docs/BUILD.md).
+reusing tracked binaries. Both build commands check wheel contents, metadata,
+license files, entry points and RECORD hashes before saving an artifact.
+See [build requirements and validation](docs/BUILD.md).
 The source-build recipe produces the development pair, pending end-to-end ROCm
 qualification. Install the two development wheels together in a separate test
 environment; do not replace or mix them with existing release assets.

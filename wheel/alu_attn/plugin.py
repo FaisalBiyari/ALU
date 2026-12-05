@@ -208,7 +208,21 @@ def register_alu_plugins() -> None:
     if helpers is None:
         return
     _env_set, _on_gfx1030 = helpers
-    # Independent parts (the master gate is handled inside each).
+    if _env_set("ALU_DISABLE"):
+        print("[alu-attn] general plugin OFF (ALU_DISABLE).", flush=True)
+        return
+    # Package discovery is now import-only; register the optional operator at
+    # runtime, after the native backend has been checked.
+    if _on_gfx1030():
+        from alu_attn.platform import _backend_binary_available
+        ok, reason = _backend_binary_available()
+        if ok:
+            from alu_attn import register_torch_op
+            if not register_torch_op():
+                print("[alu-attn] compatibility torch operator registration failed.", flush=True)
+        else:
+            print(f"[alu-attn] compatibility torch operator OFF: {reason}", flush=True)
+    # Independent parts (the master gate is also handled inside each).
     _install_triton_pin(_env_set, _on_gfx1030)
     _register_norm(_env_set, _on_gfx1030)
     _register_gdn_prefill(_env_set, _on_gfx1030)

@@ -16,27 +16,11 @@ or import the API directly:
     from alu_attn import flash_attn_func
 """
 import sys
+from importlib import import_module
 from types import ModuleType
 from importlib.machinery import ModuleSpec
 
 from ._version import __version__
-
-from .flash_attn_interface import (
-    flash_attn_func,
-    flash_attn_qkvpacked_func,
-    flash_attn_kvpacked_func,
-    flash_attn_varlen_func,
-    flash_attn_varlen_qkvpacked_func,
-    flash_attn_varlen_kvpacked_func,
-    flash_attn_combine,
-    flash_attn_with_kvcache,
-)
-from .paged import paged_attention, create_decode_workspace, DecodeWorkspace
-from . import bert_padding
-from . import torch_op
-
-# Register the optional torch operator used by framework attention integrations.
-torch_op.register()
 
 __all__ = [
     "flash_attn_func",
@@ -52,7 +36,40 @@ __all__ = [
     "create_decode_workspace",
     "DecodeWorkspace",
     "install_as_flash_attn",
+    "register_torch_op",
 ]
+
+# Entry-point discovery must not import torch, vLLM, or native libraries.
+_FLASH_EXPORTS = frozenset(name for name in __all__ if name.startswith("flash_attn_"))
+_PAGED_EXPORTS = frozenset({"paged_attention", "create_decode_workspace", "DecodeWorkspace"})
+
+
+def register_torch_op():
+    """Explicitly register the optional compatibility operator when needed."""
+    return import_module(".torch_op", __name__).register()
+
+
+def __getattr__(name):
+    if name == "_C":
+        # PyTorch must be loaded before its linked native extension.
+        import_module("torch")
+        return import_module("._C", __name__)
+    if name in _FLASH_EXPORTS:
+        value = getattr(import_module(".flash_attn_interface", __name__), name)
+    elif name in _PAGED_EXPORTS:
+        value = getattr(import_module(".paged", __name__), name)
+    elif name == "bert_padding":
+        value = import_module(".bert_padding", __name__)
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    register_torch_op()
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
+
 
 # Version advertised when this package stands in for flash_attn. This is part of the drop-in API
 # contract, not a claim of authorship: downstream libraries feature-gate behavior by version
@@ -88,6 +105,10 @@ def install_as_flash_attn():
     from .ops import rms_norm as _rms, layer_norm as _ln
 
     me = sys.modules[__name__]
+    # Populate the public API before copying it into the compatibility alias.
+    for name in __all__:
+        getattr(me, name)
+    register_torch_op()
     # Keep ALU distribution identity stable even when advertising FA-2 feature gates.
     # The compatibility package shares callable objects and submodules, not its version.
     alias = sys.modules.get("flash_attn")

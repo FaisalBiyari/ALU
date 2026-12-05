@@ -8,7 +8,7 @@ by this recipe. Source builds are still pending end-to-end ROCm validation.
 ## Prerequisites
 
 Use the same Python and ROCm development/runtime stack that will load the
-extensions. Install the build tools (setuptools, wheel and ninja) into that
+extensions. Install the build tools (setuptools, wheel, packaging and ninja) into that
 environment. The add-on requires setuptools >=77 (for SPDX license metadata);
 use a version compatible with the vLLM build environment, such as >=77,<80.
 The release's vLLM build script documents the required SDK
@@ -25,17 +25,20 @@ export PYTORCH_ROCM_ARCH=gfx1030
 test -x "$ROCM_HOME/bin/hipcc"
 export PATH="$ROCM_HOME/bin:$ROCM_HOME/lib/llvm/bin:$PATH"
 python scripts/build_engine_wheel.py --output-dir dist/source-build
-python -m pip wheel --no-build-isolation --no-deps --no-index --no-cache-dir \
-    --wheel-dir dist/source-build addons/alu_qwen3827
+python scripts/build_addon_wheel.py --output-dir dist/source-build
 ```
 
 Use the source-only wrapper, rather than directly running setup.py in the
 repository with tracked prebuilt libraries. The wrapper creates a new temporary
 directory, copies only Python code, native inputs and required license/build
 files, compiles all ten extensions through setuptools and PyTorch, verifies
-the exact native member inventory and ELF signatures, and copies the resulting
+the exact native member inventory and ELF signatures, and checks the full wheel contract before copying the resulting
 wheel to the requested directory. It does not install anything or download
 dependencies. It refuses to overwrite a wheel that already exists.
+The add-on wrapper independently stages only the declared top-level Python
+package and its build metadata, README and license. It does not reuse an old
+build directory or native library. Both wrappers require the wheel contract
+to pass before saving their output.
 
 ## Native targets
 
@@ -65,6 +68,46 @@ that exact revision or that all of its provenance is cleared. The legacy
 decoder assumes FP16 state; do not force the legacy route for FP32 state.
 Do not regard recovered legacy code as numerically qualified.
 
+## Wheel and plugin checks
+
+The build wrappers enforce the strict source-build wheel contract. To recheck
+an existing development wheel against its source checkout, run:
+
+```bash
+python alu_wheel_contract.py engine dist/source-build/alu_attn-0.14.0a1-cp312-cp312-linux_x86_64.whl
+python alu_wheel_contract.py addon dist/source-build/alu_qwen3827-0.10.0a1-py3-none-any.whl
+```
+
+The verifier checks an exact inventory of Python modules and native libraries,
+source and license bytes, every RECORD hash and size, package versions,
+Python and dependency metadata, wheel tags, and the exact three declared
+entry points. It rejects duplicate or unsafe archive paths and unexpected
+files. The check does not prove compiled binary provenance or execution.
+
+In the target Python 3.12 / vLLM 0.34.0 environment, install the matching
+local development wheels (the ROCm stack must already be installed):
+
+```bash
+python -m pip install --no-deps dist/source-build/alu_attn-0.14.0a1-cp312-cp312-linux_x86_64.whl dist/source-build/alu_qwen3827-0.10.0a1-py3-none-any.whl
+python scripts/check_installed_plugins.py
+ALU_DISABLE=1 python scripts/check_installed_plugins.py --expect-platform inactive
+python scripts/check_installed_plugins.py --expect-platform active
+```
+
+The last command assumes a supported GPU and active ALU configuration. The
+script loads the installed entry-point callables and checks their versions,
+origin paths, unique discovery names and import side effects. It optionally
+invokes the platform factory, but never runs the general plugins outside
+vLLM startup. Use `--engine-only` when the optional add-on is absent.
+A real vLLM startup and kernel tests are still mandatory.
+
+Importing `alu_attn` alone is now intentionally lightweight. It does not
+load PyTorch, the native engine or vLLM. The public attention API loads on
+first access; the compatibility alias still registers the optional Torch
+operator. Consumers relying solely on import-side registration should call
+`alu_attn.register_torch_op()` explicitly. The engine's general plugin also
+registers that operator at runtime when the native backend is available.
+
 ## Validation and release limitations
 
 CPU-only checks:
@@ -73,6 +116,7 @@ CPU-only checks:
 python -m unittest discover -s tests -p 'test_build_manifest.py' -v
 python -m unittest discover -s tests -p 'test_setup_contract.py' -v
 python -m unittest discover -s tests -p 'test_version_metadata.py' -v
+python -m unittest discover -s tests -p 'test_wheel_contract.py' -v
 ```
 
 These tests use synthetic fixtures and mocked build configuration. ELF

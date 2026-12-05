@@ -10,6 +10,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from alu_wheel_contract import verify_wheel
 
 
 def main():
@@ -29,7 +31,7 @@ def main():
         built = list(wheels.glob("*.whl"))
         if len(built) != 1:
             raise RuntimeError("Expected exactly one engine wheel")
-        members = manifest["verify_native_members"](built[0])
+        result = verify_wheel(built[0], ROOT, "engine")
         output.mkdir(parents=True, exist_ok=True)
         target = output / built[0].name
         # Exclusive creation prevents replacing a wheel of the same version.
@@ -40,7 +42,7 @@ def main():
                 destination.close()
                 target.unlink()
                 raise
-        print(f"Built {target}; verified {len(members)} native ELF members")
+        print(f"Built {target}; verified {result}")
 
 
 if __name__ == "__main__":

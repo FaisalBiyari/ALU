@@ -44,8 +44,10 @@ named release, not to development builds.
 Update the two version modules, the add-on's exact engine dependency and
 the version-status tables in the README files and build documentation.
 Run the metadata tests and build both wheels in the matching environment.
-Inspect their distribution metadata, Python constraints, dependency pair,
-entry points and license files before distribution.
+The source-build wrappers validate their distribution metadata, Python
+constraints, dependency pair, entry points, source inventory, licenses and
+RECORD hashes. Recheck with `alu_wheel_contract.py` and verify installed
+entry-point discovery with `scripts/check_installed_plugins.py`.
 
 Never reuse a published version or retag an existing release for changed
 source or binaries. Keep qualification builds separate. The existing

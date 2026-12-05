@@ -6,7 +6,7 @@
 """Drop-in flash-attn API over the alu_attn._C HIP kernels (gfx1030 / RX 6800 XT).
 
 The public API provides flash-attn-compatible entry points for the supported configurations.
-Unsupported combinations raise explicit errors; see docs/CONCURRENCY.md for current limitations.
+Unsupported combinations raise explicit errors; see docs/BUILD.md for build qualification status.
 The rectangular input layout is (batch, seqlen, nheads, headdim). Internally tensors are viewed as [B,H,S,D],
 matching the kernels, exact FlashAttention is computed, and outputs are returned in public layout.
 
@@ -38,7 +38,7 @@ except Exception as _e:  # pragma: no cover
         "alu_attn._C failed to load. The native extension may be missing or incompatible with this torch/ROCm environment.\n"
         f"Reason: {type(_e).__name__}: {_e}\n"
         "Rebuild it for the current interpreter:\n"
-        "  bash tools/build_rocm_linux.sh"
+        "  python scripts/build_engine_wheel.py"
     ) from _e
 
 # head_dim values instantiated by the kernels (see BYHD in fa_forward.hip and the switch in

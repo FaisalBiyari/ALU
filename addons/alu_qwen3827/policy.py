@@ -41,10 +41,10 @@ def _base_state() -> tuple:
     ("not installed" vs "ALU_DISABLE" vs on).
     """
     try:
-        import alu_attn  # noqa: F401
+        from alu_attn import _C  # noqa: F401 - require the native engine, not just metadata
         return True, ""
-    except Exception:  # noqa: BLE001
-        return False, "base wheel not installed"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"base native engine unavailable ({type(exc).__name__})"
 
 
 def resolve_addon_capability() -> dict:

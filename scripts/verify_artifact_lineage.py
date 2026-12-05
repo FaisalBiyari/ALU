@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Artifact-lineage verification for an ALU Platform wheel repackage.
+"""Legacy artifact-lineage verification for an ALU Platform wheel repackage.
+
+Historical repackaging helper; not the development source-build gate.
+Use alu_wheel_contract.py for current source builds. This legacy comparison
+cannot establish that a binary was compiled from the current source.
 
 Answers, mechanically, the questions that drift burned twice:
   1. Is every package .py member byte-identical to the canonical source
