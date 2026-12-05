@@ -13,7 +13,7 @@ Usage:
   verify_artifact_lineage.py NEW.whl BASE.whl TREE_PKG_DIR DIST_NAME VERSION
 
   TREE_PKG_DIR = dir holding the package source as committed, e.g.
-                 /srv/sync/github/alu/wheel/alu_attn   (contains __init__.py)
+                 wheel/alu_attn   (contains __init__.py)
   VERSION      = expected new version, e.g. 0.13.1
 
 Exit code 0 = all checks pass. Prints one PASS/FAIL line per check.
