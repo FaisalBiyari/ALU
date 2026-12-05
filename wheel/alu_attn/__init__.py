@@ -7,7 +7,7 @@
 
 Exact FlashAttention (forward, backward, and decode) on HIP `v_dot2_f32_f16` kernels with a
 flash-attn-compatible entry points. Unsupported combinations are explicitly rejected.
-See docs/CONCURRENCY.md for the alpha candidate scope. For supported configurations:
+See docs/BUILD.md for the source-build qualification status. For supported configurations:
 
     import alu_attn; alu_attn.install_as_flash_attn()   # `import flash_attn` now resolves here
 
@@ -16,6 +16,10 @@ or import the API directly:
     from alu_attn import flash_attn_func
 """
 import sys
+from types import ModuleType
+from importlib.machinery import ModuleSpec
+
+from ._version import __version__
 
 from .flash_attn_interface import (
     flash_attn_func,
@@ -49,9 +53,6 @@ __all__ = [
     "DecodeWorkspace",
     "install_as_flash_attn",
 ]
-
-# Native ALU Attention package version.
-__version__ = "0.13.3"
 
 # Version advertised when this package stands in for flash_attn. This is part of the drop-in API
 # contract, not a claim of authorship: downstream libraries feature-gate behavior by version
@@ -87,11 +88,22 @@ def install_as_flash_attn():
     from .ops import rms_norm as _rms, layer_norm as _ln
 
     me = sys.modules[__name__]
-    me.__dict__.setdefault("_alu_own_version", __version__)
-    me.__version__ = FLASH_ATTN_API_VERSION      # See the version-contract comment above.
+    # Keep ALU distribution identity stable even when advertising FA-2 feature gates.
+    # The compatibility package shares callable objects and submodules, not its version.
+    alias = sys.modules.get("flash_attn")
+    if getattr(alias, "_alu_owner_module", None) is not me:
+        alias = ModuleType("flash_attn", me.__doc__)
+    alias.__dict__.update({k: v for k, v in vars(me).items()
+                           if k not in {"__name__", "__package__", "__spec__", "__loader__", "__version__"}})
+    alias.__package__ = "flash_attn"
+    alias.__spec__ = ModuleSpec("flash_attn", loader=None, is_package=True)
+    alias.__spec__.submodule_search_locations = list(me.__path__)
+    alias.__version__ = FLASH_ATTN_API_VERSION
+    alias._alu_own_version = __version__
+    alias._alu_owner_module = me
     _fi.__version__ = FLASH_ATTN_API_VERSION
 
-    sys.modules["flash_attn"] = me
+    sys.modules["flash_attn"] = alias
     sys.modules["flash_attn.flash_attn_interface"] = _fi
     sys.modules["flash_attn.bert_padding"] = _bp
     # Third-party code imports these submodules directly. They are functional torch
@@ -106,4 +118,4 @@ def install_as_flash_attn():
     sys.modules["flash_attn.ops.rms_norm"] = _rms
     sys.modules["flash_attn.ops.layer_norm"] = _ln
     sys.modules["flash_attn_interface"] = _fi3
-    return me
+    return alias

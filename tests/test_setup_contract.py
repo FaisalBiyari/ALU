@@ -30,11 +30,13 @@ class SetupContractTests(unittest.TestCase):
             shutil.copyfile(ROOT / filename, self.repo / filename)
         paths = {p for sources in manifest.NATIVE_SOURCES.values() for p in sources}
         paths.update({"csrc/alu_compiler_policy.h", "wheel/alu_attn/__init__.py",
-                      "wheel/alu_attn/w4a16/__init__.py", "wheel/alu_attn/quickreduce/__init__.py"})
+                      "wheel/alu_attn/w4a16/__init__.py", "wheel/alu_attn/quickreduce/__init__.py",
+                      "README.md"})
         for rel in paths:
             target = self.repo / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("// fixture\n")
+        shutil.copyfile(ROOT / "wheel/alu_attn/_version.py", self.repo / "wheel/alu_attn/_version.py")
         (self.repo / "alu_build_policy.py").write_text(
             "def validate_environment(): pass\n"
             "def harden_extension_args(flags, setup_file): return flags\n")
@@ -67,6 +69,9 @@ class SetupContractTests(unittest.TestCase):
         self.assertEqual(set(result["packages"]), {"alu_attn", "alu_attn.w4a16", "alu_attn.quickreduce"})
         self.assertEqual(set(result["entry_points"]), {"vllm.general_plugins", "vllm.platform_plugins"})
         self.assertFalse(result["include_package_data"])
+        self.assertEqual(result["version"], runpy.run_path(str(ROOT / "wheel/alu_attn/_version.py"))["__version__"])
+        self.assertEqual(result["python_requires"], ">=3.12,<3.13")
+        self.assertEqual(result["install_requires"], ["torch"])
         for ext in extensions:
             self.assertEqual(tuple(ext.sources), manifest.NATIVE_SOURCES[ext.name])
             self.assertIn("--offload-arch=gfx1030", ext.extra_compile_args["nvcc"])

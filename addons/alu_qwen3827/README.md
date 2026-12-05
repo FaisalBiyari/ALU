@@ -1,8 +1,11 @@
-# alu-qwen3827 (0.9.10)
+# alu-qwen3827
+
+Development version: **0.10.0a1**, paired with `alu-attn==0.14.0a1`.
+The previously published add-on is 0.9.16, paired with engine 0.13.3.
 
 Optional **out-of-tree optimized Qwen3.8-27B** (`Qwen3_5ForConditionalGeneration`)
-add-on for the base `alu-attn` wheel. Official vLLM extension points
-only, ZERO monkey-patching, no host vLLM file is ever modified.
+add-on for the base `alu-attn` wheel, using out-of-tree vLLM integration.
+The full engine also uses selected runtime overrides; no vLLM source fork is required.
 
 ## What it does (gfx1030, only when the base alu-attn is active)
 - **GDN decode** — native `_C.gdn_dec` / `gdn_dec_v4` (validated vs stock Triton).
@@ -33,6 +36,8 @@ only, ZERO monkey-patching, no host vLLM file is ever modified.
   `ALU_FORCE_*` for any-GPU. DISABLE wins over FORCE. One boot capability report.
 
 ## Install
-Requires the base `alu-attn` wheel (already pulls torch). No vLLM pin — it is an
-optional vLLM plugin, never a hard dependency.
-`pip install alu-qwen3827-*.whl`
+Build the matching engine and add-on from the same checkout. Install both local
+wheels into an already provisioned Python 3.12 / vLLM 0.34.0 ROCm environment.
+The development add-on declares the exact engine version as a dependency.
+Do not combine it with the previous release wheels. vLLM is provisioned
+separately, not installed by this optional plugin.

@@ -1,20 +1,20 @@
 [build-system]
-requires = ["setuptools>=64", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "alu-qwen3827"
-version = "0.9.16"
-description = "Optional out-of-tree optimized Qwen3.8-27B (Qwen3_5) add-on for alu-attn: GDN decode ALU kernel, split-N skinny GEMM, and (vLLM 0.34+) the truthful GDN prefill defer-report (base wheel owns the prefill ALU kernel), via the official vLLM extension points (OOT pluggable layers + register_model). No monkey-patching."
+dynamic = ["version"]
+description = "Optional out-of-tree Qwen3.8-27B (Qwen3_5) inference optimizations for the ALU engine and vLLM 0.34.0."
 readme = "README.md"
-requires-python = ">=3.11"
-license = {text = "GPL-3.0-only"}
-# The add-on REQUIRES the base alu-attn wheel (it builds on the gfx1030
-# platform/backend + the _C ALU engine). No vLLM pin: it is an OPTIONAL vLLM
-# plugin (activated via EPs), never a hard vLLM dependency, so `pip install
-# alu-qwen3827` succeeds even with no/untested vLLM present.
+requires-python = ">=3.12,<3.13"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+# This development add-on is paired with the exact development engine version.
+# vLLM and its ROCm-enabled PyTorch stack must be provisioned separately.
+# The plugin is optional; metadata does not install or replace vLLM.
 dependencies = [
-    "alu-attn",
+    "alu-attn==0.14.0a1",
     "torch",
 ]
 
@@ -23,6 +23,9 @@ alu_qwen3827 = "alu_qwen3827.plugin:register_addon_plugins"
 
 [tool.setuptools]
 packages = ["alu_qwen3827"]
+
+[tool.setuptools.dynamic]
+version = {attr = "alu_qwen3827._version.__version__"}
 
 [tool.setuptools.package-dir]
 alu_qwen3827 = "."

@@ -9,7 +9,9 @@ by this recipe. Source builds are still pending end-to-end ROCm validation.
 
 Use the same Python and ROCm development/runtime stack that will load the
 extensions. Install the build tools (setuptools, wheel and ninja) into that
-environment. The release's vLLM build script documents the required SDK
+environment. The add-on requires setuptools >=77 (for SPDX license metadata);
+use a version compatible with the vLLM build environment, such as >=77,<80.
+The release's vLLM build script documents the required SDK
 layout. Activate the environment and ensure ROCM_HOME points to the
 development SDK, not just the runtime. The host C++ compiler should be Clang
 compatible with the installed PyTorch ABI.
@@ -70,6 +72,7 @@ CPU-only checks:
 ```bash
 python -m unittest discover -s tests -p 'test_build_manifest.py' -v
 python -m unittest discover -s tests -p 'test_setup_contract.py' -v
+python -m unittest discover -s tests -p 'test_version_metadata.py' -v
 ```
 
 These tests use synthetic fixtures and mocked build configuration. ELF
@@ -79,7 +82,7 @@ imports, kernel correctness, graph capture and vLLM startup/serving before
 declaring the source build qualified. The precise-math flags do not guarantee
 byte-for-byte identical binaries or numerical equivalence.
 
-The version currently matches the existing release; do not replace or
-redistribute existing-version release assets with this experimental build.
-Use a separate local qualification environment and a new release version
-once the source build and all release gates are qualified.
+The development engine is 0.14.0a1 and the matching add-on is 0.10.0a1.
+Use a separate local qualification environment, install the two matching
+wheels together, and do not replace the existing 0.13.3 release assets.
+See [versioning](VERSIONING.md) for the release/version contract.

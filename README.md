@@ -5,6 +5,16 @@ ALU builds on the Apache-2.0 RDNA2 attention implementation [2kiss/flash-attenti
 
 Verified on Qwen3.8-27B (fp16 + GPTQ-INT4), gemma-4-31B-it, and Muse Glimmer, TP1–TP8, 255K ctx: decode 31.7 t/s @ 4×W6800X, primed-traffic prefill +11% vs the tuned-fork reference, deep-context (64K–255K) ahead at every point.
 
+## Version status
+
+| Line | Engine (`alu-attn`) | Add-on (`alu-qwen3827`) |
+|---|---|---|
+| Development source (`main`, unqualified) | 0.14.0a1 | 0.10.0a1 |
+| Existing published release | 0.13.3 | 0.9.16 |
+
+Development builds are prereleases, not replacements for existing assets.
+See [versioning and compatibility](docs/VERSIONING.md).
+
 ## What you get
 
 | Piece | File | Job |
@@ -23,7 +33,9 @@ To be added later.
 - vLLM **0.34.0** + its PyTorch ROCm stack (build: release asset `vLLM-0.34.0-Build.sh`)
 - Multi-GPU TP: P2P-capable host (bare-metal ACS-off, or Proxmox + the P2P SeaBIOS)
 
-## Install (binaries)
+## Install (existing release binaries)
+
+The following commands refer to the existing 0.13.3 release, not the development source above.
 
 ```bash
 pip install alu_attn-0.13.3-cp312-cp312-linux_x86_64.whl \
@@ -48,8 +60,9 @@ python -m pip wheel --no-build-isolation --no-deps --no-index --no-cache-dir \
 
 The clean-build wrapper compiles the ten native engine extensions rather than
 reusing tracked binaries. See [build requirements and validation](docs/BUILD.md).
-The source-build recipe is pending end-to-end ROCm qualification. Do not
-replace existing release assets with local qualification builds.
+The source-build recipe produces the development pair, pending end-to-end ROCm
+qualification. Install the two development wheels together in a separate test
+environment; do not replace or mix them with existing release assets.
 
 ## License
 
