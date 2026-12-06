@@ -25,6 +25,10 @@ def disabled_by(part):
     names = ("ALU_DISABLE", "ALU_PLATFORM_COMPAT_ONLY", f"ALU_DISABLE_{part}")
     if part == "W4A16":
         names += ("ALU_W4A16_DISABLE",)
+    # Startup contract: let the host own the entire batch-invariant route,
+    # including tuning and collective setup. Existing ALU disable reasons
+    # retain precedence. Never import vLLM during entry-point discovery.
+    names += ("VLLM_BATCH_INVARIANT",)
     return next((name for name in names if env_set(name)), None)
 
 

@@ -50,6 +50,14 @@ def main():
                 for other in PARTS:
                     if other != part:
                         check(part + "/other-" + other, component_status(other, base).eligible)
+        with patch.dict(os.environ, {"VLLM_BATCH_INVARIANT": "1", "ALU_FORCE": "1"}):
+            cap = resolve_capability()
+            check("batch-invariant-platform-retained", cap["_meta"]["platform_eligible"])
+            check("batch-invariant-components-disabled",
+                  not any(cap[k]["enabled"] for k in cap if k != "_meta"))
+            for part in PARTS:
+                check(part + "/batch-invariant-force-blocked",
+                      not component_status(part, base).eligible and not part_forced(part))
         with patch.dict(os.environ, {"ALU_W4A16_DISABLE": "1", "ALU_FORCE_W4A16": "1"}):
             check("legacy-W4A16-disable", not component_status("W4A16", base).eligible)
         with patch.dict(os.environ, {"ALU_DISABLE": "1", "ALU_FORCE": "1"}):

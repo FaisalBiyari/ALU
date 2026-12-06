@@ -93,3 +93,23 @@ routes that pass the corresponding correctness tests.
 HSA overrides, ALU_FORCE, ALU_FORCE_<PART>, ALU_DISABLE and
 ALU_DISABLE_<PART> retain their established meanings. They do not make
 an incompatible dtype or numerical representation valid.
+
+## Correction 16.4: model-level investigation boundaries
+
+C16-F05 containment and F01 source repair do not establish model equivalence.
+The previous Qwen FP16 and GPTQ compatibility-reference comparisons had
+identical greedy token histories but outlier prompt-logprob deltas as large
+as 2.05 and 2.51 nats. Do not treat those tails as ordinary FP16 noise without
+identifying the responsible route. The independent ALU_DISABLE_LOGITS veto
+allows head-only bisection without changing other GEMM eligibility. GDN
+prefill/decode, GEMM, W4A16, attention, norm/activation, QR and host custom AR
+need matched ablation evidence. No default performance route was disabled
+solely on the basis of an unlocalized numerical discrepancy.
+
+Host VLLM_BATCH_INVARIANT now vetoes all automatic ALU components at startup,
+including Triton first-config tuning. Preserve eligible platform compatibility
+and let the host own execution. This does not establish host batch-invariance
+support, nor does it turn direct native APIs into batch-invariant operators.
+The native recurrence suite now checks 32 steps, changing batch order, slot
+reuse and independent singleton outputs/states against the same FP64 oracle
+without weakening existing tolerances. These checks are primitive-level only.

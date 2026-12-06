@@ -157,9 +157,10 @@ def _register_gdn_decode():
 def register_alu_plugins() -> None:
     """The base wheel's general_plugins EP (no-arg callable)."""
     from alu_attn.hardware import env_set
-    if env_set("ALU_DISABLE") or env_set("ALU_PLATFORM_COMPAT_ONLY"):
-        print("[alu-attn] acceleration plugins OFF (master/compatibility-only policy).", flush=True)
-        return
+    for name in ("ALU_DISABLE", "ALU_PLATFORM_COMPAT_ONLY", "VLLM_BATCH_INVARIANT"):
+        if env_set(name):
+            print(f"[alu-attn] acceleration plugins OFF ({name}).", flush=True)
+            return
     version = host_version()
     if not host_supported(version):
         print(f"[alu-attn] general plugin OFF: unsupported vLLM {version or 'unknown'}; expected 0.34.0", flush=True)

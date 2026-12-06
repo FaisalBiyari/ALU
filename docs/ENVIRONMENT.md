@@ -11,6 +11,7 @@ The Python component decision is centralized in
 `alu_attn.hardware.component_status`. Master disable takes precedence over
 compatibility-only mode and a component disable (including W4A16's historical alias), then explicit
 force/compatibility requests and automatic detection determine eligibility.
+An explicit host `VLLM_BATCH_INVARIANT=1` also disables all automatic ALU acceleration, including first-config tuning and collectives, while retaining the eligible ROCm platform compatibility fix. Existing ALU disable reasons take precedence; force and HSA overrides cannot waive this host-owned mode. Set the host flag uniformly before startup. Direct native APIs remain separate; this is not a claim that stock ROCm supports batch invariance.
 A disabled component is rejected before its own hardware probe or binary load.
 The base platform and add-on reports name the actual disabling variable.
 Eligibility does not establish that a binary imported, registered or executed
@@ -65,6 +66,7 @@ libraries, invent devices, or waive tensor/ABI/topology requirements.
 | ALU_ALLOW_BF16_FP16_ATTENTION | off | Permit range-limited BF16-to-FP16 native attention; default BF16 vLLM route is stock |
 | ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD | off | Private eager qualification only: permit unqualified C16-F01 repair candidate; never set in production |
 | ALU_ALLOW_FP16_LOGITS | off | Permit FP16-rounded native logits for a head requesting FP32 output |
+| ALU_DISABLE_LOGITS | off | Disable only the add-on LM-head acceleration, retaining eligible other GEMM paths; parent GEMM/master/compat/invariance disable still wins |
 | ALU_DEC_NSPLIT_SCHED | off | Enable native per-row decode split scheduling |
 | ALU_W4A16_PREF_FP16 | on | Enable eligible FP16-dequantized prefill path |
 | ALU_W4A16_PREF_V2 | off | Enable eligible alternate W4A16 prefill path |

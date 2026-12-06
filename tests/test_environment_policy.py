@@ -60,6 +60,30 @@ class EnvironmentPolicyTests(unittest.TestCase):
                         other = next(p for p in hardware.PARTS if p != part)
                         self.assertTrue(hardware.component_status(other).eligible)
 
+    def test_batch_invariance_is_host_owned_and_cannot_be_forced(self):
+        with patch.dict(os.environ, {"VLLM_BATCH_INVARIANT": "1", "ALU_FORCE": "1",
+                                     "HSA_OVERRIDE_GFX_VERSION": "10.3.0"}), \
+             patch.dict(sys.modules, {"torch": fake_torch(["gfx1030"])}), \
+             patch.object(platform, "_backend_binary_available") as binary, \
+             patch.object(platform, "_qr_binary_available") as qr:
+            for part in hardware.PARTS:
+                with patch.dict(os.environ, {f"ALU_FORCE_{part}": "1"}):
+                    self.assertEqual(hardware.disabled_by(part), "VLLM_BATCH_INVARIANT")
+                    self.assertFalse(hardware.component_status(part).eligible)
+                    self.assertFalse(hardware.part_forced(part))
+            base = platform.resolve_capability()
+            self.assertTrue(base["_meta"]["platform_eligible"])
+            self.assertFalse(any(base[p]["enabled"] for p in platform._BASE_PARTS))
+            addon = policy.resolve_addon_capability()
+            self.assertFalse(addon["base_on"])
+            binary.assert_not_called()
+            qr.assert_not_called()
+            with patch.dict(os.environ, {"ALU_DISABLE_GEMM": "1"}):
+                self.assertEqual(hardware.disabled_by("GEMM"), "ALU_DISABLE_GEMM")
+        with patch.dict(os.environ, {"VLLM_BATCH_INVARIANT": "0"}), \
+             patch.dict(sys.modules, {"torch": fake_torch(["gfx1030"])}):
+            self.assertTrue(hardware.component_status("GEMM").eligible)
+
     def test_per_part_force_does_not_leak(self):
         with patch.dict(sys.modules, {"torch": fake_torch(["gfx1032"])}):
             for part in hardware.PARTS:

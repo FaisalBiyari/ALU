@@ -20,11 +20,17 @@
 from __future__ import annotations
 
 import torch
-from alu_attn.hardware import env_set
+from alu_attn.hardware import env_set, part_disabled
 from alu_attn.numerics import fp16_logits_allowed
 
 from alu_qwen3827 import gemm as _gemm_mod
 from alu_qwen3827.gemm import _cap
+
+
+def logits_disabled():
+    # Narrow child veto: GEMM's master/compat/part/batch-invariance policy
+    # still owns this route. No child force can re-enable the parent.
+    return part_disabled("GEMM") or env_set("ALU_DISABLE_LOGITS")
 
 
 def _unquantized_head(lm_head):
@@ -42,7 +48,8 @@ class AluLogitsProcessorMixin:
     def _apply_head(self, lm_head, hidden_states, embedding_bias):
         head_dtype = getattr(self, "head_dtype", None)
         if (
-            fp16_logits_allowed(head_dtype, env_set("ALU_ALLOW_FP16_LOGITS"))
+            not logits_disabled()
+            and fp16_logits_allowed(head_dtype, env_set("ALU_ALLOW_FP16_LOGITS"))
             and _gemm_mod._decode_op_ok
             and _cap()["GEMM"]["enabled"]
             and embedding_bias is None
@@ -96,6 +103,8 @@ def make_oot_logits_processor(stock_cls):
 
 
 def register_logits_processor() -> bool:
+    if logits_disabled():
+        return False
     from vllm.model_executor.custom_op import op_registry_oot
     from vllm.model_executor.layers.logits_processor import LogitsProcessor
 

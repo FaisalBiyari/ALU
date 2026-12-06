@@ -92,8 +92,10 @@ def _register_addon_plugins() -> None:
         except Exception as e:  # noqa: BLE001
             print("[alu-qwen3827] GEMM register FAILED: %r (part off, rest continue)" % (e,), flush=True)
         try:
-            from alu_qwen3827.logits import register_logits_processor
-            if register_logits_processor():
+            from alu_qwen3827.logits import logits_disabled, register_logits_processor
+            if logits_disabled():
+                print("[alu-qwen3827] LOGITS: OFF (GEMM policy or ALU_DISABLE_LOGITS)", flush=True)
+            elif register_logits_processor():
                 registered.append("LOGITS(GEMM)")
         except Exception as e:  # noqa: BLE001
             print("[alu-qwen3827] LOGITS register FAILED: %r (head stays stock)" % (e,), flush=True)

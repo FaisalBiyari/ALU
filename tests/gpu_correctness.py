@@ -354,6 +354,44 @@ def gdn_decode(e):
                      dtype=torch.float32, atol=0., rtol=0.)
 
 
+    # C16.4: compare recurrent state evolution under changing batch order
+    # and slot reuse. Every sequence also runs independently (batch=1).
+    # This tests native recurrence, not the entire Qwen model/cache scheduler.
+    for name in ("gdn_dec", "gdn_dec_v4"):
+        fn = getattr(_C, name)
+        batched = rand((5, 4, 128, 128), torch.float32, .03)
+        initial = batched.clone()
+        singles = batched.clone()
+        reference = cpu64(batched)
+        alog, bias = rand((4,), torch.float32, .3), rand((4,), torch.float32, .3)
+        for step in range(32):
+            # Alternate order and replace one slot's state with a fresh
+            # sequence midway; the untouched slot must stay bit-exact.
+            order = [1, 3] if step % 2 == 0 else [3, 1]
+            if step == 16:
+                fresh = rand((4, 128, 128), torch.float32, .03)
+                batched[3].copy_(fresh)
+                singles[3].copy_(fresh)
+                reference[3].copy_(cpu64(fresh))
+            mixed, a, b = rand((2, 2*2*128+4*128)), rand((2, 4)), rand((2, 4))
+            out = torch.full((2, 1, 4, 128), float("nan"), device="cuda", dtype=torch.float16)
+            one = torch.full_like(out, float("nan"))
+            slots = idx(order)
+            ro, reference = gdn_step(mixed, a, b, alog, bias, reference,
+                                     slots.cpu(), 128**-.5)
+            fn(mixed, a, b, alog, bias, batched, slots, out, 128**-.5)
+            for row, slot in enumerate(order):
+                fn(mixed[row:row+1], a[row:row+1], b[row:row+1], alog, bias,
+                   singles, idx([slot]), one[row:row+1], 128**-.5)
+            tag = f"{name}/recurrence32/step{step}"
+            e.tensor(tag + "/output", out, ro, dtype=torch.float16, **GDN_OUT)
+            e.tensor(tag + "/state", batched, reference, dtype=torch.float32, **GDN_STATE)
+            e.tensor(tag + "/singleton-output", out, one, dtype=torch.float16, **GDN_OUT)
+            e.tensor(tag + "/singleton-state", batched, singles, dtype=torch.float32, **GDN_STATE)
+        e.tensor(name + "/recurrence32/untouched", batched[[0, 2, 4]], initial[[0, 2, 4]],
+                 dtype=torch.float32, atol=0., rtol=0.)
+
+
 def gdn_prefill(e):
     from alu_attn import _C, gdn_fwd_h_ext
     for t in (1, 63, 64, 65, 129):

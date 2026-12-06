@@ -27,7 +27,7 @@ def resolve_addon_capability() -> dict:
         from alu_attn.hardware import component_status, env_set, probe_hardware
         from alu_attn.platform import _backend_binary_available, _host_vllm_version
         from alu_attn.integration import host_supported
-        for name in ("ALU_DISABLE", "ALU_PLATFORM_COMPAT_ONLY"):
+        for name in ("ALU_DISABLE", "ALU_PLATFORM_COMPAT_ONLY", "VLLM_BATCH_INVARIANT"):
             if env_set(name):
                 cap["base_reason"] = f"disabled ({name})"
                 cap.update({part: _off(cap["base_reason"]) for part in _ADDON_PARTS})
