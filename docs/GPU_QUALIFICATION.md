@@ -338,3 +338,59 @@ safe way to resume after a fatal failure without rerunning unrelated cells.
 The server must echo exact prompt token IDs for positional alignment; verify
 the target host's API contract. Request and whole-arm deadlines are bounded.
 Keep all outputs private. No result or wheel is published by either runner.
+
+
+## Correction 16.4: bounded offline full-logit qualification
+
+Run the separate eager-only offline diagnostic for the FP16 and GPTQ
+qualification cells. It uses the host LLM API with logprobs_mode=raw_logits
+and max_logprobs=-1, requesting every vocabulary token for two generated
+steps (bounded to 300000 vocabulary entries and three distinct prefixes).
+It verifies the effective host configuration and complete finite vectors,
+including exact token identities. This API is documented by vLLM; verify
+the specific installed 0.34.0 build's response contract on the target.
+No server or host-file patch is used. It deliberately disables prefix caching
+to compare identical inputs independent of cached rows. It is not a tuned
+graph test or direct model-state capture.
+
+```bash
+ALU_CI_ISOLATED_RUNNER=1 \
+"$VENV/bin/python" -I scripts/run_full_logit_qualification.py \
+  --commit "$APPROVED_COMMIT" --plan "$PRIVATE_PLAN" --plan-sha256 "$PLAN_SHA256" \
+  --cell S01 --arm logits-disabled --arm gemm-disabled \
+  --engine "$ENGINE_WHEEL" --engine-sha256 "$ENGINE_SHA256" \
+  --addon "$ADDON_WHEEL" --addon-sha256 "$ADDON_SHA256" \
+  --expected-gpus 4 --output-dir "$HOME/alu-c16-logits-$(date +%Y%m%d-%H%M%S)"
+```
+
+Repeat with S02 for GPTQ and the other approved component ablations.
+For a worst teacher-forced position p from the serving report, use its
+actual prompt token IDs up to but excluding p as the prefix. Seal a private
+JSON file containing model_fingerprint (the canonical plan file-digest
+inventory hash) and prompts (three distinct named token ID arrays, each
+within the diagnostic context bound). Supply --prompt-file and its trusted
+--prompt-sha256 to reproduce the affected context. The default short corpus
+does not reproduce every earlier outlier. Record the original request,
+position and chosen token ID in the private report. Do not choose new
+tolerances after viewing results.
+
+Every arm runs fresh, singleton, batched, reversed and repeated inputs.
+Compare raw and normalized full vectors: maximum absolute difference <=0.5,
+mean <=0.05, top-10 overlap >=80%, exact argmax and generated-token agreement.
+Invariant-mode arms require exact full vectors. After a generated token
+diverges, subsequent logits are not aligned and the comparison fails.
+These predeclared provisional bounds are diagnostic release-candidate gates,
+not proof of accuracy for arbitrary models. Keep raw evidence private;
+the host may refuse full logits or invariant mode, in which case record the
+limitation and do not claim success. No tolerance is relaxed.
+
+The extended native GDN recurrence case covers 32 steps, reordered batches,
+slot reuse and independent singleton outputs/states. It is not proof of
+Qwen layer-level convolution/recurrent cache equivalence. For physical
+acceptance, use reviewed target-stack instrumentation (separate from the
+primary uninstrumented run) to capture corresponding layer states by logical
+sequence and layer, not physical cache-slot number. Compare prefill state,
+each teacher-forced decode step, convolution state, slot reuse/eviction,
+and unchanged unrelated slots; record actual route per worker. Host/model
+state instrumentation and actual graph replay remain required. No source
+gate or CPU fixture substitutes for those observations.
