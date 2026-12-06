@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Correction 16: isolated, fail-closed native GPU correctness qualification.
+
+Use reviewed local wheel artifacts and a dedicated compatible installed venv.
+This does not install packages, start a serving process or publish results.
+"""
+import argparse
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from alu_deploy import ROOT, check_target, digest, require
+from run_rocm_ci import checked_checkout, qualification_env
+
+CASES = ("dense", "backward", "varlen", "paged", "paged_graph", "bf16_policy",
+         "gdn_decode", "gdn_prefill", "gemm", "w4a16", "norm_act")
+MASKS = {"ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"}
+SAFE_ENV = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR",
+            "ROCM_HOME", "ROCM_PATH", "HIP_PATH", "HIP_CLANG_PATH", "HIP_DEVICE_LIB_PATH",
+            "LD_LIBRARY_PATH", "CC", "CXX", "PYTORCH_ROCM_ARCH", "VLLM_TARGET_DEVICE",
+            "PIP_NO_INDEX", "PIP_CONFIG_FILE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE",
+            "CARGO_NET_OFFLINE", "VLLM_NO_USAGE_STATS", "PYTHONNOUSERSITE", "PYTHONUNBUFFERED",
+            "VLLM_NO_USAGE_STATS", "HF_HUB_DISABLE_TELEMETRY", "DO_NOT_TRACK"}
+
+
+def worker_environment(source, *, allow_override):
+    # Keep only the prepared runtime settings and the operator's GPU masks.
+    # In particular, do not inherit ALU force/disable, compiler tuning or
+    # credentials from a shell that previously ran a production server.
+    result = {k: v for k, v in source.items() if k in SAFE_ENV or k in MASKS}
+    overrides = {k: v for k, v in source.items()
+                 if k == "HSA_OVERRIDE_GFX_VERSION" or k.startswith("HSA_OVERRIDE_GFX_VERSION_")}
+    require(allow_override or not any(v.strip() for v in overrides.values()),
+            "HSA override requires explicit --allow-hsa-override")
+    if allow_override:
+        require(all(not v.strip() or v.strip() == "10.3.0" for v in overrides.values()),
+                "qualification permits only gfx1030 HSA compatibility overrides")
+        result.update(overrides)
+    result.update(ALU_C16_WORKER="1", ALU_ALLOW_BF16_FP16_ATTENTION="0",
+                  OMP_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false",
+                  VLLM_SERVER_DEV_MODE="0", VLLM_ALLOW_INSECURE_SERIALIZATION="0")
+    return result
+
+
+def read_cases(path):
+    module = ast.parse(Path(path).read_text(encoding="utf-8"))
+    values = [ast.literal_eval(node.value) for node in module.body
+              if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and
+                 t.id == "CASES" for t in node.targets)]
+    require(values == [CASES], "worker case inventory differs from runner")
+    return CASES
+
+
+def validate_evidence(path, case, device):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    require(data["schema"] == 1 and data["case"] == case and data["device"] == device
+            and data["status"] == "passed", "missing or unsuccessful case report")
+    comparisons, checks = data["comparisons"], data["checks"]
+    require(bool(comparisons or checks), "empty case evidence")
+    for item in comparisons:
+        require(item["passed"] is True and item["actual_nonfinite"] == 0
+                and item["reference_nonfinite"] == 0 and item["outside_tolerance"] == 0,
+                "failed numerical comparison")
+    for item in checks:
+        require(item["passed"] is True, "failed contract check")
+    return {"comparisons": len(comparisons), "checks": len(checks)}
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--commit", required=True)
+    p.add_argument("--output-dir", type=Path, required=True)
+    p.add_argument("--engine", type=Path, required=True)
+    p.add_argument("--engine-sha256", required=True)
+    p.add_argument("--addon", type=Path, required=True)
+    p.add_argument("--addon-sha256", required=True)
+    p.add_argument("--expected-gpus", type=int, required=True)
+    p.add_argument("--allow-hsa-override", action="store_true")
+    p.add_argument("--qr-tp", type=int, choices=(2, 4), action="append", default=[])
+    a = p.parse_args()
+    check_target()
+    commit = checked_checkout(a.commit)
+    require(os.getenv("ALU_CI_ISOLATED_RUNNER") == "1", "explicit isolated-worker opt-in required")
+    require(1 <= a.expected_gpus <= 8, "reserve 1..8 visible GPUs")
+    require(len(set(a.qr_tp)) == len(a.qr_tp) and all(tp <= a.expected_gpus for tp in a.qr_tp),
+            "invalid requested QuickReduce clique sizes")
+    cases = read_cases(ROOT / "tests/gpu_correctness.py")
+    output = a.output_dir.expanduser().resolve()
+    require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    env = worker_environment(qualification_env(), allow_override=a.allow_hsa_override)
+    for key, leaf in (("TMPDIR", "tmp"), ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+                      ("TRITON_CACHE_DIR", "triton"), ("VLLM_CACHE_ROOT", "vllm")):
+        cache = output / leaf
+        cache.mkdir(mode=0o700)
+        env[key] = str(cache)
+    report = {"schema": 1, "commit": commit, "status": "running",
+              "expected_gpus": a.expected_gpus, "qr_tp": sorted(a.qr_tp),
+              "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
+              "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
+              "wheels": {}, "steps": {}, "unqualified": [
+                  "full vLLM serving, model logits and state equivalence",
+                  "native BF16 narrowing outside bounded inputs",
+                  "legacy fused GDN convolution path",
+                  "QuickReduce serialized graph opt-in and host TP8/BF16 collectives",
+                  "cross-device graph/concurrency and external installation"]}
+    def save():
+        tmp = output / "qualification.tmp"
+        tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        tmp.replace(output / "qualification.json")
+
+    def run_step(name, argv, *, local=None, timeout=600, validator=None):
+        log = output / (name + ".log")
+        report["steps"][name] = {"status": "running", "log": log.name}
+        save()
+        print("=== " + name + " ===", flush=True)
+        start = time.monotonic()
+        try:
+            # All child output is private. The bounded runner kills the process
+            # group on timeout; reset the disposable worker before reuse after
+            # any fault because process-group cleanup cannot guarantee IPC reset.
+            import signal
+            with log.open("x", encoding="utf-8") as stream:
+                with subprocess.Popen(argv, cwd="/", env=env if local is None else local,
+                                      stdout=stream, stderr=subprocess.STDOUT,
+                                      start_new_session=True) as proc:
+                    try:
+                        status = proc.wait(timeout=timeout)
+                    except BaseException:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        proc.wait()
+                        raise
+            require(status == 0, f"{name} exited {status}; see private log")
+            result = validator() if validator else {}
+            report["steps"][name].update(status="passed", **result)
+        except BaseException as exc:
+            report["steps"][name].update(status="failed", error=type(exc).__name__ + ": " + str(exc))
+            raise
+        finally:
+            report["steps"][name]["elapsed_seconds"] = round(time.monotonic() - start, 3)
+            save()
+
+    def py(path, *args):
+        return [sys.executable, "-I", str(ROOT / path), *map(str, args)]
+
+    save()
+    try:
+        wheels = output / "input-wheels"
+        wheels.mkdir(mode=0o700)
+        staged = {}
+        for kind, path, sha in (("engine", a.engine, a.engine_sha256), ("addon", a.addon, a.addon_sha256)):
+            require(re.fullmatch(r"[0-9a-f]{64}", sha), "trusted lowercase SHA-256 required")
+            target = wheels / path.name
+            with path.open("rb") as src, target.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            require(digest(target) == sha, f"{kind} wheel digest mismatch")
+            staged[kind] = target
+            report["wheels"][kind] = {"name": target.name, "sha256": sha}
+        save()
+        run_step("pip-check", [sys.executable, "-I", "-m", "pip", "--isolated", "check"])
+        preflight = output / "preflight.json"
+        command = py("scripts/gpu_qualification_preflight.py",
+                     "--engine", staged["engine"], "--engine-sha256", a.engine_sha256,
+                     "--addon", staged["addon"], "--addon-sha256", a.addon_sha256,
+                     "--expected-gpus", a.expected_gpus, "--report", preflight)
+        if a.allow_hsa_override:
+            command.append("--allow-hsa-override")
+        run_step("preflight", command)
+        hardware = json.loads(preflight.read_text())
+        require(hardware["status"] == "passed" and len(hardware["native_abi"]) == 10
+                and len(hardware["devices"]) == a.expected_gpus, "incomplete preflight")
+        report["hardware_report"] = preflight.name
+        save()
+        run_step("entrypoints", py("scripts/check_installed_plugins.py", "--expect-platform", "active"))
+        run_step("master-disabled", py("scripts/check_installed_plugins.py", "--expect-platform", "inactive"),
+                 local=dict(env, ALU_DISABLE="1", ALU_FORCE="1"))
+        run_step("compat-only", py("scripts/check_installed_plugins.py", "--expect-platform", "active"),
+                 local=dict(env, ALU_PLATFORM_COMPAT_ONLY="1", ALU_FORCE="1"))
+        for device in range(a.expected_gpus):
+            for case in cases:
+                name = f"gpu{device}-{case}"
+                evidence = output / (name + ".json")
+                run_step(name, py("tests/gpu_correctness.py", "--case", case,
+                                  "--device", device, "--report", evidence),
+                         validator=lambda: {"evidence": evidence.name,
+                             **validate_evidence(evidence, case, device)})
+        for tp in sorted(a.qr_tp):
+            peers = hardware["peer_access"]
+            require(all(peers[i][j] for i in range(tp) for j in range(tp)),
+                    f"requested TP{tp} first-visible clique lacks peer access")
+            for reverse in ("0", "1"):
+                run_step(f"qr-tp{tp}-reverse{reverse}",
+                         [sys.executable, "-I", "-m", "torch.distributed.run", "--standalone",
+                          f"--nproc-per-node={tp}", str(ROOT / "tests/quickreduce_gpu_smoke.py")],
+                         local=dict(env, ALU_TEST_QR_GPU="1", ALU_QR_TEST_REVERSE=reverse,
+                                    ALU_QR_SERIALIZED_GRAPH="0", VLLM_BATCH_INVARIANT="0"),
+                         timeout=300)
+        report["status"] = "native-correctness-passed"
+        print("Native correctness passed for the reserved visible devices and requested QR cliques.")
+        print("Full serving and release acceptance are separate; see docs/GPU_QUALIFICATION.md.")
+    except BaseException as exc:
+        report["status"] = "failed"
+        report["error"] = type(exc).__name__ + ": " + str(exc)
+        print("Qualification failed; preserve evidence and reset isolated worker before reuse.", file=sys.stderr)
+        raise
+    finally:
+        save()
+
+
+if __name__ == "__main__":
+    main()
