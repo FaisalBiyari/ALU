@@ -67,6 +67,36 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(ci.bounded_run([sys.executable, "-I", "-c", "raise SystemExit(7)"],
                                         ci.cpu_environment(), ROOT, 5), 7)
 
+    def test_source_only_allows_untracked_build_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / ".gitignore").write_text("*.so\n*.whl\n")
+            (root / "kernel.hip").write_text("// source\n")
+            (root / "local.so").write_bytes(b"\x7fELFfixture")
+            (root / "local.whl").write_bytes(b"wheel fixture")
+            subprocess.run(["git", "add", ".gitignore", "kernel.hip"], cwd=root, check=True)
+            self.assertEqual(ci.tracked_source_paths(root), [".gitignore", "kernel.hip"])
+
+    def test_source_only_rejects_forced_tracked_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / ".gitignore").write_text("*\n")
+            for name, payload in (
+                ("legacy.so", b"fixture"), ("versioned.so.7", b"fixture"),
+                ("object.o", b"fixture"), ("wheel with spaces.whl", b"fixture"),
+                ("device.hsaco", b"fixture"), ("renamed.dat", b"\x7fELFfixture"),
+                ("archive.dat", b"!<arch>\n"), ("thin.dat", b"!<thin>\n"),
+            ):
+                with self.subTest(name=name):
+                    (root / name).write_bytes(payload)
+                    subprocess.run(["git", "add", "-f", "--", name], cwd=root, check=True)
+                    with self.assertRaisesRegex(RuntimeError, "tracked compiled artifact"):
+                        ci.tracked_source_paths(root)
+                    subprocess.run(["git", "rm", "-f", "--", name], cwd=root,
+                                   check=True, capture_output=True)
+
     def test_missing_report_is_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

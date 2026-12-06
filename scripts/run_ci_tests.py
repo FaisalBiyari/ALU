@@ -157,10 +157,35 @@ def run_modules(mode, env=None):
     return 1 if failed or not total["run"] else 0
 
 
+ARTIFACT_SUFFIXES = frozenset({
+    ".so", ".o", ".a", ".whl", ".dylib", ".dll", ".pyd", ".lib",
+    ".obj", ".exe", ".hsaco", ".cubin", ".fatbin",
+})
+
+
+def tracked_source_paths(root):
+    """Reject tracked build artifacts even when git add -f bypasses .gitignore."""
+    root = Path(root)
+    tracked = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=root)
+    paths = sorted({os.fsdecode(p) for p in tracked.split(b"\0") if p})
+    for rel in paths:
+        path = root / rel
+        name = path.name.lower()
+        if path.suffix.lower() in ARTIFACT_SUFFIXES or ".so." in name:
+            raise RuntimeError("tracked compiled artifact in source-only tree: " + rel)
+        # Catch renamed ELF objects and static archives, not just suffixes.
+        # Never follow tracked symlinks or read directories as files.
+        if not path.is_symlink() and path.is_file():
+            with path.open("rb") as stream:
+                header = stream.read(8)
+            if header.startswith(b"\x7fELF") or header in (b"!<arch>\n", b"!<thin>\n"):
+                raise RuntimeError("tracked compiled artifact in source-only tree: " + rel)
+    return paths
+
+
 def check_source_tree():
     """Validate the real tracked source and staging inputs without loading GPU code."""
-    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).split(b"\0")
-    for rel in (os.fsdecode(p) for p in tracked if p):
+    for rel in tracked_source_paths(ROOT):
         path = ROOT / rel
         if rel.endswith(".py"):
             compile(path.read_bytes(), rel, "exec", dont_inherit=True)
@@ -173,7 +198,7 @@ def check_source_tree():
         stage_engine(ROOT, stage)
         if any(stage.rglob("*.so")):
             raise RuntimeError("native library leaked into source-only stage")
-    print("Tracked Python syntax, active shell syntax and real source staging passed.")
+    print("Source-only tracked artifact policy, Python/shell syntax and real source staging passed.")
 
 
 def main():

@@ -1,6 +1,22 @@
-# Build products: this repository commits sources plus the prebuilt gfx1030 .so
-# files under wheel/. Everything produced by src/alu_ar/build*.py or a local
-# HIP/torch extension rebuild stays out of git.
+# Source-only development tree. Built artifacts belong in private build output
+# or independently verified, versioned release assets, never in Git source.
+dist/
+*.so
+*.so.*
+*.a
+*.dylib
+*.dll
+*.pyd
+*.lib
+*.obj
+*.exe
+*.hsaco
+*.cubin
+*.fatbin
+*.build.json
+csrc/alu_build_identity.generated.h
+qualification.json
+installed-native-abi.json
 build/
 temp.linux*/
 lib.linux*/
@@ -25,8 +41,6 @@ src/alu_ar/build*/
 *.o
 workbench/
 
-# legacy dev-built QR binaries (pre-scrub era); shipped binaries live under wheel/alu_attn/
-src/alu_ar/*.so
 # stale dist-info examples
 wheel/*.dist-info/
 
