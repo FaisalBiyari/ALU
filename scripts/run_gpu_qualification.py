@@ -20,6 +20,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alu_deploy import ROOT, check_target, digest, require
 from run_rocm_ci import checked_checkout, qualification_env
+from qualification_runtime import (private_caches, recoverable_numerical_failure,
+                                   require_idle, run_logged, save_json)
 
 CASES = ("dense", "backward", "varlen", "paged", "paged_graph", "bf16_policy",
          "gdn_decode", "gdn_prefill", "gemm", "w4a16", "norm_act")
@@ -115,6 +117,8 @@ def main():
     p.add_argument("--qr-tp", type=int, choices=(2, 4), action="append", default=[])
     p.add_argument("--qr-serialized-graph", action="store_true",
                    help="also qualify explicitly serialized QuickReduce graph replay")
+    p.add_argument("--keep-going", action="store_true",
+                   help="continue only after recorded finite numerical mismatch and clean idle check")
     a = p.parse_args()
     check_target()
     commit = checked_checkout(a.commit)
@@ -128,18 +132,20 @@ def main():
     require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     env = worker_environment(qualification_env(), allow_override=a.allow_hsa_override)
-    for key, leaf in (("TMPDIR", "tmp"), ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
-                      ("TRITON_CACHE_DIR", "triton"), ("VLLM_CACHE_ROOT", "vllm")):
-        cache = output / leaf
-        cache.mkdir(mode=0o700)
-        env[key] = str(cache)
-    report = {"schema": 1, "commit": commit, "status": "running",
+    # Predeclare the entire requested inventory, including never-started steps.
+    plan = ["pip-check", "preflight", "entrypoints", "master-disabled", "compat-only", "hardware-policy"]
+    plan += [f"gpu{device}-{case}" for device in range(a.expected_gpus) for case in cases]
+    plan += ["regression-test_native_validation", "regression-test_concurrency_gpu"]
+    plan += [f"qr-tp{tp}-reverse{reverse}-graph{graph}" for tp in sorted(a.qr_tp)
+             for reverse in ("0", "1")
+             for graph in (("0", "1") if a.qr_serialized_graph else ("0",))]
+    report = {"schema": 2, "commit": commit, "status": "running", "keep_going": a.keep_going,
               "expected_gpus": a.expected_gpus, "qr_tp": sorted(a.qr_tp),
               "qr_serialized_graph_requested": a.qr_serialized_graph,
               "python": sys.version.split()[0],
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
-              "wheels": {}, "steps": {}, "unqualified": [
+              "wheels": {}, "steps": {name: {"status": "not-tested"} for name in plan}, "unqualified": [
                   "full vLLM serving, model logits and state equivalence",
                   "native BF16 narrowing outside bounded inputs",
                   "legacy fused GDN convolution path",
@@ -150,42 +156,40 @@ def main():
     if not a.qr_tp:
         report["unqualified"].append("standalone distributed QuickReduce")
     def save():
-        tmp = output / "qualification.tmp"
-        tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        tmp.replace(output / "qualification.json")
+        save_json(output / "qualification.json", report)
 
-    def run_step(name, argv, *, local=None, timeout=600, validator=None):
+    def run_step(name, argv, *, local=None, timeout=600, validator=None, numeric_case=None):
         log = output / (name + ".log")
-        report["steps"][name] = {"status": "running", "log": log.name}
+        step = report["steps"][name]
+        step.update(status="running", log=log.name, argv=argv)
+        if numeric_case:
+            step["evidence"] = numeric_case[0].name
         save()
         print("=== " + name + " ===", flush=True)
         start = time.monotonic()
         try:
-            # All child output is private. The bounded runner kills the process
-            # group on timeout; reset the disposable worker before reuse after
-            # any fault because process-group cleanup cannot guarantee IPC reset.
-            import signal
-            with log.open("x", encoding="utf-8") as stream:
-                with subprocess.Popen(argv, cwd="/", env=env if local is None else local,
-                                      stdout=stream, stderr=subprocess.STDOUT,
-                                      start_new_session=True) as proc:
-                    try:
-                        status = proc.wait(timeout=timeout)
-                    except BaseException:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                        proc.wait()
-                        raise
+            cache_dir = output / (name + "-cache")
+            cache_dir.mkdir(mode=0o700)
+            worker = private_caches(env if local is None else local, cache_dir)
+            if a.keep_going:
+                require_idle()
+            status = run_logged(argv, env=worker, log=log, timeout=timeout)
+            step["exit_code"] = status
+            if a.keep_going:
+                require_idle()
+            if status and a.keep_going and numeric_case and recoverable_numerical_failure(
+                    *numeric_case, status):
+                step.update(status="failed", error="finite numerical mismatch; clean group and KFD idle",
+                            continued=True)
+                return
             require(status == 0, f"{name} exited {status}; see private log")
             result = validator() if validator else {}
-            report["steps"][name].update(status="passed", **result)
+            step.update(status="passed", **result)
         except BaseException as exc:
-            report["steps"][name].update(status="failed", error=type(exc).__name__ + ": " + str(exc))
+            step.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
             raise
         finally:
-            report["steps"][name]["elapsed_seconds"] = round(time.monotonic() - start, 3)
+            step["elapsed_seconds"] = round(time.monotonic() - start, 3)
             save()
 
     def py(path, *args):
@@ -233,6 +237,7 @@ def main():
                 evidence = output / (name + ".json")
                 run_step(name, py("tests/gpu_correctness.py", "--case", case,
                                   "--device", device, "--report", evidence),
+                         numeric_case=(evidence, case, device),
                          validator=lambda: {"evidence": evidence.name,
                              **validate_evidence(evidence, case, device)})
         # Re-run the eight Correction 15 regression tests in addition to the
@@ -262,12 +267,18 @@ def main():
                                         ALU_QR_SERIALIZED_GRAPH=graph, ALU_QR_TEST_GRAPH=graph,
                                         VLLM_BATCH_INVARIANT="0"),
                              timeout=300)
+        require(all(step["status"] == "passed" for step in report["steps"].values()),
+                "one or more planned qualification steps failed or did not run")
+        checked_checkout(commit)
         report["status"] = "native-correctness-passed"
         print("Native correctness passed for the reserved visible devices and requested QR cliques.")
         print("Full serving and release acceptance are separate; see docs/GPU_QUALIFICATION.md.")
     except BaseException as exc:
         report["status"] = "failed"
         report["error"] = type(exc).__name__ + ": " + str(exc)
+        for step in report["steps"].values():
+            if step["status"] == "not-tested":
+                step["reason"] = "prior qualification gate failed or run aborted"
         print("Qualification failed; preserve evidence and reset isolated worker before reuse.", file=sys.stderr)
         raise
     finally:
