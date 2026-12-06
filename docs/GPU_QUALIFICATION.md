@@ -78,7 +78,7 @@ exactly the specified negative-infinity LSE mask, not arbitrary nonfinites.
 | varlen | Ragged sequences, GQA, partial and fully masked rows |
 | paged | Nonsequential pages, strided cache layouts, split-K, lengths through 32769, padded rows, cross-page append and exact whole-cache comparison |
 | paged_graph | Fixed-address inputs, changing lengths and queries on serialized graph replay |
-| bf16_policy | Rejection by default even with force; bounded explicit FP16-narrowing opt-in only |
+| bf16_policy | Default refusal even with force; bounded eager dense/varlen forward, finite range/exponent boundaries, dropout/capture/backward/decode rejection and exact unchanged cache after refused append |
 | gdn_decode | v2/v4, four decay parameter dtype combinations, eight recurrence steps, inactive/padding slots and exact untouched-state check |
 | gdn_prefill | Both chunk_h entry points, nonzero initial state, chunk tails 1/63/64/65/129, chunk states, residuals and final state |
 | gemm | Skinny/small-M/mid-M, partial tiles, split factors, FP16/FP32 output contracts, unquantized GEMV, BA bias, BF16 stock-equivalent BA |
@@ -204,9 +204,11 @@ until a separately qualified workload justifies it.
    treating different valid continuations as an automatic failure or pass.
 6. BF16 model tests must use actual BF16 weights/activations as appropriate,
    keep ALU_ALLOW_BF16_FP16_ATTENTION=0, and establish host-safe fallback.
-   The current versioned serving wrappers explicitly request FP16; use an
-   independently reviewed equivalent host command with BF16 settings for
-   this test only. Do not silently present FP16 as BF16 qualification.
+   The managed launcher now supports explicit --dtype bfloat16 in its
+   unquantized qualification profile only. The default/versioned FP16
+   configuration is unchanged. Cache dtype auto requests the host's native
+   model-matched cache; inspect actual worker dtype/cache/collective/backend
+   evidence. Do not silently present FP16 as BF16 qualification.
    Test QR FP16 routing and host complement on rejected sizes/dtypes; prove
    TP8 retains host collective routing where eight compatible GPUs exist.
 7. In fresh processes, test ALU_DISABLE, compatibility-only, each relevant
@@ -271,7 +273,7 @@ public release. Correction 17 covers performance separately.
 
 ## Correction 16.3: automated serving API matrix
 
-The example `tests/serving_matrix.example.json` contains 12 matched model/TP/
+The example `tests/serving_matrix.example.json` contains 14 matched model/TP/
 execution cells, including the original F05 reproductions, and targeted
 component/master and matched host batch-invariant controls. Replace placeholder local paths and digest
 inventories in a private copy outside the checkout. Every exposed model
@@ -427,3 +429,30 @@ recurrence tolerance (atol 0.00005, rtol 0.003) and a provisional FP16
 convolution tolerance (atol 0.002, rtol 0.01), with zero tolerance for
 untouched state within each arm. No whole-model claim follows from a
 partial logical inventory. Keep the sealed plan and raw captures private.
+
+## Correction 16.5: F06 BF16 host qualification and scope
+
+The S05 and S06 cells repeat the Mistral D=128 TP2 BF16 eager/graph cases
+using the same sealed local model snapshot as its FP16 controls, provided
+that snapshot is BF16-capable. Verify actual checkpoint tensor dtypes and
+resolved BF16 model and KV cache dtype from host/worker evidence; the
+requested CLI dtype and cache auto are not proof. Inspect that the host
+owns attention, QuickReduce and custom AR are off, and no BF16-to-FP16
+narrowing is enabled. No tuned or GPTQ BF16 cell is implied. Test optional
+TP1 separately with a reviewed plan to distinguish collective effects.
+The offline full-logit diagnostic also retains the explicitly requested
+model dtype and rejects a resolved model dtype mismatch.
+
+Run these cells independently after reviewing/resetting the isolated VM.
+On startup failure, the runner terminates the run even if the known Triton
+LDS signature matches and teardown is clean. It records only a
+blocked-candidate, never a pass. To reproduce the other arm independently,
+use --cell S05 --bf16-arm active (or compat); repeat for S06 with separate
+private output directories. Single-arm API success is not matched
+qualification. Compare exact failures only after checking matched plan,
+wheel hashes, stack, GPU identity, dtype, route and logs. Other failures,
+timeouts, lost ranks, unsafe cleanup, missing telemetry or unexpected
+resource requirements are unclassified failures, not known F06. Never
+continue a failed worker or loosen the numerical limits to force a pass.
+A host stack/tile repair may be evaluated later as a distinct qualification
+configuration; it is not part of this correction.

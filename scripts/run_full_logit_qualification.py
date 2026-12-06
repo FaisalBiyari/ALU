@@ -105,15 +105,19 @@ def worker(config_path, result_path):
     model, cell, arm = cfg["model"], cfg["cell"], cfg["arm"]
     from vllm import LLM, SamplingParams
     from vllm.inputs import TokensPrompt
-    # Explicit bounded eager diagnostic; same model, TP, FP16 and GPTQ settings
-    # as the approved serving cell. Do not claim tuned/graph equivalence here.
+    # Explicit bounded eager diagnostic; same precision and TP as the
+    # approved serving cell. Do not claim tuned/graph equivalence here.
+    dtype = cell.get("dtype", "float16")
+    if dtype == "bfloat16":
+        os.environ.update(ALU_ALLOW_BF16_FP16_ATTENTION="0", ALU_DISABLE_TRITON_PIN="1",
+                          VLLM_TRITON_FORCE_FIRST_CONFIG="0")
     kwargs = dict(model=model["path"], load_format="safetensors",
-                  trust_remote_code=False, dtype="float16", kv_cache_dtype="float16",
+                  trust_remote_code=False, dtype=dtype, kv_cache_dtype="auto" if dtype == "bfloat16" else "float16",
                   tensor_parallel_size=cell["tp"], gpu_memory_utilization=cell["gmu"],
                   max_model_len=cell["max_len"], max_num_seqs=3,
                   max_num_batched_tokens=cell["mbt"], enforce_eager=True,
                   enable_prefix_caching=False, seed=SEED,
-                  disable_custom_all_reduce=(arm in ("compat", "custom-ar-disabled",
+                  disable_custom_all_reduce=(dtype == "bfloat16" or arm in ("compat", "custom-ar-disabled",
                                                       "invariant-compat", "invariant-active")),
                   logprobs_mode="raw_logits", max_logprobs=-1)
     if model["int4"]:
@@ -132,6 +136,8 @@ def worker(config_path, result_path):
     try:
         llm = LLM(**kwargs)
         actual = llm.model_config
+        require(str(actual.dtype) == "torch." + dtype, "host changed requested model dtype")
+        report["resolved_model_dtype"] = str(actual.dtype)
         require(actual.logprobs_mode == "raw_logits" and actual.max_logprobs == -1
                 and actual.get_vocab_size() == vocab and actual.enforce_eager is True,
                 "host did not honor full raw-logit eager contract")

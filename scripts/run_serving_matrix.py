@@ -3,7 +3,7 @@
 """C16.3: isolated, authenticated, local vLLM serving comparisons.
 
 This is a deterministic API regression matrix, not a benchmark or certification
-of native routes, full logits, BF16, or production maximum context.
+of native routes, full logits, BF16 acceleration, or production maximum context.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -92,9 +92,12 @@ def read_plan(path, expected_gpus, expected_sha256=None):
     require(isinstance(data["cells"], list) and data["cells"], "empty matrix")
     names = set()
     for cell in data["cells"]:
-        require(isinstance(cell, dict) and set(cell) == {
-            "id", "model", "tp", "graphs", "profile", "max_len", "gmu", "max_seqs", "mbt", "arms"
-        }, "invalid matrix cell")
+        required = {"id", "model", "tp", "graphs", "profile", "max_len",
+                    "gmu", "max_seqs", "mbt", "arms"}
+        require(isinstance(cell, dict) and set(cell) in (required, required | {"dtype"}),
+                "invalid matrix cell")
+        dtype = cell.get("dtype", "float16")
+        require(dtype in ("float16", "bfloat16"), "invalid explicit model dtype")
         name = cell["id"]
         require(isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", name)
                 and name not in names, "duplicate or invalid cell id")
@@ -103,6 +106,11 @@ def read_plan(path, expected_gpus, expected_sha256=None):
                 and cell["tp"] in (1, 2, 4, 8), "invalid model or TP")
         require(type(cell["graphs"]) is bool and cell["profile"] in ("qualification", "tuned"),
                 "explicit graph and profile required")
+        if dtype == "bfloat16":
+            require(cell["profile"] == "qualification" and not data["models"][cell["model"]]["int4"],
+                    "BF16 cell requires unquantized qualification profile")
+            require(cell["arms"] == ["compat", "active"],
+                    "BF16 host diagnostic requires exactly the matched compat/active pair")
         require(all(type(cell[k]) is int and cell[k] > 0
                     for k in ("max_len", "max_seqs", "mbt"))
                 and 512 <= cell["max_len"] <= 262144 and 3 <= cell["max_seqs"] <= 32,
@@ -178,9 +186,19 @@ def request(port, path, *, key=None, payload=None, timeout=30):
         return exc.code, body
 
 
+class StartupExit(RuntimeError):
+    """Server actually exited before readiness; not a timeout or request error."""
+
+    def __init__(self, code):
+        super().__init__("server exited before readiness (status " + str(code) + ")")
+        self.code = code
+
+
 def wait_ready(proc, port, key, deadline):
     while time.monotonic() < deadline:
-        require(proc.poll() is None, "server exited before readiness")
+        code = proc.poll()
+        if code is not None:
+            raise StartupExit(code)
         try:
             health, _ = request(port, "/health", timeout=2)
             if health == 200:
@@ -293,6 +311,8 @@ def launcher_args(cell, model, directory, port):
             "--max-len", str(cell["max_len"]), "--max-seqs", str(cell["max_seqs"]),
             "--mbt", str(cell["mbt"]), "--gmu", str(cell["gmu"]),
             "--api-key-file", str(directory / "api-key"), "--cache-root", str(directory / "serve-cache")]
+    if cell.get("dtype", "float16") == "bfloat16":
+        args.extend(["--dtype", "bfloat16"])
     if model["int4"]:
         args.append("--int4")
     if model["language_model_only"]:
@@ -316,6 +336,9 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
     args = launcher_args(cell, model, directory, port)
     argv = [sys.executable, "-I", str(ROOT / "scripts/alu_deploy.py"), *args]
     report = {"status": "running", "argv": argv, "route_request": ARMS[arm],
+              "requested_model_dtype": cell.get("dtype", "float16"),
+              "requested_cache_dtype": "auto" if cell.get("dtype") == "bfloat16" else "float16",
+              "startup": "not-ready",
               "requests": {}, "authentication": {}, "route_evidence": "manual-review-required",
               "graph_replay": "manual-review-required" if cell["graphs"] else "not-requested"}
     parsed = deploy_parser().parse_args(args)
@@ -337,7 +360,7 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
         report["effective_controls"] = {k: v for k, v in preview_env.items()
                                         if k.startswith("ALU_") or k in MASKS
                                         or k.startswith("HSA_OVERRIDE_GFX_VERSION")
-                                        or k == "VLLM_BATCH_INVARIANT"}
+                                        or k in ("VLLM_BATCH_INVARIANT", "VLLM_TRITON_FORCE_FIRST_CONFIG")}
         save_json(result_file, report)
         require_idle()
         port_available(port)
@@ -407,6 +430,8 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
     except BaseException as exc:
         report["status"] = "failed"
         report["error"] = type(exc).__name__ + ": " + str(exc)
+        if isinstance(exc, StartupExit):
+            report["startup_exit_code"] = exc.code
         raise
     finally:
         signal.alarm(0)
@@ -446,6 +471,8 @@ def main():
     p.add_argument("--request-timeout", type=int, default=180)
     p.add_argument("--cell", action="append", default=[],
                    help="run named cells only after review/reset; never report full matrix pass")
+    p.add_argument("--bf16-arm", choices=("compat", "active"),
+                   help="one BF16 cell/arm only, after independent reset; never a matched pass")
     a = p.parse_args()
     check_target()
     commit = checked_checkout(a.commit)
@@ -461,13 +488,17 @@ def main():
     require(len(a.cell) == len(set(a.cell)) and set(a.cell) <= available,
             "unknown or duplicate selected cell")
     selected = set(a.cell) or available
+    if a.bf16_arm:
+        require(len(a.cell) == 1 and any(c["id"] == a.cell[0] and c.get("dtype") == "bfloat16"
+                                        for c in plan["cells"]),
+                "--bf16-arm requires exactly one explicitly selected BF16 cell")
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     env = worker_environment(qualification_env(), allow_override=a.allow_hsa_override)
     report = {"schema": 1, "commit": commit, "plan_sha256": a.plan_sha256,
               "status": "running", "seed": SEED, "numerical_policy": POLICY,
-              "selected_cells": sorted(selected),
+              "selected_cells": sorted(selected), "selected_bf16_arm": a.bf16_arm,
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
               "wheels": {"engine": a.engine_sha256, "addon": a.addon_sha256},
@@ -542,11 +573,15 @@ def main():
             cell_dir = output / cell["id"]
             cell_dir.mkdir(mode=0o700)
             save_json(cell_dir / "prompt_ids.json", prompts)
-            cell_report.update(status="running", prompt_lengths={n: len(t) for n, t in prompts.items()})
+            cell_report.update(status="running", requested_dtype=cell.get("dtype", "float16"),
+                               prompt_lengths={n: len(t) for n, t in prompts.items()})
             save_json(result_file, report)
             arms = {}
             for arm in cell["arms"]:
                 step = cell_report["arms"][arm]
+                if a.bf16_arm and arm != a.bf16_arm:
+                    step["reason"] = "single-arm diagnostic; independently reset before counterpart"
+                    continue
                 step.update(status="running", evidence=f"{cell['id']}/{arm}/result.json")
                 save_json(result_file, report)
                 try:
@@ -562,9 +597,25 @@ def main():
                 except BaseException as exc:
                     step.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
                     cell_report["status"] = "failed"
+                    if isinstance(exc, StartupExit) and cell.get("dtype") == "bfloat16":
+                        # Classify the exact reported F06 signature only. Never
+                        # proceed automatically after a failed worker startup.
+                        from bf16_qualification import f06_candidate
+                        folder = cell_dir / arm
+                        evidence = json.loads((folder / "result.json").read_text())
+                        candidate = f06_candidate(cell, evidence, folder / "server.log")
+                        if candidate:
+                            step.update(status="blocked-candidate", blocker=candidate)
+                            cell_report["status"] = "blocked-candidate"
                     raise
                 finally:
                     save_json(result_file, report)
+            if a.bf16_arm:
+                cell_report["status"] = ("single-arm-api-passed; matched-not-tested"
+                    if cell_report["arms"][a.bf16_arm]["status"] == "api-regression-passed"
+                    else "failed")
+                save_json(result_file, report)
+                continue
             # Batch-invariant host mode is compared only against the matched
             # invariant reference, never against the ordinary host route.
             cell_report["comparisons"] = {arm: compare_pair(arms["compat"], value)
@@ -579,11 +630,16 @@ def main():
                 else "api-regression-passed")
             save_json(result_file, report)
         checked_checkout(commit)
-        require(all(report["cells"][name]["status"] == "api-regression-passed" for name in selected),
-                "selected matrix contains failed, blocked or untested cells")
-        report["status"] = ("api-and-bounded-logprob-gates-passed; full-logit-state-and-route-review-required"
-                            if selected == available else
-                            "selected-cells-passed; full-matrix-not-tested")
+        if a.bf16_arm:
+            require(report["cells"][a.cell[0]]["status"] == "single-arm-api-passed; matched-not-tested",
+                    "single BF16 arm did not pass")
+            report["status"] = "single-bf16-arm-api-passed; matched-and-dtype-review-required"
+        else:
+            require(all(report["cells"][name]["status"] == "api-regression-passed" for name in selected),
+                    "selected matrix contains failed, blocked or untested cells")
+            report["status"] = ("api-and-bounded-logprob-gates-passed; full-logit-state-and-route-review-required"
+                                if selected == available else
+                                "selected-cells-passed; full-matrix-not-tested")
     except BaseException as exc:
         report["status"] = "failed"
         report["error"] = type(exc).__name__ + ": " + str(exc)

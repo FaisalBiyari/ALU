@@ -238,6 +238,38 @@
         "custom-ar-disabled",
         "master-disabled"
       ]
+    },
+    {
+      "id": "S05",
+      "model": "mistral-fp16",
+      "tp": 2,
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ],
+      "dtype": "bfloat16"
+    },
+    {
+      "id": "S06",
+      "model": "mistral-fp16",
+      "tp": 2,
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ],
+      "dtype": "bfloat16"
     }
   ]
 }

@@ -50,6 +50,25 @@ class ServingMatrixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read(plan)
 
+    def test_bf16_requires_matched_unquantized_qualification(self):
+        plan = copy.deepcopy(self.plan)
+        cell = plan["cells"][0]
+        cell.update(dtype="bfloat16", profile="qualification", arms=["compat","active"])
+        with self.assertRaisesRegex(ValueError, "BF16"):
+            self.read(plan)
+        plan["models"]["q"]["int4"] = False
+        self.assertEqual(self.read(plan), plan)
+        args = m.launcher_args(cell, plan["models"]["q"], self.path.parent, 18080)
+        self.assertEqual(args[args.index("--dtype")+1], "bfloat16")
+        self.assertNotIn("--int4", args)
+        cell["profile"] = "tuned"
+        with self.assertRaisesRegex(ValueError, "BF16"):
+            self.read(plan)
+        cell["profile"] = "qualification"
+        cell["arms"].append("gemm-disabled")
+        with self.assertRaisesRegex(ValueError, "BF16"):
+            self.read(plan)
+
     def test_plan_hash_matches_exact_parsed_bytes(self):
         self.read(self.plan)
         self.assertEqual(m.read_plan(self.path, 4, m.digest(self.path)), self.plan)

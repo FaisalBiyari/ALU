@@ -80,3 +80,15 @@ The original 0.13.3 scripts and host bootstrap are preserved under scripts/depre
 ## Validation
 
 Run python -m unittest discover -s tests -p 'test_deployment.py' -v. CPU checks exercise both profiles, original tuning arguments, shell quoting, security decisions, checksums, masks, lock parsing, cache isolation and check-only behavior. Actual dependency provisioning, native builds, vLLM startup/authentication and FP16/GPTQ GPU performance remain qualification gates.
+
+## BF16 diagnostic profile (C16.5)
+
+Use the generic managed launcher with --profile qualification --dtype
+bfloat16, a reviewed local unquantized snapshot and explicit TP. It requests
+bfloat16 model dtype, cache dtype auto, disables the host custom collective,
+ALU's Triton first-config tuning and BF16 narrowing. Eager/graph selection
+is explicit; neither is guaranteed to work on gfx1030. Tuned and GPTQ BF16
+are rejected. This is an isolated host compatibility diagnostic, not a
+supported production BF16 acceleration claim. Verify actual worker dtypes
+and route evidence. All FP16/INT4 defaults, security and tuned args remain
+unchanged. See GPU_QUALIFICATION.md for F06 reproduction.

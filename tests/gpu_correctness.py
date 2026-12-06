@@ -312,6 +312,8 @@ def bf16_policy(e):
     from alu_attn.flash_attn_interface import flash_attn_func, flash_attn_with_kvcache
     from alu_attn.paged import paged_attention, create_decode_workspace
     q, k, v = (rand((1, 2, 17, 64), torch.bfloat16) for _ in range(3))
+    for t in (q,k,v):
+        t.masked_fill_(t.abs() < 2.**-14, 0.)
     e.check("BF16/native-policy-ABI", getattr(_C, "ATTENTION_BF16_POLICY_ABI", None) == 1)
     def dense(q=q, k=k, v=v, dropout=0.):
         return _C.fwd(q,k,v,.125,False,-1,-1,0.,None,dropout,SEED)
@@ -376,9 +378,12 @@ def bf16_policy(e):
         # kernel. No new device sync is introduced into qualified FP16 paths.
         stream=torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
+        dummy=torch.empty((1,),device=q.device,dtype=torch.float16)
+        stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             graph=torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph,stream=stream):
+                dummy.fill_(1)  # nonempty capture; not an ALU BF16 launch
                 try:
                     dense()
                 except RuntimeError as exc:

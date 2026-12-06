@@ -235,6 +235,16 @@ def model_args(args, env):
 
 def serve_command(args, env):
     tuned = args.profile == "tuned"
+    bf16 = args.dtype == "bfloat16"
+    if bf16:
+        require(not tuned and not args.int4, "BF16 is a host qualification-only unquantized profile")
+        require(not args.trust_local_code and not args.allow_download,
+                "BF16 qualification requires a reviewed local snapshot without remote code")
+        # No native BF16 route and no host tuning override. These are
+        # explicit diagnostic settings, not new FP16 production defaults.
+        env["ALU_ALLOW_BF16_FP16_ATTENTION"] = "0"
+        env["ALU_DISABLE_TRITON_PIN"] = "1"
+        env["VLLM_TRITON_FORCE_FIRST_CONFIG"] = "0"
     if args.served_name is None:
         args.served_name = "qwen3.8-27b-gptq-4bit" if args.int4 else "qwen3.8-27b"
     gmu = args.gmu if args.gmu is not None else (0.92 if tuned else 0.85)
@@ -278,7 +288,7 @@ def serve_command(args, env):
     argv = [str(Path(sys.prefix) / "bin/vllm"), "serve", *model,
             "--load-format", "safetensors",
             "--served-model-name", args.served_name,
-            "--dtype", "float16", "--kv-cache-dtype", "float16",
+            "--dtype", args.dtype, "--kv-cache-dtype", "auto" if bf16 else "float16",
             "--tensor-parallel-size", str(args.tp),
             "--gpu-memory-utilization", str(gmu),
             "--max-model-len", str(max_len),
@@ -293,7 +303,7 @@ def serve_command(args, env):
     # host custom collective in every managed graph launch (all profiles).
     # Eager uses the host's default enable request, subject to ALU's
     # config/worker safety gate. Respect explicit operator disable controls.
-    if graphs or any(env.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
+    if bf16 or graphs or any(env.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
                      for name in ("ALU_DISABLE_CUSTOM_AR", "ALU_PLATFORM_COMPAT_ONLY", "VLLM_BATCH_INVARIANT")):
         argv.append("--disable-custom-all-reduce")
     # Qwen launchers explicitly opt into text-only operation in both profiles.
@@ -410,6 +420,8 @@ def parser():
     srv.add_argument("--trust-local-code", action="store_true",
                      help="execute reviewed local model code; never for remote IDs")
     srv.add_argument("--int4", action="store_true")
+    srv.add_argument("--dtype", choices=("float16", "bfloat16"), default="float16",
+                     help="BF16 is a host-only qualification diagnostic, not a tuned profile")
     srv.add_argument("--language-model-only", action="store_true",
                      help="serve text only, including VLM-wrapped checkpoints")
     srv.add_argument("--skip-mm-profiling", action="store_true",

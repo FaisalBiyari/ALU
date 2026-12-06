@@ -44,6 +44,27 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(env['HF_HUB_OFFLINE'], '1')
         self.assertNotIn('VLLM_API_KEY', env)
 
+    def test_bf16_qualification_preserves_dtype_and_disables_unqualified_routes(self):
+        for mode in ("--graphs", "--no-graphs"):
+            cmd, env = self.command("--dtype", "bfloat16", mode, env={
+                "ALU_FORCE": "1", "ALU_ALLOW_BF16_FP16_ATTENTION": "1",
+                "VLLM_TRITON_FORCE_FIRST_CONFIG": "1", "HSA_OVERRIDE_GFX_VERSION": "10.3.0"})
+            self.assertEqual(cmd[cmd.index("--dtype")+1], "bfloat16")
+            self.assertEqual(cmd[cmd.index("--kv-cache-dtype")+1], "auto")
+            self.assertEqual(cmd.count("--disable-custom-all-reduce"), 1)
+            self.assertEqual(env["ALU_ALLOW_BF16_FP16_ATTENTION"], "0")
+            self.assertEqual(env["VLLM_TRITON_FORCE_FIRST_CONFIG"], "0")
+            self.assertEqual(env["ALU_DISABLE_TRITON_PIN"], "1")
+            self.assertEqual(env["ALU_FORCE"], "1")
+            self.assertEqual(env["HSA_OVERRIDE_GFX_VERSION"], "10.3.0")
+        for options in (("--profile", "tuned"), ("--int4",)):
+            with self.assertRaisesRegex(ValueError, "BF16"):
+                self.command("--dtype", "bfloat16", *options)
+        cmd, env = self.command()
+        self.assertEqual(cmd[cmd.index("--dtype")+1], "float16")
+        self.assertEqual(cmd[cmd.index("--kv-cache-dtype")+1], "float16")
+        self.assertNotIn("ALU_DISABLE_TRITON_PIN", env)
+
     def test_qwen_qualification_text_only_flags(self):
         for options in ((), ("--int4",)):
             cmd, env = self.command("--profile", "qualification",

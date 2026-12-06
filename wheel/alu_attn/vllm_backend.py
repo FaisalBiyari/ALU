@@ -7,8 +7,8 @@ native ALU HIP kernels.
 
 The Triton backend classes are inherited only for vLLM metadata construction
 and the existing KV-cache update contract; Triton attention computation is
-used for explicitly delegated paths, including BF16 unless its range-limited
-FP16 conversion is opted into.
+used for explicitly delegated paths, including all BF16 serving. The
+direct eager bounded-forward diagnostic does not opt vLLM into narrowing.
 """
 
 import torch
