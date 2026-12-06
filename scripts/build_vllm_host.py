@@ -64,8 +64,8 @@ def main():
     parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--lock", type=Path,
                         help="operator-reviewed full transitive hash lock; optional if venv prepared")
-    parser.add_argument("--experimental-bf16-lds", action="store_true",
-                        help="build separate pinned BF16 LDS diagnostic host")
+    from lds_host import add_lds_options
+    add_lds_options(parser)
     parser.add_argument("--install", action="store_true",
                         help="also install the newly built wheel, without dependency resolution")
     args = parser.parse_args()
@@ -79,12 +79,12 @@ def main():
         require(bool(args.wheelhouse) == bool(args.lock), "provide both wheelhouse and hash lock, or neither")
         source = args.source.resolve(strict=True)
         output = args.output_dir.resolve()
-        if args.experimental_bf16_lds:
-            from bf16_lds_host import HOST_COMMIT
+        if args.lds_dtype:
+            from lds_host import HOST_COMMIT
             require(args.gpu_arch == "gfx1030" and args.commit.lower() == HOST_COMMIT,
-                    "experimental LDS requires exact reviewed gfx1030 host source")
+                    "LDS compatibility requires exact reviewed gfx1030 host source")
             require(not output.exists() and not args.install,
-                    "experimental host requires a new output directory and separate installation")
+                    "LDS host requires a new output directory and separate installation")
         env = clean_env()
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
@@ -105,11 +105,11 @@ def main():
                             git(["ls-files", "--stage"], env, checkout).splitlines()),
                     "source has submodules: provide a separately reviewed build recipe with pinned submodule sources")
             candidate = None
-            if args.experimental_bf16_lds:
-                from bf16_lds_host import apply_to_checkout, MODULE
+            if args.lds_dtype:
+                from lds_host import apply_to_checkout, MODULE
                 candidate = apply_to_checkout(checkout, expected)
                 require(git(["status", "--porcelain", "--untracked-files=all"], env, checkout)
-                        == "M " + MODULE, "unexpected experimental source modifications")
+                        == "M " + MODULE, "unexpected LDS source modifications")
             if args.lock:
                 wheelhouse = args.wheelhouse.resolve(strict=True)
                 require(wheelhouse.is_dir(), "wheelhouse must be local")
@@ -153,11 +153,11 @@ def main():
                 require(info["Name"].lower() == "vllm" and info["Version"] == str(version),
                         "vLLM metadata mismatch")
             if candidate:
-                from bf16_lds_host import verify_candidate_wheel
+                from lds_host import verify_candidate_wheel
                 checked = verify_candidate_wheel(wheels[0])
                 require(checked["candidate_sha256"] == candidate["candidate_sha256"],
                         "host wheel candidate source mismatch")
-            output.mkdir(parents=True, exist_ok=not args.experimental_bf16_lds)
+            output.mkdir(parents=True, exist_ok=not args.lds_dtype)
             target = output / wheels[0].name
             # Exclusive creation; never select newest among old artifacts.
             with wheels[0].open("rb") as src, target.open("xb") as dst:
@@ -170,11 +170,12 @@ def main():
             print(f"Built {target}\nSHA-256: {digest(target)}\nSource commit: {expected}", flush=True)
             if candidate:
                 candidate.update(wheel=target.name, wheel_sha256=digest(target),
-                                 status="experimental-build-only; physical-qualification-required")
-                with (output / "vllm-bf16-lds-build.json").open("x", encoding="utf-8") as stream:
+                                 requested_dtype=args.lds_dtype, available_dtypes=["float16", "bfloat16"],
+                                 status="build-only; physical-qualification-required")
+                with (output / "vllm-lds-build.json").open("x", encoding="utf-8") as stream:
                     json.dump(candidate, stream, indent=2)
                     stream.write("\n")
-                print("Experimental host variant; do not replace baseline.", flush=True)
+                print("LDS host variant; do not replace baseline.", flush=True)
             if args.install:
                 pip(["install", "--no-index", "--no-deps", "--no-cache-dir", str(target)], env)
                 pip(["check"], env)

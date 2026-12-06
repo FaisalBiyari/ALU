@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Experimental C16.5.1 host variant. No installed-source edits."""
+"""C16.5.1 precision-specific LDS host compatibility. No installed-source edits."""
 import ast
 import hashlib
 from importlib import metadata
@@ -12,36 +12,39 @@ HOST_COMMIT = "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca"
 MODULE = "vllm/v1/attention/ops/triton_unified_attention.py"
 SOURCE_BLOB = "3cb96878b1246bdc94b9d8b2ed79b95804f83f4a"
 SOURCE_SHA256 = "e1e31696704df16e4315da643b17a9302b6feae0c885b2cdd01fc1955be0e5ae"
-VARIANT = "c16.5.1-bf16-lds-v1"
-FLAG = "ALU_EXPERIMENTAL_BF16_LDS"
+VARIANT = "c16.5.1-lds-v2"
+FLAG = "ALU_LDS_DTYPE"
+FLAGS = {"bfloat16": "--lds-bf16", "float16": "--lds-fp16"}
 FUNCTION = "def unified_attention(\n"
 GRID = "    grid: tuple[Any, ...]\n    if not use_3d:\n"
-MARKER = "ALU_BF16_LDS_CANDIDATE"
+MARKER = "ALU_LDS_ROUTE"
 
 # Original ALU policy inserted into the pinned Apache-2.0 host module.
 # Upstream kernel code and copyright/license notices are not replaced.
-HELPER = '''# ALU C16.5.1: experimental private host launch policy.
+HELPER = '''# ALU C16.5.1: precision-specific LDS host launch policy.
 import os as _alu_lds_os
 
-_ALU_BF16_LDS_REQUESTED = (
-    _alu_lds_os.environ.get("ALU_EXPERIMENTAL_BF16_LDS") == "1"
+_ALU_LDS_DTYPE = _alu_lds_os.environ.get("ALU_LDS_DTYPE", "")
+_ALU_LDS_REQUESTED = (
+    _ALU_LDS_DTYPE in ("bfloat16", "float16")
     and _alu_lds_os.environ.get("ALU_CI_ISOLATED_RUNNER") == "1"
 )
-_ALU_BF16_LDS_MASTER_OFF = _alu_lds_os.environ.get("ALU_DISABLE", "").strip().lower() not in (
+_ALU_LDS_MASTER_OFF = _alu_lds_os.environ.get("ALU_DISABLE", "").strip().lower() not in (
     "", "0", "false", "no", "off"
 )
 
 
-def _alu_bf16_lds_tiles(q, k, v, out, *, head_size, block_m, gqa,
+def _alu_lds_tiles(q, k, v, out, *, head_size, block_m, gqa,
                         kv_quant_mode, use_td, output_scale, prefill_tile,
                         decode_tile):
-    if not _ALU_BF16_LDS_REQUESTED or _ALU_BF16_LDS_MASTER_OFF or is_batch_invariant:
+    if not _ALU_LDS_REQUESTED or _ALU_LDS_MASTER_OFF or is_batch_invariant:
         return None
+    dtype = torch.bfloat16 if _ALU_LDS_DTYPE == "bfloat16" else torch.float16
     if (not torch.version.hip or not current_platform.is_rocm()
             or q.device.type != "cuda" or head_size not in (128, 256, 512)
             or block_m != 16 or not 1 <= gqa <= 16
             or use_td or kv_quant_mode != KVQuantMode.NONE or output_scale is not None
-            or any(t.device != q.device or t.dtype != torch.bfloat16
+            or any(t.device != q.device or t.dtype != dtype
                    for t in (q, k, v, out))):
         return None
     props = torch.cuda.get_device_properties(q.device)
@@ -56,7 +59,7 @@ def _alu_bf16_lds_tiles(q, k, v, out, *, head_size, block_m, gqa,
 
 '''
 LAUNCH = '''    # ALU C16.5.1: after all host tuning and before launch/grid selection.
-    _alu_lds = _alu_bf16_lds_tiles(
+    _alu_lds = _alu_lds_tiles(
         q, k, v, out, head_size=head_size, block_m=BLOCK_M,
         gqa=num_queries_per_kv, kv_quant_mode=kv_quant_mode, use_td=use_td,
         output_scale=output_scale, prefill_tile=TILE_SIZE_PREFILL,
@@ -65,13 +68,13 @@ LAUNCH = '''    # ALU C16.5.1: after all host tuning and before launch/grid sele
     if _alu_lds is not None:
         TILE_SIZE_PREFILL, TILE_SIZE_DECODE, launch_num_stages = _alu_lds
         logger.info_once(
-            f"ALU_BF16_LDS_CANDIDATE device={q.device} D={head_size} "
+            f"ALU_LDS_ROUTE dtype={_ALU_LDS_DTYPE} device={q.device} D={head_size} "
             f"mode={'3d' if use_3d else '2d'} "
             f"tile={TILE_SIZE_DECODE if use_3d else TILE_SIZE_PREFILL} stages=1"
         )
 
 '''
-ROUTE = re.compile(r"ALU_BF16_LDS_CANDIDATE device=(cuda:\d+) D=(128|256|512) mode=(2d|3d) tile=(\d+) stages=1\b")
+ROUTE = re.compile(r"ALU_LDS_ROUTE dtype=(bfloat16|float16) device=(cuda:\d+) D=(128|256|512) mode=(2d|3d) tile=(\d+) stages=1\b")
 
 
 def require(ok, message):
@@ -79,12 +82,34 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def add_lds_options(parser):
+    group = parser.add_mutually_exclusive_group()
+    for dtype, flag in FLAGS.items():
+        group.add_argument(flag, dest="lds_dtype", action="store_const", const=dtype,
+                           help=f"opt in to LDS-aware {dtype} host attention qualification")
+
+
+def lds_flag(dtype):
+    return FLAGS[dtype]
+
+
+def validate_lds_cells(dtype, cells, models):
+    """Use one precision and matched host controls in an LDS run."""
+    require(dtype in FLAGS and bool(cells), "select LDS qualification cells explicitly")
+    for cell in cells:
+        require(cell.get("dtype", "float16") == dtype
+                and cell["profile"] == "qualification"
+                and not models[cell["model"]]["int4"]
+                and cell["arms"] == ["compat", "active"],
+                "LDS qualification requires matching dtype, unquantized profile and matched compat/active arms")
+
+
 def sha_bytes(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
 def patch_source(raw):
-    require(sha_bytes(raw) == SOURCE_SHA256, "unreviewed BF16 LDS host source")
+    require(sha_bytes(raw) == SOURCE_SHA256, "unreviewed LDS host source")
     source = raw.decode("utf-8")
     require(source.count(FUNCTION) == 1 and source.count(GRID) == 1
             and MARKER not in source, "host launch anchors changed")
@@ -110,15 +135,15 @@ def patch_source(raw):
 def original_source(raw):
     source = raw.decode("utf-8")
     require(source.count(HELPER) == 1 and source.count(LAUNCH) == 1,
-            "expected exact experimental host inserts")
+            "expected exact LDS host inserts")
     original = source.replace(HELPER, "", 1).replace(LAUNCH, "", 1).encode("utf-8")
     require(sha_bytes(original) == SOURCE_SHA256 and patch_source(original) == raw,
-            "experimental host source mismatch")
+            "LDS host source mismatch")
     return original
 
 
 def apply_to_checkout(checkout, commit):
-    require(commit == HOST_COMMIT, "experimental BF16 LDS requires exact reviewed vLLM commit")
+    require(commit == HOST_COMMIT, "LDS host requires exact reviewed vLLM commit")
     path = Path(checkout).resolve(strict=True) / MODULE
     require(path.is_file() and path.resolve() == path, "host source missing or redirected")
     raw = path.read_bytes()
@@ -143,7 +168,7 @@ def verify_candidate_wheel(wheel):
 def verify_installed_candidate():
     dist = metadata.distribution("vllm")
     require(re.fullmatch(r"0\.34\.0(?:\+[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?",dist.version),
-            "experimental host version mismatch")
+            "LDS host version mismatch")
     path = Path(dist.locate_file(MODULE))
     require(path.is_file() and path.resolve() == path
             and path.is_relative_to(Path(sys.prefix).resolve()), "wrong installed host module")
@@ -153,13 +178,15 @@ def verify_installed_candidate():
             "source_sha256": SOURCE_SHA256, "candidate_sha256": sha_bytes(raw)}
 
 
-def route_evidence(log):
+def route_evidence(log, dtype):
+    require(dtype in FLAGS, "invalid LDS evidence precision")
     rows = set()
     with Path(log).open(encoding="utf-8",errors="replace") as stream:
         for line in stream:
-            for device, head, mode, tile in ROUTE.findall(line):
-                require(int(tile) in (1,2,4,8,16), "unexpected candidate tile")
+            for observed, device, head, mode, tile in ROUTE.findall(line):
+                require(observed == dtype, "LDS launch precision differs from request")
+                require(int(tile) in (1,2,4,8,16), "unexpected LDS tile")
                 rows.add((device,int(head),mode,int(tile)))
-    require(bool(rows), "no BF16 LDS candidate launch evidence")
-    return [{"device":device,"head_size":head,"mode":mode,"tile":tile,"stages":1}
+    require(bool(rows), "no matching LDS launch evidence")
+    return [{"dtype":dtype,"device":device,"head_size":head,"mode":mode,"tile":tile,"stages":1}
             for device,head,mode,tile in sorted(rows)]
