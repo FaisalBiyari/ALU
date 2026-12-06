@@ -141,25 +141,6 @@
       ]
     },
     {
-      "id": "S09g2",
-      "model": "qwen-int4",
-      "tp": 2,
-      "graphs": true,
-      "profile": "qualification",
-      "max_len": 8192,
-      "gmu": 0.85,
-      "max_seqs": 3,
-      "mbt": 8192,
-      "arms": [
-        "compat",
-        "active",
-        "master-disabled",
-        "backend-disabled",
-        "triton-pin-disabled",
-        "custom-ar-disabled"
-      ]
-    },
-    {
       "id": "S07e",
       "model": "mistral-fp16",
       "tp": 1,
@@ -217,6 +198,25 @@
       "arms": [
         "compat",
         "active"
+      ]
+    },
+    {
+      "id": "S09g2",
+      "model": "qwen-int4",
+      "tp": 2,
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active",
+        "master-disabled",
+        "backend-disabled",
+        "triton-pin-disabled",
+        "custom-ar-disabled"
       ]
     }
   ]

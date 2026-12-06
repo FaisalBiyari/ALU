@@ -319,4 +319,10 @@ native routes, graph replay, recurrence, BF16, long-context maximum or
 performance. The host must support the specified vLLM token-ID and
 prompt-logprob response contract; missing evidence fails rather than being
 silently substituted with retokenized text. C16.4 adds numerical acceptance.
+Use repeated `--cell ID` to run a reviewed subset in a fresh output directory
+(after resetting the isolated worker when required). Unselected cells remain
+NOT TESTED and the result is explicitly not a full-matrix pass. This is the
+safe way to resume after a fatal failure without rerunning unrelated cells.
+The server must echo exact prompt token IDs for positional alignment; verify
+the target host's API contract. Request and whole-arm deadlines are bounded.
 Keep all outputs private. No result or wheel is published by either runner.

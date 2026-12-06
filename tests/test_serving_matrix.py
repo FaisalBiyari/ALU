@@ -29,7 +29,7 @@ class ServingMatrixTests(unittest.TestCase):
         return m.read_plan(self.path, 4)
 
     def response(self):
-        return {"choices": [{"token_ids": [7, 8], "finish_reason": "length",
+        return {"choices": [{"token_ids": [7, 8], "prompt_token_ids": [1, 2, 3], "finish_reason": "length",
                              "logprobs": {"token_logprobs": [-.5, -.25]},
                              "prompt_logprobs": [None, {"2": {"logprob": -.75}},
                                                  {"3": {"logprob": -1.25}}]}],
@@ -49,6 +49,12 @@ class ServingMatrixTests(unittest.TestCase):
         plan["cells"].append(plan["cells"][0])
         with self.assertRaises(ValueError):
             self.read(plan)
+
+    def test_plan_hash_matches_exact_parsed_bytes(self):
+        self.read(self.plan)
+        self.assertEqual(m.read_plan(self.path, 4, m.digest(self.path)), self.plan)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            m.read_plan(self.path, 4, "0"*64)
 
     def test_exact_model_inventory_and_hash(self):
         root = self.path.parent
@@ -83,6 +89,7 @@ class ServingMatrixTests(unittest.TestCase):
 
     def test_response_fails_on_nan_missing_ids_and_wrong_accounting(self):
         for key, value in (("token_ids", None), ("token_ids", [True, 8]),
+                           ("prompt_token_ids", [1, 2, 9]), ("prompt_token_ids", None),
                            ("finish_reason", "abort"), ("prompt_logprobs", []),
                            ("logprobs", {"token_logprobs": [-.5, float("nan")]}),
                            ("logprobs", {"token_logprobs": [-.5, float("-inf")]})):
@@ -96,7 +103,11 @@ class ServingMatrixTests(unittest.TestCase):
             m.parse_completion(data, [1, 2, 3])
 
     def test_managed_graph_command_preserves_security_and_tuning(self):
-        cell, model = self.plan["cells"][0], self.plan["models"]["q"]
+        cell, model = self.plan["cells"][0], dict(self.plan["models"]["q"])
+        root = self.path.parent / "local-model"
+        root.mkdir()
+        (root / "config.json").write_text("{}")
+        model["path"] = str(root)
         args = m.launcher_args(cell, model, self.path.parent, 18080)
         key = self.path.parent / "api-key"
         key.write_text("a"*48)

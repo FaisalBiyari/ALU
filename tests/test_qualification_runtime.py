@@ -23,7 +23,10 @@ class QualificationRuntimeTests(unittest.TestCase):
         report = self.root / "case.json"
         value = {"schema": 1, "case": "backward", "device": 2, "seed": 160034,
                  "status": "failed", "error": "AssertionError: dq", "checks": [],
-                 "comparisons": [{"passed": False, "outside_tolerance": 3,
+                 "comparisons": [{"label": "dq", "passed": False, "outside_tolerance": 3,
+                                  "dtype": "torch.float16", "expected_dtype": "torch.float16",
+                                  "shape": [2, 3], "atol": .003, "rtol": .02,
+                                  "max_abs": .02, "max_rel_floor_1e-12": 1.,
                                   "actual_nonfinite": 0, "reference_nonfinite": 0}]}
         save_json(report, value)
         self.assertTrue(recoverable_numerical_failure(report, "backward", 2, 1))
@@ -31,7 +34,9 @@ class QualificationRuntimeTests(unittest.TestCase):
                                      ("backward", 2, 0)):
             self.assertFalse(recoverable_numerical_failure(report, case, device, status))
         for key, bad in (("actual_nonfinite", 1), ("reference_nonfinite", 1),
-                         ("outside_tolerance", 0), ("passed", True)):
+                         ("outside_tolerance", 0), ("outside_tolerance", 7),
+                         ("dtype", "torch.float32"), ("shape", []),
+                         ("max_abs", None), ("passed", True)):
             candidate = json.loads(json.dumps(value))
             candidate["comparisons"][0][key] = bad
             save_json(report, candidate)

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Private qualification lifecycle helpers; never terminate unrelated processes."""
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -105,13 +106,31 @@ def recoverable_numerical_failure(path, case, device, status):
                 or report.get("seed") != 160034 or report.get("status") != "failed"
                 or not str(report.get("error", "")).startswith("AssertionError:")):
             return False
-        comparisons = report["comparisons"]
-        failed = [c for c in comparisons if c.get("passed") is not True]
-        return (bool(failed) and all(c.get("passed") is False
-                    and type(c.get("outside_tolerance")) is int and c["outside_tolerance"] > 0
-                    and all(type(c.get(k)) is int and c[k] == 0 for k in
-                            ("actual_nonfinite", "reference_nonfinite"))
-                    for c in failed)
-                and all(c.get("passed") is True for c in report["checks"]))
+        comparisons, checks = report["comparisons"], report["checks"]
+        if not isinstance(comparisons, list) or not comparisons or not isinstance(checks, list):
+            return False
+        labels = [c["label"] for c in comparisons + checks]
+        if (not all(isinstance(label, str) and label for label in labels)
+                or len(labels) != len(set(labels))):
+            return False
+        # The worker stops at its first failed comparison. Require the same
+        # finite, dtype/shape-correct evidence as a successful comparison,
+        # except for exactly one final tolerance failure.
+        for i, c in enumerate(comparisons):
+            final = i == len(comparisons) - 1
+            if (c.get("passed") is not (not final)
+                    or not isinstance(c.get("dtype"), str)
+                    or c["dtype"] != c.get("expected_dtype")
+                    or not isinstance(c.get("shape"), list) or not c["shape"]
+                    or not all(type(n) is int and n > 0 for n in c["shape"])
+                    or not all(type(c.get(k)) in (int, float) and math.isfinite(c[k]) and c[k] >= 0
+                               for k in ("atol", "rtol", "max_abs", "max_rel_floor_1e-12"))
+                    or not all(type(c.get(k)) is int and c[k] == 0
+                               for k in ("actual_nonfinite", "reference_nonfinite"))
+                    or type(c.get("outside_tolerance")) is not int
+                    or (not 0 < c["outside_tolerance"] <= math.prod(c["shape"]) if final
+                        else c["outside_tolerance"] != 0)):
+                return False
+        return all(c.get("passed") is True for c in checks)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False

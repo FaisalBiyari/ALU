@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -57,8 +58,11 @@ ARMS = {
 MAX_RESPONSE = 32 * 1024 * 1024
 
 
-def read_plan(path, expected_gpus):
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+def read_plan(path, expected_gpus, expected_sha256=None):
+    raw = Path(path).read_bytes()
+    if expected_sha256 is not None:
+        require(hashlib.sha256(raw).hexdigest() == expected_sha256, "sealed plan SHA-256 mismatch")
+    data = json.loads(raw)
     require(isinstance(data, dict) and set(data) == {"schema", "models", "cells"}
             and data["schema"] == 1, "invalid matrix plan")
     require(isinstance(data["models"], dict) and data["models"], "missing models")
@@ -196,6 +200,8 @@ def parse_completion(body, prompt):
     require(isinstance(body, dict) and isinstance(body.get("choices"), list)
             and len(body["choices"]) == 1, "invalid completion response")
     choice = body["choices"][0]
+    require(exact_ids(choice.get("prompt_token_ids")) == prompt,
+            "server prompt token IDs differ from approved prompt")
     ids = exact_ids(choice.get("token_ids"))
     require(choice.get("finish_reason") in ("stop", "length") and len(ids) <= 32,
             "incomplete or unexpected completion")
@@ -286,14 +292,23 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
     parsed = deploy_parser().parse_args(args)
     # Record the exact managed argv and explicit effective non-secret settings.
     # The deployment launcher independently verifies installed ABI and executes it.
-    preview_env = dict(local)
-    report["managed_argv"] = serve_command(parsed, preview_env)
-    report["effective_controls"] = {k: v for k, v in preview_env.items()
-                                    if k.startswith("ALU_") or k in MASKS}
     result_file = directory / "result.json"
-    save_json(result_file, report)
     proc = None
+    started = time.monotonic()
+    # SIGALRM is a whole-arm deadline in addition to per-operation timeouts.
+    # Requests run on worker threads only for the three-way concurrency test;
+    # their sockets have bounded timeouts and the server is killed on failure.
+    def deadline_expired(signum, frame):
+        raise TimeoutError("whole serving arm deadline exceeded")
+    previous_handler = signal.signal(signal.SIGALRM, deadline_expired)
+    signal.alarm(startup_timeout + (len(prompts) + 9) * request_timeout + 60)
     try:
+        preview_env = dict(local)
+        report["managed_argv"] = serve_command(parsed, preview_env)
+        report["effective_controls"] = {k: v for k, v in preview_env.items()
+                                        if k.startswith("ALU_") or k in MASKS
+                                        or k.startswith("HSA_OVERRIDE_GFX_VERSION")}
+        save_json(result_file, report)
         require_idle()
         port_available(port)
         with (directory / "server.log").open("x", encoding="utf-8") as log:
@@ -301,6 +316,7 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
                                     stderr=subprocess.STDOUT, start_new_session=True)
             wait_ready(proc, port, key, time.monotonic() + startup_timeout)
             report["startup"] = "passed"
+            report["startup_seconds"] = round(time.monotonic() - started, 3)
             # Authenticate every arm; never serialize the API key itself.
             for label, supplied in (("missing", None), ("wrong", "not-the-key"), ("correct", key)):
                 status, _ = request(port, "/v1/models", key=supplied, timeout=request_timeout)
@@ -314,30 +330,42 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
                 report["authentication"][label] = status
                 require(status in (401, 403), "protected inference authentication failed")
             def run_one(prompt):
+                begin = time.monotonic()
                 status, body = request(port, "/v1/completions", key=key, payload=payload(prompt),
                                        timeout=request_timeout)
                 require(status == 200, "completion returned HTTP " + str(status))
-                return parse_completion(body, prompt)
+                result = parse_completion(body, prompt)
+                result["elapsed_seconds"] = round(time.monotonic() - begin, 3)
+                return result
             for name, prompt in prompts.items():
                 report["requests"][name] = run_one(prompt)
                 save_json(result_file, report)
             report["requests"]["warm-repeat"] = run_one(prompts["short"])
-            with ThreadPoolExecutor(max_workers=3) as pool:
+            pool = ThreadPoolExecutor(max_workers=3)
+            try:
                 futures = {name: pool.submit(run_one, prompts[name])
                            for name in ("short", "math", "code")}
                 for name, future in futures.items():
-                    report["requests"]["concurrent-" + name] = future.result()
-            for name, repeat in (("short", "warm-repeat"), ("short", "concurrent-short"),
-                                 ("math", "concurrent-math"), ("code", "concurrent-code")):
-                require(report["requests"][name]["token_ids"] == report["requests"][repeat]["token_ids"],
-                        "repeat/concurrency token divergence: " + repeat)
+                    report["requests"]["concurrent-" + name] = future.result(timeout=request_timeout + 5)
+                    save_json(result_file, report)
+            finally:
+                # On error, kill the server in the outer finally before
+                # waiting on any outstanding sockets.
+                pool.shutdown(wait=False, cancel_futures=True)
+            report["self_token_divergences"] = [repeat for name, repeat in (
+                ("short", "warm-repeat"), ("short", "concurrent-short"),
+                ("math", "concurrent-math"), ("code", "concurrent-code"))
+                if (report["requests"][name]["token_ids"] != report["requests"][repeat]["token_ids"]
+                    or report["requests"][name]["finish_reason"] != report["requests"][repeat]["finish_reason"])]
             require(proc.poll() is None, "server died during requests")
-            report["status"] = "api-regression-passed"
+            report["status"] = "failed" if report["self_token_divergences"] else "api-regression-passed"
     except BaseException as exc:
         report["status"] = "failed"
         report["error"] = type(exc).__name__ + ": " + str(exc)
         raise
     finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous_handler)
         try:
             if proc is not None:
                 stop_group(proc)
@@ -350,8 +378,9 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
             raise
         finally:
             key_file.unlink(missing_ok=True)
+            report["elapsed_seconds"] = round(time.monotonic() - started, 3)
             save_json(result_file, report)
-    return report["requests"]
+    return report
 
 
 def main():
@@ -370,6 +399,8 @@ def main():
     p.add_argument("--port", type=int, default=18080)
     p.add_argument("--startup-timeout", type=int, default=900)
     p.add_argument("--request-timeout", type=int, default=180)
+    p.add_argument("--cell", action="append", default=[],
+                   help="run named cells only after review/reset; never report full matrix pass")
     a = p.parse_args()
     check_target()
     commit = checked_checkout(a.commit)
@@ -377,15 +408,22 @@ def main():
     require(1 <= a.expected_gpus <= 8 and 1024 <= a.port <= 65535
             and 30 <= a.startup_timeout <= 3600 and 10 <= a.request_timeout <= 600,
             "invalid bounded execution options")
-    require(re.fullmatch(r"[0-9a-f]{64}", a.plan_sha256)
-            and digest(a.plan) == a.plan_sha256, "sealed plan SHA-256 mismatch")
-    plan = read_plan(a.plan, a.expected_gpus)
+    require(re.fullmatch(r"[0-9a-f]{64}", a.plan_sha256), "sealed plan SHA-256 required")
+    plan = read_plan(a.plan, a.expected_gpus, a.plan_sha256)
+    for sha in (a.engine_sha256, a.addon_sha256):
+        require(re.fullmatch(r"[0-9a-f]{64}", sha), "trusted wheel SHA-256 required")
+    available = {c["id"] for c in plan["cells"]}
+    require(len(a.cell) == len(set(a.cell)) and set(a.cell) <= available,
+            "unknown or duplicate selected cell")
+    selected = set(a.cell) or available
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     env = worker_environment(qualification_env(), allow_override=a.allow_hsa_override)
     report = {"schema": 1, "commit": commit, "plan_sha256": a.plan_sha256,
-              "status": "running", "seed": SEED,
+              "status": "running", "seed": SEED, "selected_cells": sorted(selected),
+              "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
+              "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
               "wheels": {"engine": a.engine_sha256, "addon": a.addon_sha256},
               "models": {}, "cells": {c["id"]: {"status": "not-tested",
                   "arms": {arm: {"status": "not-tested"} for arm in c["arms"]}}
@@ -418,7 +456,10 @@ def main():
         os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         from transformers import AutoTokenizer
         corpora = {}
+        used_models = {c["model"] for c in plan["cells"] if c["id"] in selected}
         for name, model in plan["models"].items():
+            if name not in used_models:
+                continue
             root = verify_model(model)
             tok = AutoTokenizer.from_pretrained(str(root), local_files_only=True,
                                                 trust_remote_code=False)
@@ -428,6 +469,12 @@ def main():
                                      "prompt_lengths": {n: len(t) for n, t in corpora[name].items()}}
         for cell in plan["cells"]:
             cell_report = report["cells"][cell["id"]]
+            if cell["id"] not in selected:
+                cell_report["reason"] = "not selected in this run"
+                for arm in cell_report["arms"].values():
+                    arm["reason"] = "not selected in this run"
+                save_json(result_file, report)
+                continue
             if cell["tp"] > a.expected_gpus:
                 cell_report.update(status="blocked", reason="insufficient reserved GPUs")
                 for arm in cell_report["arms"].values():
@@ -460,10 +507,12 @@ def main():
                     # Hash before each server and again after its teardown to
                     # detect model drift between arms. No snapshots are changed.
                     verify_model(model)
-                    arms[arm] = run_arm(cell, model, arm, prompts, env, cell_dir / arm,
-                                        a.port, a.startup_timeout, a.request_timeout)
+                    outcome = run_arm(cell, model, arm, prompts, env, cell_dir / arm,
+                                      a.port, a.startup_timeout, a.request_timeout)
+                    arms[arm] = outcome["requests"]
                     verify_model(model)
-                    step["status"] = "api-regression-passed"
+                    step["status"] = outcome["status"]
+                    step["self_token_divergences"] = outcome["self_token_divergences"]
                 except BaseException as exc:
                     step.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
                     cell_report["status"] = "failed"
@@ -472,22 +521,26 @@ def main():
                     save_json(result_file, report)
             cell_report["comparisons"] = {arm: compare_pair(arms["compat"], value)
                                            for arm, value in arms.items() if arm != "compat"}
-            cell_report["status"] = ("failed" if any(c["token_divergences"]
-                for c in cell_report["comparisons"].values()) else "api-regression-passed")
+            cell_report["status"] = ("failed" if
+                any(c["token_divergences"] for c in cell_report["comparisons"].values())
+                or any(s["status"] != "api-regression-passed" for s in cell_report["arms"].values())
+                else "api-regression-passed")
             save_json(result_file, report)
         checked_checkout(commit)
-        require(all(c["status"] == "api-regression-passed" for c in report["cells"].values()),
-                "matrix contains failed, blocked or untested cells")
-        report["status"] = "api-regression-passed; numerical-and-route-review-required"
+        require(all(report["cells"][name]["status"] == "api-regression-passed" for name in selected),
+                "selected matrix contains failed, blocked or untested cells")
+        report["status"] = ("api-regression-passed; numerical-and-route-review-required"
+                            if selected == available else
+                            "selected-cells-passed; full-matrix-not-tested")
     except BaseException as exc:
         report["status"] = "failed"
         report["error"] = type(exc).__name__ + ": " + str(exc)
         for cell in report["cells"].values():
             if cell["status"] == "not-tested":
-                cell["reason"] = "prior failure or aborted run"
+                cell.setdefault("reason", "prior failure or aborted run")
             for step in cell["arms"].values():
                 if step["status"] == "not-tested":
-                    step["reason"] = "prior failure or aborted run"
+                    step.setdefault("reason", "prior failure or aborted run")
         raise
     finally:
         save_json(result_file, report)
