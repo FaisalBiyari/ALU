@@ -236,16 +236,24 @@ def model_args(args, env):
 def serve_command(args, env):
     tuned = args.profile == "tuned"
     bf16 = args.dtype == "bfloat16"
-    env.pop("ALU_EXPERIMENTAL_BF16_LDS", None)
-    if args.experimental_bf16_lds:
-        require(bf16 and not tuned and not args.int4 and not args.reuse_cache
+    # LDS selection must be explicit; never inherit a different precision.
+    env.pop("ALU_LDS_DTYPE", None)
+    if args.lds_dtype:
+        require(args.lds_dtype == args.dtype,
+                "LDS option must match --dtype; neither option casts tensors")
+        require(not tuned and not args.int4 and not args.reuse_cache
+                and not args.trust_local_code and not args.allow_download
                 and env.get("ALU_CI_ISOLATED_RUNNER") == "1"
                 and ipaddress.ip_address(args.host).is_loopback,
-                "BF16 LDS candidate requires isolated loopback BF16 qualification and fresh caches")
+                "LDS compatibility requires isolated local unquantized qualification and fresh caches")
         for name in ("ALU_DISABLE", "VLLM_BATCH_INVARIANT"):
             require(env.get(name, "").strip().lower() in ("", "0", "false", "no", "off"),
-                    "BF16 LDS candidate cannot override " + name)
-        env["ALU_EXPERIMENTAL_BF16_LDS"] = "1"
+                    "LDS compatibility cannot override " + name)
+        env["ALU_LDS_DTYPE"] = args.lds_dtype
+        # This option deliberately selects the host unified-attention path;
+        # native ALU attention is not reconfigured by a host tile setting.
+        env["ALU_DISABLE_TRITON_PIN"] = "1"
+        env["VLLM_TRITON_FORCE_FIRST_CONFIG"] = "0"
     if bf16:
         require(not tuned and not args.int4, "BF16 is a host qualification-only unquantized profile")
         require(not args.trust_local_code and not args.allow_download,
@@ -305,6 +313,8 @@ def serve_command(args, env):
             "--max-num-seqs", str(args.max_seqs),
             "--max-num-batched-tokens", str(args.mbt),
             "--host", host, "--port", str(args.port)]
+    if args.lds_dtype:
+        argv.extend(["--attention-backend", "TRITON_ATTN"])
     if args.int4:
         argv.extend(["--quantization", "gptq"])
     if not graphs:
@@ -392,8 +402,8 @@ def serve(args):
     check_target()
     env = sdk_env()
     argv = serve_command(args, env)
-    if args.experimental_bf16_lds:
-        from bf16_lds_host import verify_installed_candidate
+    if args.lds_dtype:
+        from lds_host import verify_installed_candidate
         verify_installed_candidate()
     # Preflight sees the exact same GPU visibility, HSA overrides and SDK as launch.
     probe_env = {k: v for k, v in env.items() if k != "VLLM_API_KEY"}
@@ -433,8 +443,8 @@ def parser():
     srv.add_argument("--trust-local-code", action="store_true",
                      help="execute reviewed local model code; never for remote IDs")
     srv.add_argument("--int4", action="store_true")
-    srv.add_argument("--experimental-bf16-lds", action="store_true",
-                     help="isolated BF16 diagnostic with pinned experimental host")
+    from lds_host import add_lds_options
+    add_lds_options(srv)
     srv.add_argument("--dtype", choices=("float16", "bfloat16"), default="float16",
                      help="BF16 is a host-only qualification diagnostic, not a tuned profile")
     srv.add_argument("--language-model-only", action="store_true",
