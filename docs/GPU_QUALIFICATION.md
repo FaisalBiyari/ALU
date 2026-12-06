@@ -394,3 +394,36 @@ each teacher-forced decode step, convolution state, slot reuse/eviction,
 and unchanged unrelated slots; record actual route per worker. Host/model
 state instrumentation and actual graph replay remain required. No source
 gate or CPU fixture substitutes for those observations.
+
+
+For externally instrumented model-state captures, use
+`scripts/compare_model_state.py`. Seal the JSON state plan before capture:
+schema=1, full commit, model_fingerprint, stack_fingerprint,
+engine_sha256, addon_sha256, instrumentation_sha256, tp, and records
+(object keyed by safe record ID). Each record declares rank, layer,
+sequence (logical ID), phase (prefill/decode/reuse/untouched-before/
+untouched-after), step, kind (recurrent/convolution), shape, dtype
+(original float16/float32/bfloat16), prefix_sha256 (exact logical input
+history digest), unchanged_from (null except untouched-after, which names
+the matching before record). Cover all ranks and both kinds in every phase.
+Each arm's private directory must contain only manifest.json with schema=1,
+arm=compat or active, plan_sha256, records (ID to file SHA-256) and
+ID.f32le files (logical row-major IEEE float32, little endian; conversion
+from FP16/BF16 is exact). Instrumentation must capture the actual states
+and align their logical identities; the comparator cannot prove the origin
+of supplied values. Check source, stack, instrumentation and actual routes
+during review. No pickle or arbitrary executable artifacts are loaded.
+
+```bash
+"$VENV/bin/python" -I scripts/compare_model_state.py \
+  --plan "$STATE_PLAN" --plan-sha256 "$STATE_PLAN_SHA256" \
+  --reference "$COMPAT_STATE_DIR" --active "$ACTIVE_STATE_DIR" \
+  --report "$PRIVATE_STATE_REPORT"
+```
+
+The comparator rejects missing/extra records, wrong bytes/shape, nonfinite
+values, and insufficient phase/rank coverage. It uses the existing native
+recurrence tolerance (atol 0.00005, rtol 0.003) and a provisional FP16
+convolution tolerance (atol 0.002, rtol 0.01), with zero tolerance for
+untouched state within each arm. No whole-model claim follows from a
+partial logical inventory. Keep the sealed plan and raw captures private.

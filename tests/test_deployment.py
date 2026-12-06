@@ -130,7 +130,7 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn("--enforce-eager", cmd)
             self.assertNotIn("--disable-custom-all-reduce", cmd)
             self.assertNotIn("--enable-custom-all-reduce", cmd)
-            for var in ("ALU_DISABLE_CUSTOM_AR", "ALU_PLATFORM_COMPAT_ONLY"):
+            for var in ("ALU_DISABLE_CUSTOM_AR", "ALU_PLATFORM_COMPAT_ONLY", "VLLM_BATCH_INVARIANT"):
                 for value in ("1", " YES ", "off"):
                     with self.subTest(profile=profile, var=var, value=value):
                         cmd, _ = self.command("--profile", profile, "--no-graphs",

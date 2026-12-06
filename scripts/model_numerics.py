@@ -5,7 +5,6 @@ These are conservative release-candidate gates, not claims about expected
 hardware error. Do not adjust them after observing qualification results.
 """
 import math
-import statistics
 
 POLICY = {
     "id": "c16.4-v1",
@@ -21,6 +20,10 @@ POLICY = {
     "logprob_max_abs": .5,
     "top10_min_overlap": .8,
     "strict_batch_invariance": "exact",
+    "recurrent_atol": .00005,
+    "recurrent_rtol": .003,
+    "convolution_atol": .002,
+    "convolution_rtol": .01,
 }
 
 
