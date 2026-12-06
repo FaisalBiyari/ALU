@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Build vLLM 0.34.0 from a pinned local Git object in a prepared ROCm venv."""
 import argparse
+import json
 from importlib import metadata
 import os
 from pathlib import Path
@@ -63,6 +64,8 @@ def main():
     parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--lock", type=Path,
                         help="operator-reviewed full transitive hash lock; optional if venv prepared")
+    parser.add_argument("--experimental-bf16-lds", action="store_true",
+                        help="build separate pinned BF16 LDS diagnostic host")
     parser.add_argument("--install", action="store_true",
                         help="also install the newly built wheel, without dependency resolution")
     args = parser.parse_args()
@@ -76,6 +79,12 @@ def main():
         require(bool(args.wheelhouse) == bool(args.lock), "provide both wheelhouse and hash lock, or neither")
         source = args.source.resolve(strict=True)
         output = args.output_dir.resolve()
+        if args.experimental_bf16_lds:
+            from bf16_lds_host import HOST_COMMIT
+            require(args.gpu_arch == "gfx1030" and args.commit.lower() == HOST_COMMIT,
+                    "experimental LDS requires exact reviewed gfx1030 host source")
+            require(not output.exists() and not args.install,
+                    "experimental host requires a new output directory and separate installation")
         env = clean_env()
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
@@ -95,6 +104,12 @@ def main():
             require(not any(line.startswith("160000 ") for line in
                             git(["ls-files", "--stage"], env, checkout).splitlines()),
                     "source has submodules: provide a separately reviewed build recipe with pinned submodule sources")
+            candidate = None
+            if args.experimental_bf16_lds:
+                from bf16_lds_host import apply_to_checkout, MODULE
+                candidate = apply_to_checkout(checkout, expected)
+                require(git(["status", "--porcelain", "--untracked-files=all"], env, checkout)
+                        == "M " + MODULE, "unexpected experimental source modifications")
             if args.lock:
                 wheelhouse = args.wheelhouse.resolve(strict=True)
                 require(wheelhouse.is_dir(), "wheelhouse must be local")
@@ -137,7 +152,12 @@ def main():
                 info = BytesParser().parsebytes(archive.read(entries[0]))
                 require(info["Name"].lower() == "vllm" and info["Version"] == str(version),
                         "vLLM metadata mismatch")
-            output.mkdir(parents=True, exist_ok=True)
+            if candidate:
+                from bf16_lds_host import verify_candidate_wheel
+                checked = verify_candidate_wheel(wheels[0])
+                require(checked["candidate_sha256"] == candidate["candidate_sha256"],
+                        "host wheel candidate source mismatch")
+            output.mkdir(parents=True, exist_ok=not args.experimental_bf16_lds)
             target = output / wheels[0].name
             # Exclusive creation; never select newest among old artifacts.
             with wheels[0].open("rb") as src, target.open("xb") as dst:
@@ -148,6 +168,13 @@ def main():
                     target.unlink()
                     raise
             print(f"Built {target}\nSHA-256: {digest(target)}\nSource commit: {expected}", flush=True)
+            if candidate:
+                candidate.update(wheel=target.name, wheel_sha256=digest(target),
+                                 status="experimental-build-only; physical-qualification-required")
+                with (output / "vllm-bf16-lds-build.json").open("x", encoding="utf-8") as stream:
+                    json.dump(candidate, stream, indent=2)
+                    stream.write("\n")
+                print("Experimental host variant; do not replace baseline.", flush=True)
             if args.install:
                 pip(["install", "--no-index", "--no-deps", "--no-cache-dir", str(target)], env)
                 pip(["check"], env)
