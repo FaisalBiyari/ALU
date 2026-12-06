@@ -140,3 +140,23 @@ platform selection certify BF16 serving. Do not silently cast the model
 or cache to FP16, tune upstream tile sizes by guess, or claim an ALU fix
 for an unqualified host kernel. Separate BF16 model/stack qualification
 is required; the native policy marker requires a fresh engine rebuild.
+
+
+## Correction 16.5.1: LDS-aware host BF16 candidate
+
+Gemma 4's D512 native forward uses K/V LDS reuse and one full-dimension
+softmax (50 KiB static pool); the BF16 variant still uses FP16 narrowing.
+Do not reuse that variant as genuine BF16 support. The separate experimental
+host build caps prefill and decode KV tiles at 16 and sets num_stages=1
+after host tuning. The split-K reducer receives the same decode tile.
+The host attention math, query tile, segment count, mask and cache layout
+are unchanged. It requires exact reported gfx1030 with 64 KiB per-block
+shared memory, BF16 Q/K/V/output, unquantized cache, D128/256/512,
+BLOCK_M=16, GQA<=16, no tensor descriptors/quantized output/invariance,
+and explicit isolated startup opt-in. Master disable wins; compatibility
+mode can be used for the matched candidate host reference. Force does not
+waive this gate. Other configurations retain the host tile policy.
+Smaller tiles may reduce compiler LDS usage but are not proof of it.
+The raw F06 failing kernel has not been identified from the available
+report. If it differs from unified_attention this candidate does not
+repair it. C16.5 native BF16 safety boundaries remain unchanged.

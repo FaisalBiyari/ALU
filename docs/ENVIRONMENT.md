@@ -130,3 +130,12 @@ respect existing ALU/HSA settings and reject conflicting GPU visibility masks.
 The managed launcher requires the bundled W4A16 binary; the external path remains
 available to direct developer APIs. See [deployment](DEPLOYMENT.md) for the
 qualification and tuned profiles, network opt-in and cache rules.
+
+
+The separate C16.5.1 experimental host build reads
+`ALU_EXPERIMENTAL_BF16_LDS=1` and `ALU_CI_ISOLATED_RUNNER=1` at module
+startup. Managed serving discards inherited experiment requests and enables
+this only through explicit --experimental-bf16-lds, isolated BF16
+qualification, loopback and fresh caches. Master disable and host batch
+invariance veto it. Compatibility-only is permitted as a matched host
+reference. This is not native ALU BF16 acceleration.
