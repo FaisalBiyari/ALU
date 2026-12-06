@@ -23,7 +23,10 @@ MARKER = "ALU_BF16_LDS_CANDIDATE"
 HELPER = '''# ALU C16.5.1: experimental private host launch policy.
 import os as _alu_lds_os
 
-_ALU_BF16_LDS_REQUESTED = _alu_lds_os.environ.get("ALU_EXPERIMENTAL_BF16_LDS") == "1"
+_ALU_BF16_LDS_REQUESTED = (
+    _alu_lds_os.environ.get("ALU_EXPERIMENTAL_BF16_LDS") == "1"
+    and _alu_lds_os.environ.get("ALU_CI_ISOLATED_RUNNER") == "1"
+)
 _ALU_BF16_LDS_MASTER_OFF = _alu_lds_os.environ.get("ALU_DISABLE", "").strip().lower() not in (
     "", "0", "false", "no", "off"
 )
@@ -80,8 +83,8 @@ def sha_bytes(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def patch_source(raw, *, source_sha256=SOURCE_SHA256):
-    require(sha_bytes(raw) == source_sha256, "unreviewed BF16 LDS host source")
+def patch_source(raw):
+    require(sha_bytes(raw) == SOURCE_SHA256, "unreviewed BF16 LDS host source")
     source = raw.decode("utf-8")
     require(source.count(FUNCTION) == 1 and source.count(GRID) == 1
             and MARKER not in source, "host launch anchors changed")
