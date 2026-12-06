@@ -110,6 +110,11 @@ def worker(config_path, result_path):
     if dtype == "bfloat16":
         os.environ.update(ALU_ALLOW_BF16_FP16_ATTENTION="0", ALU_DISABLE_TRITON_PIN="1",
                           VLLM_TRITON_FORCE_FIRST_CONFIG="0")
+    lds_dtype = os.getenv("ALU_LDS_DTYPE")
+    if lds_dtype:
+        require(lds_dtype == dtype and os.getenv("ALU_CI_ISOLATED_RUNNER") == "1",
+                "LDS precision or isolation mismatch")
+        os.environ.update(ALU_DISABLE_TRITON_PIN="1", VLLM_TRITON_FORCE_FIRST_CONFIG="0")
     from vllm import LLM, SamplingParams
     from vllm.inputs import TokensPrompt
     kwargs = dict(model=model["path"], load_format="safetensors",
@@ -121,6 +126,8 @@ def worker(config_path, result_path):
                   disable_custom_all_reduce=(dtype == "bfloat16" or arm in ("compat", "custom-ar-disabled",
                                                       "invariant-compat", "invariant-active")),
                   logprobs_mode="raw_logits", max_logprobs=-1)
+    if lds_dtype:
+        kwargs["attention_backend"] = "TRITON_ATTN"
     if model["int4"]:
         kwargs["quantization"] = "gptq"
     if model["language_model_only"]:
@@ -209,7 +216,8 @@ def controller():
     p.add_argument("--expected-gpus",type=int,required=True)
     p.add_argument("--host-wheel",type=Path)
     p.add_argument("--host-wheel-sha256")
-    p.add_argument("--experimental-bf16-lds",action="store_true")
+    from lds_host import add_lds_options
+    add_lds_options(p)
     p.add_argument("--allow-hsa-override",action="store_true")
     p.add_argument("--output-dir",type=Path,required=True)
     p.add_argument("--timeout",type=int,default=1800)
@@ -230,9 +238,10 @@ def controller():
     require(bool(a.host_wheel)==bool(a.host_wheel_sha256),"provide host wheel and SHA-256 together")
     if a.host_wheel:
         require(re.fullmatch(r"[0-9a-f]{64}",a.host_wheel_sha256),"trusted host SHA-256 required")
-    if a.experimental_bf16_lds:
-        require(a.host_wheel and cell.get("dtype")=="bfloat16",
-                "experimental LDS requires verified BF16 host wheel")
+    if a.lds_dtype:
+        from lds_host import validate_lds_cells
+        require(a.host_wheel, "LDS compatibility requires verified host wheel")
+        validate_lds_cells(a.lds_dtype, [cell], plan["models"])
     arms = ["compat","active",*a.arm]
     require(len(arms)==len(set(arms)) and set(arms)<=set(cell["arms"])
             and ("invariant-active" in arms)==("invariant-compat" in arms),
@@ -244,7 +253,7 @@ def controller():
     env = worker_environment(qualification_env(),allow_override=a.allow_hsa_override)
     report = {"schema":1,"commit":commit,"plan_sha256":a.plan_sha256,
               "cell":cell,"model_fingerprint":model_fingerprint(model),"policy":POLICY,
-              "experimental_bf16_lds":a.experimental_bf16_lds,"host_wheel_sha256":a.host_wheel_sha256,
+              "lds_dtype":a.lds_dtype,"host_wheel_sha256":a.host_wheel_sha256,
               "wheels":{"engine":a.engine_sha256,"addon":a.addon_sha256},
               "gpu_masks":{k:env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides":{k:v for k,v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
@@ -265,8 +274,9 @@ def controller():
             argv.append("--allow-hsa-override")
         if a.host_wheel:
             argv += ["--host-wheel",str(a.host_wheel.resolve()),"--host-wheel-sha256",a.host_wheel_sha256]
-        if a.experimental_bf16_lds:
-            argv.append("--experimental-bf16-lds")
+        if a.lds_dtype:
+            from lds_host import lds_flag
+            argv.append(lds_flag(a.lds_dtype))
         require(run_logged(argv,env=private_caches(env,pre),log=pre/"preflight.log",timeout=900)==0,
                 "offline preflight failed")
         require_idle()
@@ -276,10 +286,11 @@ def controller():
                 and all(hardware["peer_access"][i][j] for i in range(cell["tp"])
                         for j in range(cell["tp"])),"incomplete preflight or peer clique")
         report["verified_host"] = hardware.get("verified_host")
-        if a.experimental_bf16_lds:
-            from bf16_lds_host import VARIANT
-            require(report["verified_host"] and report["verified_host"]["variant"]==VARIANT,
-                    "missing experimental host evidence")
+        if a.lds_dtype:
+            from lds_host import VARIANT
+            require(report["verified_host"] and report["verified_host"]["variant"]==VARIANT
+                    and report["verified_host"]["lds_dtype"]==a.lds_dtype,
+                    "missing or mismatched LDS host evidence")
         save_json(summary,report)
         root = verify_model(model)
         require(bool(a.prompt_file)==bool(a.prompt_sha256),"provide both prompt file and digest")
@@ -314,17 +325,17 @@ def controller():
             begin = time.monotonic()
             try:
                 local = private_caches(dict(env,**ARMS[arm],ALU_C16_LOGITS_WORKER="1"),folder)
-                if a.experimental_bf16_lds:
-                    local.update(ALU_EXPERIMENTAL_BF16_LDS="1",ALU_CI_ISOLATED_RUNNER="1")
+                if a.lds_dtype:
+                    local.update(ALU_LDS_DTYPE=a.lds_dtype,ALU_CI_ISOLATED_RUNNER="1")
                 require(run_logged([sys.executable,"-I",str(Path(__file__).resolve()),
                                     "--internal-worker",str(cfg),str(result)],
                                    env=local,log=folder/"worker.log",timeout=a.timeout)==0,
                         "offline full-logit worker failed")
                 require_idle()
                 verify_model(model)
-                if a.experimental_bf16_lds:
-                    from bf16_lds_host import route_evidence
-                    step["lds_launch_policy_evidence"]=route_evidence(folder/"worker.log")
+                if a.lds_dtype:
+                    from lds_host import route_evidence
+                    step["lds_launch_policy_evidence"]=route_evidence(folder/"worker.log",a.lds_dtype)
                 requests = validate_capture(json.loads(result.read_text()),arm,prompts,report["model_fingerprint"])
                 captured[arm]=requests
                 strict = arm in ("invariant-active","invariant-compat")
