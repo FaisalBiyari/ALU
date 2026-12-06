@@ -201,6 +201,33 @@ def paged(e):
         e.lse(tag + "/lse", lse, rlse)
 
 
+    # Append across page boundaries using nonsequential physical blocks.
+    # The caller owns logical sequence lengths; the primitive must not change them.
+    page, d = 16, 64
+    tables, offsets, lengths = [[2, 0, 4], [3, 1, 5]], [0, 2, 3], [15, 31]
+    k, v = rand((6, page, 2, d)), rand((6, page, 2, d))
+    q, nk, nv = rand((3, 4, d)), rand((3, 2, d)), rand((3, 2, d))
+    rk, rv = k.cpu().clone(), v.cpu().clone()
+    final_lengths = []
+    for row, old in enumerate(lengths):
+        start, stop = offsets[row:row+2]
+        for j in range(start, stop):
+            logical = old + j - start
+            block = tables[row][logical // page]
+            rk[block, logical % page].copy_(nk[j].cpu())
+            rv[block, logical % page].copy_(nv[j].cpu())
+        final_lengths.append(old + stop - start)
+    lens = idx(lengths)
+    actual, lse = paged_attention(q, k, v, idx(tables), lens, idx(offsets),
+                                  new_k=nk, new_v=nv, num_splits=2, return_lse=True)
+    ref, rlse = paged_reference(q, rk, rv, tables, final_lengths, offsets, (-1, -1))
+    e.tensor("append/output", actual, ref, dtype=q.dtype, **ATTN)
+    e.lse("append/lse", lse, rlse)
+    e.tensor("append/whole_k_cache", k, rk, dtype=k.dtype, atol=0., rtol=0.)
+    e.tensor("append/whole_v_cache", v, rv, dtype=v.dtype, atol=0., rtol=0.)
+    e.tensor("append/unchanged_lengths", lens, torch.tensor(lengths),
+             dtype=torch.int32, atol=0., rtol=0.)
+
 def paged_graph(e):
     from alu_attn.paged import paged_attention, create_decode_workspace
     q, k, v = rand((3, 4, 128)), rand((4, 32, 2, 128)), rand((4, 32, 2, 128))
@@ -314,6 +341,23 @@ def gemm(e):
                 e.tensor(f"m{m}/n{n}/k{k}/p{p}", actual, ref, dtype=torch.float16, **GEMM)
 
 
+    from alu_attn.w4a16 import alu_w4a16_ext as ext
+    for n, k in ((11, 256), (48, 1024), (129, 512)):
+        x, w = rand((1,k), magnitude=.1), rand((n,k), magnitude=.1)
+        for split in (1, 2, 4):
+            with patch.dict(os.environ, {"ALU_GEMV_KSPLIT": str(split)}):
+                e.tensor(f"gemv/n{n}/k{k}/split{split}", ext.gemv(x,w),
+                         cpu64(x) @ cpu64(w).T, dtype=x.dtype, **GEMM)
+    for m in (1, 3, 17):
+        x, w, bias = rand((m,1024), magnitude=.1), rand((48,1024), magnitude=.1), rand((48,))
+        for split in (1, 4):
+            with patch.dict(os.environ, {"ALU_BA_KSPLIT": str(split)}):
+                e.tensor(f"ba/m{m}/split{split}", ext.ba_any(x,w,bias),
+                         cpu64(x) @ cpu64(w).T + cpu64(bias), dtype=x.dtype, **GEMM)
+    x, w, bias = rand((3,256), torch.bfloat16, .1), rand((48,256), torch.bfloat16, .1), rand((48,), torch.bfloat16)
+    e.tensor("ba/BF16-stock-equivalent", ext.ba_any(x,w,bias),
+             cpu64(x) @ cpu64(w).T + cpu64(bias), dtype=x.dtype, atol=.005, rtol=.015)
+
 def w4a16(e):
     from alu_attn.w4a16 import alu_w4a16_ext as ext
     k = n = 1024
@@ -346,6 +390,36 @@ def w4a16(e):
                      cpu64(x) @ dequantize(codes, stored, scales, offset),
                      dtype=x.dtype, **QUANT)
 
+
+    # Two separately allocated graph pools, with independent fixed-address inputs.
+    # A graph must never observe the other graph's output or split-K workspace.
+    with patch.dict(os.environ, {"ALU_W4A16_DEC_THREADS": "256", "ALU_W4A16_DEC_SPLIT": "256"}):
+        inputs = [rand((3,k), magnitude=.05), rand((3,k), magnitude=.05)]
+        refs = dequantize(codes, zeros, scales, 0)
+        streams, graphs, outputs = [], [], []
+        for x in inputs:
+            stream = torch.cuda.Stream()
+            stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(stream):
+                ext.gemm(x, qw, qz, sc, 0)
+            stream.synchronize()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=stream):
+                out = ext.gemm(x, qw, qz, sc, 0)
+            streams.append(stream)
+            graphs.append(graph)
+            outputs.append(out)
+        e.check("independent graph outputs", outputs[0].data_ptr() != outputs[1].data_ptr())
+        for iteration in range(3):
+            for stream, graph, x in zip(streams, graphs, inputs, strict=True):
+                with torch.cuda.stream(stream):
+                    x.copy_(rand(x.shape, magnitude=.05))
+                    graph.replay()
+            torch.cuda.synchronize()
+            for i, (x, out) in enumerate(zip(inputs, outputs, strict=True)):
+                e.tensor(f"graph{i}/replay{iteration}", out, cpu64(x) @ refs,
+                         dtype=x.dtype, **QUANT)
+        graphs.clear()
 
 def norm_act(e):
     from alu_attn import fusednorm_ext, siluact_ext

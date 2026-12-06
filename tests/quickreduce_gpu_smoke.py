@@ -64,6 +64,51 @@ def main():
     assert not qr.should_quick_allreduce(torch.empty(163848, device=device, dtype=torch.float16))
     qr.close()
 
+    # Serialized graph qualification is separate from the default eager
+    # smoke. A fresh group binds to its capture stream on the first launch.
+    if os.getenv("ALU_QR_TEST_GRAPH") == "1":
+        if os.getenv("ALU_QR_SERIALIZED_GRAPH") != "1":
+            raise RuntimeError("explicit serialized-graph opt-in required")
+        stream = torch.cuda.Stream(device=device)
+        stream.wait_stream(torch.cuda.current_stream(device))
+        graph_qr = new_qr()
+        if graph_qr.disabled:
+            raise RuntimeError("serialized graph QuickReduce unexpectedly disabled")
+        # Keep two shapes on the same capture stream, across the native
+        # threshold. Inputs/outputs and graph remain alive through replay.
+        sizes = (8192, 32768)
+        with torch.cuda.stream(stream):
+            inputs = [torch.empty(n, device=device, dtype=torch.float16) for n in sizes]
+            for tensor in inputs:
+                tensor.fill_(rank + 1)
+                graph_qr.quick_all_reduce(tensor)
+        stream.synchronize()
+        dist.barrier()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            outputs = [graph_qr.quick_all_reduce(tensor) for tensor in inputs]
+        for iteration in range(5):
+            dist.barrier()
+            with torch.cuda.stream(stream):
+                for j, tensor in enumerate(inputs):
+                    tensor.copy_((torch.arange(sizes[j], device=device) % 13 - 6).half()
+                                 + rank + iteration + j)
+                graph.replay()
+            stream.synchronize()
+            def check_graph():
+                for j, out in enumerate(outputs):
+                    expected = ((torch.arange(sizes[j], device=device) % 13 - 6
+                                 + iteration + j) * world
+                                + world * (world - 1) // 2).half()
+                    torch.testing.assert_close(out, expected, atol=0, rtol=0)
+            phase(gather, world, "serialized graph replay result", check_graph)
+        # All replays finished; destroy the graph before collective teardown.
+        del graph, outputs, inputs
+        dist.barrier()
+        graph_qr.close()
+        if rank == 0:
+            print("QuickReduce serialized graph smoke passed", flush=True)
+
     # Inject one local disable without changing collective participation.
     key = "ALU_DISABLE_QUICK_REDUCE"
     previous = os.environ.get(key)

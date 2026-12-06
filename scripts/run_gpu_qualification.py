@@ -8,6 +8,7 @@ This does not install packages, start a serving process or publish results.
 import argparse
 import ast
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -28,7 +29,7 @@ SAFE_ENV = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR",
             "LD_LIBRARY_PATH", "CC", "CXX", "PYTORCH_ROCM_ARCH", "VLLM_TARGET_DEVICE",
             "PIP_NO_INDEX", "PIP_CONFIG_FILE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE",
             "CARGO_NET_OFFLINE", "VLLM_NO_USAGE_STATS", "PYTHONNOUSERSITE", "PYTHONUNBUFFERED",
-            "VLLM_NO_USAGE_STATS", "HF_HUB_DISABLE_TELEMETRY", "DO_NOT_TRACK"}
+            "HF_HUB_DISABLE_TELEMETRY", "DO_NOT_TRACK"}
 
 
 def worker_environment(source, *, allow_override):
@@ -59,19 +60,45 @@ def read_cases(path):
     return CASES
 
 
+def validate_checks(checks):
+    require(isinstance(checks, list), "invalid check inventory")
+    for item in checks:
+        require(isinstance(item.get("label"), str) and bool(item["label"])
+                and item.get("passed") is True, "failed contract check")
+
+
 def validate_evidence(path, case, device):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    require(data["schema"] == 1 and data["case"] == case and data["device"] == device
+    require(data["schema"] == 1 and data["case"] == case and type(data["device"]) is int
+            and data["device"] == device and data["seed"] == 160034
             and data["status"] == "passed", "missing or unsuccessful case report")
     comparisons, checks = data["comparisons"], data["checks"]
-    require(bool(comparisons or checks), "empty case evidence")
+    require(isinstance(comparisons, list) and bool(comparisons), "empty numerical evidence")
+    validate_checks(checks)
     for item in comparisons:
-        require(item["passed"] is True and item["actual_nonfinite"] == 0
-                and item["reference_nonfinite"] == 0 and item["outside_tolerance"] == 0,
-                "failed numerical comparison")
-    for item in checks:
-        require(item["passed"] is True, "failed contract check")
+        require(isinstance(item.get("label"), str) and bool(item["label"])
+                and item.get("passed") is True and item.get("dtype") == item.get("expected_dtype")
+                and isinstance(item.get("dtype"), str), "failed numerical comparison or dtype mismatch")
+        require(all(type(item.get(key)) is int and item[key] == 0 for key in
+                    ("actual_nonfinite", "reference_nonfinite", "outside_tolerance")),
+                "failed numerical comparison counts")
+        require(all(type(item.get(key)) in (int, float) and math.isfinite(item[key])
+                    and item[key] >= 0 for key in
+                    ("atol", "rtol", "max_abs", "max_rel_floor_1e-12")),
+                "invalid numerical metrics")
+        require(isinstance(item.get("shape"), list)
+                and all(type(x) is int and x > 0 for x in item["shape"]), "invalid tensor shape")
+    labels = [item["label"] for item in comparisons + checks]
+    require(len(labels) == len(set(labels)), "duplicate evidence labels")
     return {"comparisons": len(comparisons), "checks": len(checks)}
+
+
+def validate_policy(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    require(data.get("status") == "passed" and len(data.get("checks", ())) >= 100,
+            "incomplete policy probe")
+    validate_checks(data["checks"])
+    return {"evidence": Path(path).name, "checks": len(data["checks"])}
 
 
 def main():
@@ -86,6 +113,8 @@ def main():
     p.add_argument("--expected-gpus", type=int, required=True)
     p.add_argument("--allow-hsa-override", action="store_true")
     p.add_argument("--qr-tp", type=int, choices=(2, 4), action="append", default=[])
+    p.add_argument("--qr-serialized-graph", action="store_true",
+                   help="also qualify explicitly serialized QuickReduce graph replay")
     a = p.parse_args()
     check_target()
     commit = checked_checkout(a.commit)
@@ -93,6 +122,7 @@ def main():
     require(1 <= a.expected_gpus <= 8, "reserve 1..8 visible GPUs")
     require(len(set(a.qr_tp)) == len(a.qr_tp) and all(tp <= a.expected_gpus for tp in a.qr_tp),
             "invalid requested QuickReduce clique sizes")
+    require(not a.qr_serialized_graph or bool(a.qr_tp), "graph opt-in requires --qr-tp")
     cases = read_cases(ROOT / "tests/gpu_correctness.py")
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
@@ -105,14 +135,20 @@ def main():
         env[key] = str(cache)
     report = {"schema": 1, "commit": commit, "status": "running",
               "expected_gpus": a.expected_gpus, "qr_tp": sorted(a.qr_tp),
+              "qr_serialized_graph_requested": a.qr_serialized_graph,
+              "python": sys.version.split()[0],
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
               "wheels": {}, "steps": {}, "unqualified": [
                   "full vLLM serving, model logits and state equivalence",
                   "native BF16 narrowing outside bounded inputs",
                   "legacy fused GDN convolution path",
-                  "QuickReduce serialized graph opt-in and host TP8/BF16 collectives",
+                  "host TP8/BF16 collectives",
                   "cross-device graph/concurrency and external installation"]}
+    if not a.qr_serialized_graph:
+        report["unqualified"].append("QuickReduce serialized graph opt-in")
+    if not a.qr_tp:
+        report["unqualified"].append("standalone distributed QuickReduce")
     def save():
         tmp = output / "qualification.tmp"
         tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
@@ -188,6 +224,9 @@ def main():
                  local=dict(env, ALU_DISABLE="1", ALU_FORCE="1"))
         run_step("compat-only", py("scripts/check_installed_plugins.py", "--expect-platform", "active"),
                  local=dict(env, ALU_PLATFORM_COMPAT_ONLY="1", ALU_FORCE="1"))
+        policy = output / "policy.json"
+        run_step("hardware-policy", py("tests/gpu_policy_probe.py", "--report", policy),
+                 validator=lambda: validate_policy(policy))
         for device in range(a.expected_gpus):
             for case in cases:
                 name = f"gpu{device}-{case}"
@@ -196,17 +235,33 @@ def main():
                                   "--device", device, "--report", evidence),
                          validator=lambda: {"evidence": evidence.name,
                              **validate_evidence(evidence, case, device)})
+        # Re-run the eight Correction 15 regression tests in addition to the
+        # new reference-based suite; they exercise rejection/stream contracts.
+        for module, flag in (("test_native_validation", "ALU_TEST_NATIVE_GPU"),
+                             ("test_concurrency_gpu", "ALU_TEST_CONCURRENCY_GPU")):
+            evidence = output / (module + ".json")
+            def validate_smoke():
+                data = json.loads(evidence.read_text())
+                require(data.get("ok") is True and data.get("run") == 4
+                        and data.get("passed") == 4 and data.get("skipped") == 0,
+                        "incomplete native smoke result")
+                return {"evidence": evidence.name, "passed": 4}
+            run_step("regression-" + module,
+                     py("scripts/run_ci_tests.py", "--mode", "gpu", "--module", module,
+                        "--report", evidence), local=dict(env, **{flag: "1"}), validator=validate_smoke)
         for tp in sorted(a.qr_tp):
             peers = hardware["peer_access"]
             require(all(peers[i][j] for i in range(tp) for j in range(tp)),
                     f"requested TP{tp} first-visible clique lacks peer access")
             for reverse in ("0", "1"):
-                run_step(f"qr-tp{tp}-reverse{reverse}",
-                         [sys.executable, "-I", "-m", "torch.distributed.run", "--standalone",
-                          f"--nproc-per-node={tp}", str(ROOT / "tests/quickreduce_gpu_smoke.py")],
-                         local=dict(env, ALU_TEST_QR_GPU="1", ALU_QR_TEST_REVERSE=reverse,
-                                    ALU_QR_SERIALIZED_GRAPH="0", VLLM_BATCH_INVARIANT="0"),
-                         timeout=300)
+                for graph in (("0", "1") if a.qr_serialized_graph else ("0",)):
+                    run_step(f"qr-tp{tp}-reverse{reverse}-graph{graph}",
+                             [sys.executable, "-I", "-m", "torch.distributed.run", "--standalone",
+                              f"--nproc-per-node={tp}", str(ROOT / "tests/quickreduce_gpu_smoke.py")],
+                             local=dict(env, ALU_TEST_QR_GPU="1", ALU_QR_TEST_REVERSE=reverse,
+                                        ALU_QR_SERIALIZED_GRAPH=graph, ALU_QR_TEST_GRAPH=graph,
+                                        VLLM_BATCH_INVARIANT="0"),
+                             timeout=300)
         report["status"] = "native-correctness-passed"
         print("Native correctness passed for the reserved visible devices and requested QR cliques.")
         print("Full serving and release acceptance are separate; see docs/GPU_QUALIFICATION.md.")
