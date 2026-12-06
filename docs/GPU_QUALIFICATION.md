@@ -97,8 +97,14 @@ host implementation, especially for values outside FP16 range.
 
 Preserve the complete private output directory: qualification.json,
 preflight.json, policy.json, case JSON/log files, regression summaries,
-QR logs and input-wheel digests. The runner intentionally fails fast; do
-not continue after an asynchronous HIP fault, trap, timeout or lost rank.
+QR logs and input-wheel digests. The runner fails fast by default. With explicit `--keep-going`, only a
+recorded finite numerical assertion mismatch in an isolated native case may
+continue, after the entire process group exits and the KFD process inventory
+is idle. All failed cases still fail the overall run; unstarted cases are
+explicitly recorded. A timeout, nonfinite result, contract failure, lost rank,
+missing evidence or uncertain cleanup stops the run. The KFD check is a
+conservative idle test, not proof of GPU/IPC health; do not continue after an
+asynchronous HIP fault or trap.
 Reset the disposable worker and discard live graph/IPC/model state before
 attempting diagnostics in a new run. A killed process group is not proof
 of driver/IPC cleanup. Do not relax tolerances or silently skip failed cases.
@@ -260,3 +266,57 @@ details, device identifiers or private model information. Keep the source
 tree and existing releases unchanged during qualification. Acceptance is a
 review decision; no automated status or single-board result authorizes
 public release. Correction 17 covers performance separately.
+
+
+## Correction 16.3: automated serving API matrix
+
+The example `tests/serving_matrix.example.json` contains 12 matched model/TP/
+execution cells, including the original F05 reproductions, and nine extra
+component/master controls. Replace placeholder local paths and digest
+inventories in a private copy outside the checkout. Every exposed model
+file (including config, tokenizer, weight shards and index) must appear in
+the inventory with its actual SHA-256. For example, generate each inventory
+from a trusted immutable local snapshot with Python's hashlib.file_digest;
+review the model, never enable remote code, and seal the resulting plan
+with sha256sum before execution. Hashes are checked before and after each
+arm; an exclusive trusted worker and immutable snapshots remain prerequisites.
+
+```bash
+ALU_CI_ISOLATED_RUNNER=1 \
+"$VENV/bin/python" -I scripts/run_serving_matrix.py \
+  --commit "$APPROVED_COMMIT" \
+  --plan "$PRIVATE_PLAN" --plan-sha256 "$PLAN_SHA256" \
+  --engine "$ENGINE_WHEEL" --engine-sha256 "$ENGINE_SHA256" \
+  --addon "$ADDON_WHEEL" --addon-sha256 "$ADDON_SHA256" \
+  --expected-gpus 4 \
+  --output-dir "$HOME/alu-c16-serve-$(date +%Y%m%d-%H%M%S)"
+```
+
+The matrix uses the managed launcher for FP16 and GPTQ, including the
+existing tuned Qwen arguments and graph custom-AR restriction. Every arm
+gets a fresh process group, owner-only random key, loopback port and caches.
+It tests missing/wrong keys on protected inference and model routes, correct
+authentication, deterministic greedy completions, exact output token IDs,
+prompt-token logprobs, warm repeats and three concurrent requests. It uses
+identical tokenized prompts in each matched arm, truncating to the explicit
+context budget and recording lengths. It stops on startup, request or teardown
+failure (retain logs and reset before another run); clean deterministic token
+divergence is recorded as failure without hiding subsequent completed cells.
+Insufficient GPU reservation or peer clique is BLOCKED, not a pass. The
+top-level matrix never passes if any requested cell failed or is blocked.
+The KFD inventory must be readable and idle between cells; use a disposable
+exclusive VM, not a shared production host. No unrelated GPU process is killed.
+
+The active/compatibility-only comparison is NOT a stock comparison. Master
+disable is separately requested; actual stock dispatch must be reviewed.
+Reports include exact commands, requested switches, per-request token IDs,
+chosen-token logprobs, error counts, timing context and per-arm logs. Compare
+aligned prompt positions even when generated histories diverge; compare
+generated logprobs only for identical histories. Tail counts above 0.1 and
+0.5 nats are descriptive, not acceptance thresholds. Token equality is not
+full-logit equivalence. A successful API regression does not certify actual
+native routes, graph replay, recurrence, BF16, long-context maximum or
+performance. The host must support the specified vLLM token-ID and
+prompt-logprob response contract; missing evidence fails rather than being
+silently substituted with retokenized text. C16.4 adds numerical acceptance.
+Keep all outputs private. No result or wheel is published by either runner.

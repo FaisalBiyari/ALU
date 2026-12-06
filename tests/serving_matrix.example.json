@@ -1,0 +1,223 @@
+{
+  "schema": 1,
+  "models": {
+    "qwen-fp16": {
+      "path": "/absolute/local/qwen-fp16",
+      "int4": false,
+      "language_model_only": true,
+      "files": {
+        "config.json": "0000000000000000000000000000000000000000000000000000000000000000",
+        "model.safetensors": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "qwen-int4": {
+      "path": "/absolute/local/qwen-int4",
+      "int4": true,
+      "language_model_only": true,
+      "files": {
+        "config.json": "0000000000000000000000000000000000000000000000000000000000000000",
+        "model.safetensors": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "mistral-fp16": {
+      "path": "/absolute/local/mistral-fp16",
+      "int4": false,
+      "language_model_only": false,
+      "files": {
+        "config.json": "0000000000000000000000000000000000000000000000000000000000000000",
+        "model.safetensors": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  },
+  "cells": [
+    {
+      "id": "S01",
+      "model": "qwen-fp16",
+      "tp": 4,
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S02",
+      "model": "qwen-int4",
+      "tp": 4,
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active",
+        "master-disabled",
+        "w4a16-disabled",
+        "norm-disabled",
+        "gemm-disabled",
+        "gdn-disabled"
+      ]
+    },
+    {
+      "id": "S03",
+      "model": "qwen-fp16",
+      "tp": 4,
+      "graphs": true,
+      "profile": "tuned",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S04",
+      "model": "qwen-int4",
+      "tp": 4,
+      "graphs": true,
+      "profile": "tuned",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S09e1",
+      "model": "qwen-int4",
+      "tp": 1,
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S09e2",
+      "model": "qwen-int4",
+      "tp": 2,
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S09g1",
+      "model": "qwen-int4",
+      "tp": 1,
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S09g2",
+      "model": "qwen-int4",
+      "tp": 2,
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active",
+        "master-disabled",
+        "backend-disabled",
+        "triton-pin-disabled",
+        "custom-ar-disabled"
+      ]
+    },
+    {
+      "id": "S07e",
+      "model": "mistral-fp16",
+      "tp": 1,
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S07g",
+      "model": "mistral-fp16",
+      "tp": 1,
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S08e",
+      "model": "mistral-fp16",
+      "tp": 2,
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    },
+    {
+      "id": "S08g",
+      "model": "mistral-fp16",
+      "tp": 2,
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.85,
+      "max_seqs": 3,
+      "mbt": 8192,
+      "arms": [
+        "compat",
+        "active"
+      ]
+    }
+  ]
+}
