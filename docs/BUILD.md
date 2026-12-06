@@ -3,7 +3,7 @@
 This is the source-build recipe for Linux x86_64, CPython 3.12,
 ROCm-enabled PyTorch matching the vLLM 0.34.0 environment, and the
 gfx1030 device-code target. Other target architectures are not qualified
-by this recipe. See [hardware compatibility](HARDWARE.md) for runtime gating. Source builds are still pending end-to-end ROCm validation.
+by this recipe. See [hardware compatibility](HARDWARE.md) for runtime gating. A clean native build and installed ABI checks have passed on one gfx1030 stack; see the dated qualification record below. Other stacks require qualification.
 
 ## Prerequisites
 
@@ -28,8 +28,8 @@ python scripts/build_engine_wheel.py --output-dir dist/source-build
 python scripts/build_addon_wheel.py --output-dir dist/source-build
 ```
 
-Use the source-only wrapper, rather than directly running setup.py in the
-repository with tracked prebuilt libraries. The wrapper creates a new temporary
+Use the source-only wrapper rather than directly running setup.py. The
+development tree no longer tracks prebuilt libraries. The wrapper creates a new temporary
 directory, copies only Python code, native inputs and required license/build
 files, compiles all ten extensions through setuptools and PyTorch, verifies
 the exact native member inventory and ELF signatures, and checks the full wheel contract before copying the resulting
@@ -74,8 +74,8 @@ The build wrappers enforce the strict source-build wheel contract. To recheck
 an existing development wheel against its source checkout, run:
 
 ```bash
-python alu_wheel_contract.py engine dist/source-build/alu_attn-0.14.0a1-cp312-cp312-linux_x86_64.whl
-python alu_wheel_contract.py addon dist/source-build/alu_qwen3827-0.10.0a1-py3-none-any.whl
+python -I alu_wheel_contract.py engine dist/source-build/alu_attn-0.14.0a1-cp312-cp312-linux_x86_64.whl
+python -I alu_wheel_contract.py addon dist/source-build/alu_qwen3827-0.10.0a1-py3-none-any.whl
 ```
 
 The verifier checks an exact inventory of Python modules and native libraries,
@@ -181,5 +181,55 @@ On an isolated, disposable ROCm worker, run the existing
 fresh prepared virtual environment. Do not mark the clean build or ABI
 qualification passed until this actually succeeds. GPU smoke results are
 separate from comprehensive numerical and performance qualification.
-Keep the historical prebuilt libraries and release assets unchanged
-until the clean replacement artifacts have been independently verified.
+The ten historical prebuilt libraries are retired from the current development
+tree after acceptance of the reported clean-build qualification. Historical
+commits, tags and release assets remain unchanged. CI rejects tracked compiled
+artifacts and wheels.
+
+
+## Qualification record (2026-12-05)
+
+The operator's submitted qualification report records the following physical
+test results for reviewed commit `a685d3522cb618ab4b48c50adccc0ca52c0a6b43`
+and tree `153c30f93b24ffffa1cc2cc77b7eb36c5e3bc020`. The report, raw logs
+and resulting wheel files remain private. This is a bounded qualification
+of the named revision on one stack, not a release-wide guarantee.
+
+| Item | Reported configuration or result |
+| --- | --- |
+| Hardware | Four Radeon Pro W6800X, native gfx1030, nominal 32 GB each; 12/12 directional peer-access pairs |
+| OS and Python | Ubuntu 26.04.1 LTS, Linux x86_64, CPython 3.12.16 |
+| Host stack | vLLM 0.34.0+rocm100, PyTorch 2.13.0+rocm10.0.0, HIP 7.15.26333, TheRock 10.0.0, Triton 3.8.0+git669b31ac.rocm10.0.0 |
+| Native build | 10/10 freshly compiled extensions; zero compiler warnings reported; gfx1030 code objects verified using LLVM |
+| Wheel and ABI | Both wheel contracts passed; 10/10 native members matched installed hashes, RECORD, build identity, imports, ABI markers and callable interfaces |
+| GPU smoke | 8/8 passed, zero skipped |
+| QuickReduce | TP2 and TP4, normal and reversed ordering; all four standalone tests passed |
+| Hardware policy | Native gfx1030 detection; no HSA override or ALU_FORCE in the baseline; standalone QR test explicitly selects its native route |
+| Bounded serving | Qwen3.8-27B FP16 and GPTQ INT4, TP4 eager, 8192 context, 0.85 GPU utilization; inference passed after text-only launcher workaround |
+
+Native source identity:
+`5a6145dda5dbd174b68cd448ffe5f1921961fdbe2d9b6542ec441b1e38457222`.
+The previously qualified engine wheel SHA-256 is
+`dce8f90481e8700b429944c85a424b93d3522631c715347865672be28d400f70`;
+the matching add-on wheel SHA-256 is
+`5dcfbc11e78913912acd8965c89d8de694e671fad323d350709507bb8e8536db`.
+These identify the private test artifacts, not published release assets.
+
+The initial Qwen qualification launcher failed multimodal profiling (F1).
+The operator reproduced successful bounded startup by adding
+`--language-model-only` and `--skip-mm-profiling`. Commit
+`810cd96b458b42659b3eda3242b1ab294433781e` adds these flags to both
+versioned Qwen launchers in either profile and fixes isolated wheel CLI
+imports (F2). Hosted CPU Run #5 passed both regression tests (133 applicable
+tests passed, eight GPU-only skips). A fresh physical test of the corrected
+launcher remains pending. The broken SDK roc-obj-ls tool (F3) was worked
+around with LLVM device-code inspection; F4 was repeated logging of F1.
+
+The closeout does not modify native compilation inputs or package Python
+sources. Previously qualified wheels are not claimed to have been built
+from the closeout commit. The operator used an independent copy of a
+known-compatible host environment, not a from-scratch dependency installation;
+network egress was not firewalled. Full attention and GDN numerical coverage,
+BF16, production-scale TP and graph serving, authentication, benchmarks,
+independent installation and final privacy/licensing review remain release
+gates. See [NUMERICS.md](NUMERICS.md) and [CI.md](CI.md).

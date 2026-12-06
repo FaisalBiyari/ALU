@@ -16,9 +16,12 @@ ROCm dependency set. Installation is binary-only, with explicit dependency
 versions and pip check; no fallback to CUDA or ROCm downloads. Update the
 pins and validate CI together when changing the test stack.
 
-The runner scripts/run_ci_tests.py checks tracked Python syntax, active
-shell syntax, the actual complete native source include graph and clean
-source-only staging. It runs every tests/test_*.py module in a new
+The runner scripts/run_ci_tests.py enforces the source-only tracked tree
+(rejecting compiled artifact filenames and renamed ELF/static archives),
+then checks tracked Python syntax, active shell syntax, the complete native
+source include graph and clean source-only staging. Untracked local build
+outputs are permitted. This guard prevents accidental artifact commits; it
+is not a comprehensive binary or privacy audit. It runs every tests/test_*.py module in a new
 interpreter to avoid mock/registration contamination. Only the
 NativeGpuChecks and NativeConcurrencyTests test classes may skip in CPU
 mode. Unexpected skips, missing modules/reports, expected failures,

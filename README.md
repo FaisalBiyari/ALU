@@ -3,13 +3,13 @@
 Attention, GEMM, GDN, norm, activation, W4A16 and all-reduce kernels for **vLLM on AMD RDNA2 (gfx1030)**.
 ALU builds on the Apache-2.0 RDNA2 attention implementation [2kiss/flash-attention-rdna2](https://github.com/2kiss/flash-attention-rdna2), with additional ALU kernels, dispatch, and model-specific optimizations. It is an out-of-tree vLLM integration using plugin entry points and selected runtime overrides, not a vLLM source fork. Ships as two wheels.
 
-Verified on Qwen3.8-27B (fp16 + GPTQ-INT4), gemma-4-31B-it, and Muse Glimmer, TP1–TP8, 255K ctx: decode 31.7 t/s @ 4×W6800X, primed-traffic prefill +11% vs the tuned-fork reference, deep-context (64K–255K) ahead at every point.
+Historical development results included Qwen3.8-27B, Gemma and Muse Glimmer across TP1–TP8 and long-context configurations. Performance claims for the corrected development revision await reproducible benchmarks.
 
 ## Version status
 
 | Line | Engine (`alu-attn`) | Add-on (`alu-qwen3827`) |
 |---|---|---|
-| Development source (`main`, unqualified) | 0.14.0a1 | 0.10.0a1 |
+| Development source (`main`, native-build qualified on one stack) | 0.14.0a1 | 0.10.0a1 |
 | Existing published release | 0.13.3 | 0.9.16 |
 
 Development builds are prereleases, not replacements for existing assets.
@@ -35,7 +35,7 @@ To be added later.
 
 ## Deployment (development)
 
-The current source is unqualified. Use the matching development wheels, the
+A clean native build and installed ABI checks passed on a four-GPU Radeon Pro W6800X (gfx1030) test stack; see the [qualification record](docs/BUILD.md#qualification-record-2026-12-05). Full numerical, performance and independent-installation qualification remains pending. Use the matching development wheels, the
 verified local installer and the secure serving launchers described in
 [deployment and tuned serving](docs/DEPLOYMENT.md). Begin with the
 qualification profile; the versioned FP16 and GPTQ-INT4 launchers default to
@@ -63,12 +63,13 @@ python scripts/build_engine_wheel.py --output-dir dist/source-build
 python scripts/build_addon_wheel.py --output-dir dist/source-build
 ```
 
-The clean-build wrapper compiles the ten native engine extensions rather than
-reusing tracked binaries. Both build commands check wheel contents, metadata,
+The development tree is source-only. The clean-build wrapper compiles all ten
+native engine extensions; historical binaries are not included in main. Both build commands check wheel contents, metadata,
 license files, entry points and RECORD hashes before saving an artifact.
 See [build requirements and validation](docs/BUILD.md) and [numerical precision and qualification](docs/NUMERICS.md).
-The source-build recipe produces the development pair, pending end-to-end ROCm
-qualification. Install the two development wheels together in a separate test
+The source-build recipe produces the development pair. The tested native-build
+and ABI qualification is recorded in [BUILD.md](docs/BUILD.md); other stacks and
+full serving behavior still require qualification. Install the two development wheels together in a separate test
 environment; do not replace or mix them with existing release assets.
 
 ## Automated testing

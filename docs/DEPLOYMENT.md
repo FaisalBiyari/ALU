@@ -1,6 +1,6 @@
 # Deployment (development)
 
-Target: ALU 0.14.0a1 / add-on 0.10.0a1, vLLM 0.34.0, Linux x86_64, Python 3.12, matching ROCm/TheRock SDK. These are unqualified development builds; the earlier published release assets are unchanged.
+Target: ALU 0.14.0a1 / add-on 0.10.0a1, vLLM 0.34.0, Linux x86_64, Python 3.12, matching ROCm/TheRock SDK. The development pair has passed reported native-build and installed ABI qualification on one gfx1030 stack (see [BUILD.md](BUILD.md#qualification-record-2026-12-05)); full release qualification remains pending. Earlier published release assets are unchanged.
 
 ## Host and installation
 
@@ -47,7 +47,7 @@ Both profiles have identical security policies. The versioned FP16/INT4 launcher
 | Chunked prefill / custom all-reduce request | host defaults | enabled |
 | Tool/reasoning parsers | host defaults | qwen3_coder / qwen3 |
 
-The tuned profile preserves the original language-model-only, skip-MM profiling, generation config, preserve-thinking, request metrics, usage details and ROCm tuning defaults. INT4 uses GPTQ. Existing VENV, MODEL, TP, GU, PORT, GMU, MAX_LEN, MAX_SEQS, MBT and SMN overrides work; explicit CLI options override them. HSA override and ALU force/disable policies are preserved; set HSA_OVERRIDE_GFX_VERSION=10.3.0 explicitly on operator-qualified compatible cards. GPU masks are inherited unless explicitly selected; conflicting masks are rejected.
+Both versioned Qwen FP16 and INT4 launchers include `--language-model-only` and `--skip-mm-profiling` in either profile, preventing unnecessary multimodal encoder profiling for VLM-wrapped text checkpoints. The generic Python qualification command accepts these two explicit flags without enabling them for unrelated models. The tuned profile retains those flags, generation config, preserve-thinking, request metrics, usage details and ROCm tuning defaults. INT4 uses GPTQ. Existing VENV, MODEL, TP, GU, PORT, GMU, MAX_LEN, MAX_SEQS, MBT and SMN overrides work; explicit CLI options override them. HSA override and ALU force/disable policies are preserved; set HSA_OVERRIDE_GFX_VERSION=10.3.0 explicitly on operator-qualified compatible cards. GPU masks are inherited unless explicitly selected; conflicting masks are rejected.
 
 ```bash
 export MODEL=/path/to/local/Qwen3.8-27B
