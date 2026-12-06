@@ -1,0 +1,213 @@
+# GPU correctness and hardware qualification (Correction 16)
+
+This is a correctness gate, not a speed benchmark. The earlier Correction 15
+record in [BUILD.md](BUILD.md) establishes a clean build and bounded native
+smoke on one four-W6800X stack. It does not certify other devices, models,
+precisions, graph modes, or tensor-parallel configurations.
+
+## Safety and prerequisites
+
+Run only on a disposable or dedicated, non-production Linux x86-64 worker
+with exclusive access to the GPUs selected for the test. Use a clean reviewed
+checkout and a non-root Python 3.12 venv with compatible ROCm/TheRock, ROCm
+PyTorch, vLLM 0.34.0 and Triton. Have GNU binutils and the SDK compiler available.
+Do not attach a persistent private-infrastructure runner to public GitHub CI.
+Use network isolation if required; offline environment flags are not a sandbox.
+No credentials, production data or API keys are needed by native tests.
+
+Record the exact approved commit, actual GPU board names, reported ISA, compute
+units, VRAM, kernel/driver/SDK, PyTorch, Triton, vLLM build identity and physical
+PCIe/XGMI topology. Use explicit consistent visible-device masks, established
+before Python starts. Confirm that no unrelated processes use these devices.
+Do not force gfx1030 code onto an unqualified architecture. A global or
+per-device HSA override is permitted only on an operator-qualified compatible
+device, with `--allow-hsa-override`; record the actual board and the override
+rather than describing it as native automatic support.
+
+Reuse the private Correction 15 engine and add-on wheels only if their trusted
+digests, exact package sources and native build identity still match the
+reviewed checkout. The new runner verifies all of these, including installed
+package inventory and RECORD hashes. Recreate the disposable venv from the
+trusted artifacts if there is drift or stale executable bytecode. If native
+sources have changed, repeat the clean-build process in CI.md first. Never
+modify or reinstall into an active production venv.
+
+## Automated native qualification
+
+Set VENV to the prepared, installed test venv and the two absolute local wheel
+paths and trusted digests. Select an approved clean commit (not an unreviewed
+moving branch). For the initial four-GPU test, reserve a four-device peer clique:
+
+```bash
+# All paths and hashes must be set to the trusted local inputs.
+# Review the exact revision before setting APPROVED_COMMIT.
+ALU_CI_ISOLATED_RUNNER=1 \
+"$VENV/bin/python" -I scripts/run_gpu_qualification.py \
+  --commit "$APPROVED_COMMIT" \
+  --engine "$ENGINE_WHEEL" --engine-sha256 "$ENGINE_SHA256" \
+  --addon "$ADDON_WHEEL" --addon-sha256 "$ADDON_SHA256" \
+  --expected-gpus 4 --qr-tp 2 --qr-tp 4 \
+  --output-dir "$HOME/alu-c16-native-$(date +%Y%m%d-%H%M%S)"
+```
+
+Use `--expected-gpus 1` without QR options for a single card. Use only the
+first-visible two/four devices of a fully connected clique for each requested
+QR group; run additional reserved masks to cover other cliques. For eight
+compatible GPUs, `--expected-gpus 8` tests all eight individually, not a native
+TP8 collective. QR is FP16 TP2/TP4 only. When baseline eager qualification is
+successful, run a new output directory with the same explicit clique options
+and `--qr-serialized-graph` to also exercise the opt-in graph path. Its graphs
+are ordered on one stream per rank, not concurrent collectives.
+
+The runner checks wheels, installed bytes, ABI markers and native source
+identity, actual ROCm devices and peer access, plugin discovery and activation
+policy. Each reference case is run in its own isolated subprocess on each
+visible device, with deterministic CPU-generated inputs (seed 160034), fixed
+tolerances and CPU FP64 references, except intentional rounding described
+in the reference functions. It also reruns the four native validation and
+four concurrency regression tests on the first visible GPU. Every requested
+QR configuration must complete on all ranks. Process failures, wrong dtype
+or shape, nonfinite values, numerical discrepancies, missing/incomplete
+evidence, and timeouts fail the run. Fully masked attention rows require
+exactly the specified negative-infinity LSE mask, not arbitrary nonfinites.
+
+| Case | Scope |
+| --- | --- |
+| dense | FP16/FP32, batch 2, GQA, head dims 32–512, causal/window/softcap, all-masked rows, LSE |
+| backward | FP16/FP32 dQ/dK/dV against CPU autograd |
+| varlen | Ragged sequences, GQA, partial and fully masked rows |
+| paged | Nonsequential pages, strided cache layouts, split-K, lengths through 32769, padded rows, cross-page append and exact whole-cache comparison |
+| paged_graph | Fixed-address inputs, changing lengths and queries on serialized graph replay |
+| bf16_policy | Rejection by default even with force; bounded explicit FP16-narrowing opt-in only |
+| gdn_decode | v2/v4, four decay parameter dtype combinations, eight recurrence steps, inactive/padding slots and exact untouched-state check |
+| gdn_prefill | Both chunk_h entry points, nonzero initial state, chunk tails 1/63/64/65/129, chunk states, residuals and final state |
+| gemm | Skinny/small-M/mid-M, partial tiles, split factors, FP16/FP32 output contracts, unquantized GEMV, BA bias, BF16 stock-equivalent BA |
+| w4a16 | Raw zero-point codes 0–15, offsets 0/1, shuffled nibble order, M=1/3/32/33/65/512, different splits, dequantized prefill, independent graph pools |
+| norm_act | Gemma +1 RMSNorm, epsilon variation, fused residual and SwiGLU |
+| hardware-policy | Real hardware eligibility and explicit disable precedence, without launching incompatible native code |
+| QR | Exact FP16 sums across cutoff/boundary payloads, rank order, unaligned and strided inputs, BF16/oversize rejection and consensus disable; optional ordered capture/replay |
+
+The tolerances are predeclared in tests/gpu_correctness.py, not adjusted after
+seeing a failure. A finite reference and output are mandatory, including
+near-zero values. Each comparison records maximum absolute and relative error,
+dtype/shape, nonfinite counts and count outside the absolute-plus-relative
+bound. These are bounded test distributions, not proof for arbitrary inputs.
+BF16 attention is not lossless native BF16; default policy should retain the
+host implementation, especially for values outside FP16 range.
+
+Preserve the complete private output directory: qualification.json,
+preflight.json, policy.json, case JSON/log files, regression summaries,
+QR logs and input-wheel digests. The runner intentionally fails fast; do
+not continue after an asynchronous HIP fault, trap, timeout or lost rank.
+Reset the disposable worker and discard live graph/IPC/model state before
+attempting diagnostics in a new run. A killed process group is not proof
+of driver/IPC cleanup. Do not relax tolerances or silently skip failed cases.
+
+## Full vLLM serving acceptance (additional physical tests)
+
+The native runner does NOT start vLLM or prove model-level equivalence,
+host collective routing, scheduler ownership or production graph safety.
+Perform these additional tests in fresh processes, one configuration at a
+time. The default release candidate should leave QR graph opt-in disabled
+until a separately qualified workload justifies it.
+
+1. Establish a known-compatible host-only reference: use
+   ALU_PLATFORM_COMPAT_ONLY=1 on the same local vLLM build if stock startup
+   requires the platform workaround; otherwise use ALU_DISABLE=1 as an
+   additional true stock comparison. Confirm no acceleration plugins/native
+   routes are active in that reference. If stock cannot run, report that
+   limitation, never substitute a different model or claim equivalence.
+2. Use exactly the same immutable local SafeTensors model snapshot, tokenizer,
+   weights, prompt token IDs, dtype, KV/cache settings, TP, scheduling options,
+   seed, request ordering and graph mode for reference and active comparison.
+   Record model/config/tokenizer/weight hashes or a verified immutable revision.
+   Record whether host dependencies have local patches and their identities.
+3. Run the versioned Qwen FP16 and GPTQ launchers with
+   --profile qualification and --check-only, then actually serve using the
+   same settings. Do NOT manually add the F1 workaround: it is now included
+   in both wrappers. Start with context 8192 and a bounded memory budget,
+   loopback, private per-run caches, an unused port and local checkpoints.
+   Test readiness, actual completions and concurrent requests. Stop only the
+   worker group created for that case. Preserve the full startup/exit logs.
+4. Repeat with the tuned profile using a bounded context first; confirm
+   FULL_DECODE_ONLY capture, capture sizes and actual replay. Exercise changed
+   prompt lengths, mixed prefill/decode, single and concurrent requests,
+   shared prefixes, state reuse/eviction, and long-context tails. Increase
+   context in steps within available memory. Record the actual qualified
+   maximum; never infer 262144 support from a smaller test.
+5. Test model-level FP16 and GPTQ with fixed prompt sets, using temperature=0,
+   fixed seed and explicit request parameters. Save prompt/token IDs and
+   selected token logprobs (prefer teacher-forced comparison on identical
+   token positions, e.g. prompt logprobs, over divergent generated histories).
+   Use vLLM offline instrumentation or a reviewed bounded diagnostic in
+   the identical stack for full logits and GDN recurrent-state comparison.
+   Compare the same values/positions with the compatibility-only reference;
+   record max error, top-k agreement, argmax agreement and nonfinite counts.
+   Establish and record tolerances before running; a text-only smoke pass
+   is not numerical equivalence. Investigate token divergence rather than
+   treating different valid continuations as an automatic failure or pass.
+6. BF16 model tests must use actual BF16 weights/activations as appropriate,
+   keep ALU_ALLOW_BF16_FP16_ATTENTION=0, and establish host-safe fallback.
+   The current versioned serving wrappers explicitly request FP16; use an
+   independently reviewed equivalent host command with BF16 settings for
+   this test only. Do not silently present FP16 as BF16 qualification.
+   Test QR FP16 routing and host complement on rejected sizes/dtypes; prove
+   TP8 retains host collective routing where eight compatible GPUs exist.
+7. In fresh processes, test ALU_DISABLE, compatibility-only, each relevant
+   component disable and force-vs-disable precedence. On genuinely compatible
+   boards with alternate reports, repeat the HSA override configuration and
+   record policy and numerical evidence. On unsupported hardware test only
+   safe inactivation/fallback without forcing a native launch. Capability
+   messages and registered class names are NOT evidence of kernel execution:
+   use a bounded profiler or direct instrumentation of actual native calls
+   and host fallback routes, per worker. Do not publish raw profiles without
+   a privacy review.
+8. On a local loopback listener with an owner-only disposable API-key file,
+   confirm protected inference routes reject missing/wrong keys and accept
+   the correct key; verify unauthenticated health behavior separately.
+   Do not expose the port to the internet, log the key, or claim all routes
+   are authenticated. Keep the original tuned arguments unchanged.
+
+### Matrix and release decisions
+
+| Axis | Minimum requested qualification |
+| --- | --- |
+| Primary GPU | W6800X tested stack: all native cases on every reserved device |
+| Additional boards | Each available W6800X Duo/W6800/RX 6800/6900/V620-compatible configuration only if verified hardware is available; record actual results separately |
+| Precision | FP16, GPTQ INT4 and BF16 host-safe routes |
+| TP | 1/2/4/8 as hardware and model head/weight/memory compatibility permit |
+| Execution | Eager; tuned graph capture/replay; QR serialized graphs as explicit experimental opt-in only |
+| Topology | Actual peer groups, normal and reversed ordering, unsupported peer topology rejected/fallback |
+| Models | Local FP16/GPTQ Qwen snapshot; at least one standard attention model if available; exact model/config/revision recorded |
+| Workloads | Single/concurrent, short/long context, mixed prefill/decode, cache/state ownership |
+| Controls | Auto, compatibility-only, master and per-component disable, supported override; safe unsupported-hardware inactivation |
+
+Use PASS, FAIL, BLOCKED or NOT TESTED for every requested matrix entry,
+including the reason. A 27B FP16 model may not fit TP1 on a 32 GB GPU; use
+a smaller compatible model for TP1 and explicitly distinguish the scope.
+Do not force TP8 or incompatible ranks just to fill the matrix. Native
+runner status native-correctness-passed covers only the reserved devices,
+case inventory and explicitly requested QR configurations. It does not
+establish full GDN model-state equivalence, dropout training, the retired
+fully fused convolution path, unsupported-device safety under force,
+production serving at maximum context, cross-device graph ownership or
+performance. Report limitations rather than inferring universal support.
+
+## Report and acceptance
+
+Submit a private Markdown summary with:
+- reviewed commit/tree, wheel and native source identities, dependency/build
+  versions and hardware/topology evidence;
+- exact commands, requested/effective environment switches (redacted),
+  case and matrix outcomes, elapsed time, error metrics and nonfinite counts;
+- real native dispatch and host fallback evidence, model comparison results,
+  graph and authentication observations;
+- failure reproductions, proposed repairs, untouched baseline results, and
+  all untested/blocked cases with reasons.
+
+Include the private machine-readable results and relevant logs for review.
+Do not commit results containing local paths, credentials, internal network
+details, device identifiers or private model information. Keep the source
+tree and existing releases unchanged during qualification. Acceptance is a
+review decision; no automated status or single-board result authorizes
+public release. Correction 17 covers performance separately.
