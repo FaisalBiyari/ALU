@@ -272,8 +272,8 @@ public release. Correction 17 covers performance separately.
 ## Correction 16.3: automated serving API matrix
 
 The example `tests/serving_matrix.example.json` contains 12 matched model/TP/
-execution cells, including the original F05 reproductions, and nine extra
-component/master controls. Replace placeholder local paths and digest
+execution cells, including the original F05 reproductions, and targeted
+component/master and matched host batch-invariant controls. Replace placeholder local paths and digest
 inventories in a private copy outside the checkout. Every exposed model
 file (including config, tokenizer, weight shards and index) must appear in
 the inventory with its actual SHA-256. For example, generate each inventory
@@ -313,13 +313,24 @@ disable is separately requested; actual stock dispatch must be reviewed.
 Reports include exact commands, requested switches, per-request token IDs,
 chosen-token logprobs, error counts, timing context and per-arm logs. Compare
 aligned prompt positions even when generated histories diverge; compare
-generated logprobs only for identical histories. Tail counts above 0.1 and
-0.5 nats are descriptive, not acceptance thresholds. Token equality is not
-full-logit equivalence. A successful API regression does not certify actual
-native routes, graph replay, recurrence, BF16, long-context maximum or
-performance. The host must support the specified vLLM token-ID and
+generated logprobs only for identical histories. Correction 16.4 now
+enforces the frozen policy in scripts/model_numerics.py both per request
+and pooled: mean absolute chosen-token logprob delta <=0.01 nats, maximum
+<=0.5 nats, and fraction above 0.1 nats <=1%; no token/finish divergence.
+Both prompt and generated histories must provide aligned finite evidence.
+The prior 2.05/2.51-nat tails fail this gate. These are provisional
+conservative qualification bounds, not universal hardware tolerances; do
+not loosen them after observing results. Worst prompt positions are recorded
+with actual token IDs and per-arm values. Ordinary repeat/concurrent requests
+use the same bounds; the matched invariant-mode arms require exact values
+and tokens both within each arm and between the invariant references.
+If the host cannot provide invariant mode on ROCm, record it as BLOCKED
+after review, never as PASS. Token equality and these bounded gates are
+not full-logit equivalence. A successful API regression does not certify
+actual native routes, graph replay, recurrence, BF16, long-context maximum
+or performance. The host must support the specified vLLM token-ID and
 prompt-logprob response contract; missing evidence fails rather than being
-silently substituted with retokenized text. C16.4 adds numerical acceptance.
+silently substituted with retokenized text.
 Use repeated `--cell ID` to run a reviewed subset in a fresh output directory
 (after resetting the isolated worker when required). Unselected cells remain
 NOT TESTED and the result is explicitly not a full-matrix pass. This is the

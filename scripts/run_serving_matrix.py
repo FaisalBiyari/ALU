@@ -27,6 +27,7 @@ from alu_deploy import ROOT, check_target, digest, require, serve_command, parse
 from run_rocm_ci import checked_checkout, qualification_env
 from run_gpu_qualification import worker_environment, MASKS
 from qualification_runtime import private_caches, require_idle, run_logged, save_json, stop_group
+from model_numerics import POLICY, delta_metrics, logprob_gate, ranked_tail
 
 SEED = 160034
 # Text is tokenized once with the local model's tokenizer, then identical token
@@ -50,11 +51,18 @@ ARMS = {
     "w4a16-disabled": {"ALU_W4A16_DISABLE": "1", "ALU_FORCE_W4A16": "1"},
     "norm-disabled": {"ALU_DISABLE_NORM": "1", "ALU_FORCE_GEMM": "1"},
     "gemm-disabled": {"ALU_DISABLE_GEMM": "1"},
+    "logits-disabled": {"ALU_DISABLE_LOGITS": "1"},
+    "gdn-decode-disabled": {"ALU_DISABLE_GDN_DECODE": "1"},
+    "gdn-prefill-disabled": {"ALU_DISABLE_GDN_PREFILL": "1"},
+    "qr-disabled": {"ALU_DISABLE_QUICK_REDUCE": "1"},
+    "act-disabled": {"ALU_DISABLE_ACT": "1"},
+    "invariant-compat": {"ALU_PLATFORM_COMPAT_ONLY": "1", "VLLM_BATCH_INVARIANT": "1"},
+    "invariant-active": {"VLLM_BATCH_INVARIANT": "1", "ALU_FORCE": "1"},
     "gdn-disabled": {"ALU_DISABLE_GDN_DECODE": "1", "ALU_DISABLE_GDN_PREFILL": "1"},
 }
 # Comparisons are against a matched compatibility arm; master-disable is a
 # separate requested stock route, not automatically proof that host is stock.
-# No release-equivalence tolerances are invented here (C16.4).
+# Numerical limits are frozen by model_numerics.POLICY before execution.
 MAX_RESPONSE = 32 * 1024 * 1024
 
 
@@ -105,6 +113,8 @@ def read_plan(path, expected_gpus, expected_sha256=None):
         require(isinstance(arms, list) and len(arms) >= 2 and arms[:2] == ["compat", "active"]
                 and all(a in ARMS for a in arms) and len(set(arms)) == len(arms),
                 "require ordered matched compat/active arms, then distinct controls")
+        require(("invariant-compat" in arms) == ("invariant-active" in arms),
+                "batch-invariant comparison requires both arms")
     return data
 
 
@@ -223,7 +233,7 @@ def parse_completion(body, prompt):
     usage = body.get("usage", {})
     require(usage.get("prompt_tokens") == len(prompt)
             and usage.get("completion_tokens") == len(ids), "token accounting mismatch")
-    return {"token_ids": ids, "generated_logprobs": generated,
+    return {"prompt_token_ids": prompt, "token_ids": ids, "generated_logprobs": generated,
             "prompt_logprobs": chosen, "finish_reason": choice["finish_reason"]}
 
 
@@ -233,31 +243,46 @@ def payload(prompt):
             "return_token_ids": True, "add_special_tokens": False}
 
 
-def compare_pair(reference, active):
+def compare_pair(reference, active, *, strict=False):
     require(set(reference) == set(active) and bool(reference), "incomplete matched request inventory")
-    deltas = []
-    generated = []
-    divergences = []
+    ref_prompt, act_prompt, ref_generated, act_generated = [], [], [], []
+    divergences, tails, per_request = [], [], {}
     for name in sorted(reference):
         x, y = reference[name], active[name]
-        require(len(x["prompt_logprobs"]) == len(y["prompt_logprobs"]),
-                "misaligned prompt probabilities")
-        deltas.extend(abs(a-b) for a, b in zip(x["prompt_logprobs"], y["prompt_logprobs"], strict=True))
+        require(x["prompt_token_ids"] == y["prompt_token_ids"], "misaligned prompt token IDs")
+        a, b = x["prompt_logprobs"], y["prompt_logprobs"]
+        ref_prompt.extend(a); act_prompt.extend(b)
+        tails.extend(ranked_tail(a, b, x["prompt_token_ids"], name))
+        per_request[name] = {"prompt": delta_metrics(a,b)}
         if x["token_ids"] != y["token_ids"] or x["finish_reason"] != y["finish_reason"]:
             divergences.append(name)
         else:
-            generated.extend(abs(a-b) for a, b in zip(x["generated_logprobs"],
-                                                       y["generated_logprobs"], strict=True))
-    require(bool(deltas), "no comparable prompt positions")
-    def stats(values):
-        return {"count": len(values), "mean_abs": sum(values)/len(values) if values else None,
-                "max_abs": max(values) if values else None,
-                "above_0_1": sum(x > .1 for x in values),
-                "above_0_5": sum(x > .5 for x in values)}
+            a, b = x["generated_logprobs"], y["generated_logprobs"]
+            ref_generated.extend(a); act_generated.extend(b)
+            per_request[name]["generated"] = delta_metrics(a,b)
+    prompt = delta_metrics(ref_prompt, act_prompt)
+    generated = (delta_metrics(ref_generated, act_generated) if ref_generated else
+                 {"count": 0, "mean_abs": None, "max_abs": None, "p99_abs": None,
+                  "above_0_1": 0, "above_0_5": 0, "fraction_above_0_1": None})
+    gate = logprob_gate(prompt, generated, divergences, strict=strict)
+    # A pooled average can hide a short request's regression. Apply the same
+    # limits per request, without changing the historical global tail counts.
+    for name, row in per_request.items():
+        local = logprob_gate(row["prompt"], row.get("generated", {"count": 0}),
+                             [name] if name in divergences else [], strict=strict)
+        row["gate"] = local
+        if local["status"] == "failed":
+            gate["reasons"].append(name + ": " + "; ".join(local["reasons"]))
+    gate["status"] = "failed" if gate["reasons"] else "passed"
     return {"matched_requests": len(reference), "token_divergences": divergences,
-            "prompt_logprob_delta_nats": stats(deltas),
-            "generated_logprob_delta_nats_identical_histories": stats(generated),
-            "numerical_equivalence": "not-certified"}
+            "prompt_logprob_delta_nats": prompt,
+            "generated_logprob_delta_nats_identical_histories": generated,
+            "worst_prompt_positions": sorted(tails, key=lambda x: (-x["abs_delta_nats"],
+                                      x["request"], x["position"]))[:20],
+            "per_request": per_request, "gate": gate,
+            "numerical_equivalence": "bounded-logprob-gate-" + gate["status"],
+            "full_logit_equivalence": "not-tested"}
+
 
 
 def launcher_args(cell, model, directory, port):
@@ -311,7 +336,8 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
         report["managed_argv"] = serve_command(parsed, preview_env)
         report["effective_controls"] = {k: v for k, v in preview_env.items()
                                         if k.startswith("ALU_") or k in MASKS
-                                        or k.startswith("HSA_OVERRIDE_GFX_VERSION")}
+                                        or k.startswith("HSA_OVERRIDE_GFX_VERSION")
+                                        or k == "VLLM_BATCH_INVARIANT"}
         save_json(result_file, report)
         require_idle()
         port_available(port)
@@ -366,13 +392,18 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
                 # On error, kill the server in the outer finally before
                 # waiting on any outstanding sockets.
                 pool.shutdown(wait=False, cancel_futures=True)
-            report["self_token_divergences"] = [repeat for name, repeat in (
-                ("short", "warm-repeat"), ("short", "concurrent-short"),
-                ("math", "concurrent-math"), ("code", "concurrent-code"))
-                if (report["requests"][name]["token_ids"] != report["requests"][repeat]["token_ids"]
-                    or report["requests"][name]["finish_reason"] != report["requests"][repeat]["finish_reason"])]
+            repeat_pairs = (("short", "warm-repeat"), ("short", "concurrent-short"),
+                            ("math", "concurrent-math"), ("code", "concurrent-code"))
+            strict = arm in ("invariant-active", "invariant-compat")
+            report["self_comparisons"] = {
+                repeat: compare_pair({name: report["requests"][name]},
+                                     {name: report["requests"][repeat]}, strict=strict)
+                for name, repeat in repeat_pairs}
+            report["self_token_divergences"] = [name for name, value in
+                report["self_comparisons"].items() if value["token_divergences"]]
             require(proc.poll() is None, "server died during requests")
-            report["status"] = "failed" if report["self_token_divergences"] else "api-regression-passed"
+            report["status"] = ("failed" if any(value["gate"]["status"] != "passed"
+                for value in report["self_comparisons"].values()) else "api-regression-passed")
     except BaseException as exc:
         report["status"] = "failed"
         report["error"] = type(exc).__name__ + ": " + str(exc)
@@ -435,14 +466,15 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     env = worker_environment(qualification_env(), allow_override=a.allow_hsa_override)
     report = {"schema": 1, "commit": commit, "plan_sha256": a.plan_sha256,
-              "status": "running", "seed": SEED, "selected_cells": sorted(selected),
+              "status": "running", "seed": SEED, "numerical_policy": POLICY,
+              "selected_cells": sorted(selected),
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
               "wheels": {"engine": a.engine_sha256, "addon": a.addon_sha256},
               "models": {}, "cells": {c["id"]: {"status": "not-tested",
                   "arms": {arm: {"status": "not-tested"} for arm in c["arms"]}}
                   for c in plan["cells"]},
-              "unqualified": ["full logits and recurrent state", "numerical equivalence thresholds",
+              "unqualified": ["full logits and model recurrent state",
                               "actual native and host routes", "actual graph capture/replay",
                               "BF16 and alternate boards", "performance"]}
     result_file = output / "matrix.json"
@@ -533,17 +565,23 @@ def main():
                     raise
                 finally:
                     save_json(result_file, report)
+            # Batch-invariant host mode is compared only against the matched
+            # invariant reference, never against the ordinary host route.
             cell_report["comparisons"] = {arm: compare_pair(arms["compat"], value)
-                                           for arm, value in arms.items() if arm != "compat"}
+                for arm, value in arms.items() if arm not in
+                ("compat", "invariant-compat", "invariant-active")}
+            if "invariant-active" in arms:
+                cell_report["comparisons"]["invariant-active"] = compare_pair(
+                    arms["invariant-compat"], arms["invariant-active"], strict=True)
             cell_report["status"] = ("failed" if
-                any(c["token_divergences"] for c in cell_report["comparisons"].values())
+                any(c["gate"]["status"] != "passed" for c in cell_report["comparisons"].values())
                 or any(s["status"] != "api-regression-passed" for s in cell_report["arms"].values())
                 else "api-regression-passed")
             save_json(result_file, report)
         checked_checkout(commit)
         require(all(report["cells"][name]["status"] == "api-regression-passed" for name in selected),
                 "selected matrix contains failed, blocked or untested cells")
-        report["status"] = ("api-regression-passed; numerical-and-route-review-required"
+        report["status"] = ("api-and-bounded-logprob-gates-passed; full-logit-state-and-route-review-required"
                             if selected == available else
                             "selected-cells-passed; full-matrix-not-tested")
     except BaseException as exc:

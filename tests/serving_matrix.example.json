@@ -42,7 +42,17 @@
       "mbt": 8192,
       "arms": [
         "compat",
-        "active"
+        "active",
+        "logits-disabled",
+        "gemm-disabled",
+        "gdn-decode-disabled",
+        "gdn-prefill-disabled",
+        "qr-disabled",
+        "norm-disabled",
+        "act-disabled",
+        "backend-disabled",
+        "triton-pin-disabled",
+        "custom-ar-disabled"
       ]
     },
     {
@@ -62,7 +72,15 @@
         "w4a16-disabled",
         "norm-disabled",
         "gemm-disabled",
-        "gdn-disabled"
+        "gdn-disabled",
+        "logits-disabled",
+        "gdn-decode-disabled",
+        "gdn-prefill-disabled",
+        "qr-disabled",
+        "act-disabled",
+        "backend-disabled",
+        "triton-pin-disabled",
+        "custom-ar-disabled"
       ]
     },
     {
@@ -152,7 +170,9 @@
       "mbt": 8192,
       "arms": [
         "compat",
-        "active"
+        "active",
+        "invariant-compat",
+        "invariant-active"
       ]
     },
     {

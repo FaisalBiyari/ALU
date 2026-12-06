@@ -79,13 +79,31 @@ class ServingMatrixTests(unittest.TestCase):
         self.assertEqual(summary["token_divergences"], [])
         self.assertEqual(summary["prompt_logprob_delta_nats"]["max_abs"], 2.5)
         self.assertEqual(summary["prompt_logprob_delta_nats"]["above_0_5"], 1)
-        self.assertEqual(summary["numerical_equivalence"], "not-certified")
+        self.assertEqual(summary["numerical_equivalence"], "bounded-logprob-gate-failed")
+        self.assertEqual(summary["gate"]["status"], "failed")
+        self.assertEqual(summary["worst_prompt_positions"][0]["token_id"], 3)
+        self.assertEqual(summary["worst_prompt_positions"][0]["position"], 2)
+        self.assertEqual(m.compare_pair({"short": x}, {"short": x})["gate"]["status"], "passed")
         y["token_ids"] = [7, 9]
         summary = m.compare_pair({"short": x}, {"short": y})
         self.assertEqual(summary["token_divergences"], ["short"])
         self.assertEqual(summary["generated_logprob_delta_nats_identical_histories"]["count"], 0)
         with self.assertRaises(ValueError):
             m.compare_pair({"short": x}, {"different": y})
+
+    def test_invariant_exactness_and_prompt_identity(self):
+        x = m.parse_completion(self.response(), [1, 2, 3])
+        y = copy.deepcopy(x)
+        y["prompt_logprobs"][0] -= .00001
+        self.assertEqual(m.compare_pair({"short": x}, {"short": y})["gate"]["status"], "passed")
+        self.assertEqual(m.compare_pair({"short": x}, {"short": y}, strict=True)["gate"]["status"], "failed")
+        y["prompt_token_ids"][1] = 99
+        with self.assertRaisesRegex(ValueError, "misaligned prompt token IDs"):
+            m.compare_pair({"short": x}, {"short": y})
+        plan = copy.deepcopy(self.plan)
+        plan["cells"][0]["arms"].append("invariant-active")
+        with self.assertRaisesRegex(ValueError, "requires both"):
+            self.read(plan)
 
     def test_response_fails_on_nan_missing_ids_and_wrong_accounting(self):
         for key, value in (("token_ids", None), ("token_ids", [True, 8]),
