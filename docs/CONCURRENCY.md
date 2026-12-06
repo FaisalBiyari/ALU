@@ -56,6 +56,41 @@ The historical fully fused GDN v3 entry point now rejects calls because
 non-cooperative inter-workgroup spin barriers have no guaranteed residency.
 The v4/v2 recurrence and separate convolution paths remain available.
 
+## Host Custom AllReduce (C16-F05)
+
+The Correction 16 physical report observed nonfinite model logits on
+multi-GPU graph serving with the ALU-enabled host custom all-reduce, in
+two model families. Disabling that component restored inference in the
+reported bisection; native ALU QuickReduce was already off. This is a
+containment of the identified unsafe route, not a demonstrated repair of
+the host custom kernel itself.
+
+The initial platform capability is only a candidate: the final vLLM
+configuration must explicitly enforce eager execution, have no CUDA graph
+mode and no encoder graph request, and permit custom all-reduce. Before
+host communicator allocation, all TP ranks on the registered Gloo CPU
+group must agree. A rank veto disables the host custom path for all ranks;
+failed agreement aborts startup. Missing or unknown model configuration
+is not permission to enable. Unqualified TP transports cannot establish
+the startup agreement. Graph-enabled managed launchers additionally pass
+the host disable option. The safety restriction cannot be bypassed by
+ALU_FORCE, ALU_FORCE_CUSTOM_AR or ALU_QR_SERIALIZED_GRAPH.
+
+A worker initialized with the host custom route must not capture it later.
+Unexpected capture is rejected rather than changing collective routes.
+Do not change these startup controls while workers are running. The host
+setter is only used to turn the custom path off before construction; a
+negative consensus remains conservative for subsequent groups in that
+process. No vLLM source files are modified. Other host collective routes
+remain subject to host eligibility and are not independently qualified
+by this policy.
+
+This leaves eager host custom AR eligible, preserves the tuned graph
+configuration and does not change the separate QuickReduce protocol.
+Physical verification of the new engine Python wheel, including TP2/TP4
+graphs, eager control arms, actual collective routing, nonfinite counts
+and numerical equivalence, remains required. See GPU_QUALIFICATION.md.
+
 ## QuickReduce
 
 Lifecycle ABI 3 requires all ranks to agree on execution policy in addition

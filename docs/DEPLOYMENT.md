@@ -32,7 +32,7 @@ Omit both add-on arguments for engine-only. Installer requires a fresh venv with
 
 ## Qualification first, tuned serving afterward
 
-Both profiles have identical security policies. The versioned FP16/INT4 launchers default to the original tuned settings; select --profile qualification for initial testing. The generic Python launcher defaults to qualification.
+Both profiles have identical security policies. The C16-F05 containment disables the host custom all-reduce with graphs in either profile, keeping graph capture and other optimizations enabled. In eager mode the host's normal enable request is preserved subject to the platform and unanimous TP startup gate; explicit disable settings win. This does not disable independent ALU QuickReduce. The versioned FP16/INT4 launchers default to the original tuned settings; select --profile qualification for initial testing. The generic Python launcher defaults to qualification.
 
 | Setting | Qualification | Tuned |
 | --- | --- | --- |
@@ -44,7 +44,8 @@ Both profiles have identical security policies. The versioned FP16/INT4 launcher
 | Graphs | eager | FULL_DECODE_ONLY, mode 3, capture sizes 1 through 9 |
 | Block size | host default | 1024 |
 | Prefix and Mamba checkpoint caching | host defaults | original align mode, match unit 64, retention 1024 |
-| Chunked prefill / custom all-reduce request | host defaults | enabled |
+| Chunked prefill | host defaults | enabled |
+| Host custom all-reduce | candidate in explicit eager mode | disabled with graphs; candidate in explicit eager mode |
 | Tool/reasoning parsers | host defaults | qwen3_coder / qwen3 |
 
 Both versioned Qwen FP16 and INT4 launchers include `--language-model-only` and `--skip-mm-profiling` in either profile, preventing unnecessary multimodal encoder profiling for VLM-wrapped text checkpoints. The generic Python qualification command accepts these two explicit flags without enabling them for unrelated models. The tuned profile retains those flags, generation config, preserve-thinking, request metrics, usage details and ROCm tuning defaults. INT4 uses GPTQ. Existing VENV, MODEL, TP, GU, PORT, GMU, MAX_LEN, MAX_SEQS, MBT and SMN overrides work; explicit CLI options override them. HSA override and ALU force/disable policies are preserved; set HSA_OVERRIDE_GFX_VERSION=10.3.0 explicitly on operator-qualified compatible cards. GPU masks are inherited unless explicitly selected; conflicting masks are rejected.

@@ -103,6 +103,38 @@ Reset the disposable worker and discard live graph/IPC/model state before
 attempting diagnostics in a new run. A killed process group is not proof
 of driver/IPC cleanup. Do not relax tolerances or silently skip failed cases.
 
+## C16-F05 targeted requalification
+
+The host custom all-reduce graph route is withheld after the physical
+report localized TP>=2 graph NaNs to that route. Build and install the
+corrected engine wheel in a disposable venv; the previously verified
+wheel has different Python sources and cannot prove the repair. No
+manual CUSTOM_AR-disable workaround should be needed for the primary
+graph tests. Preserve the prior report and evidence.
+
+Compare the same prompts, models, settings and reference arms as the
+original failure. Required retests include Qwen FP16 and GPTQ INT4 TP4
+tuned FULL_DECODE_ONLY, Qwen INT4 TP2 qualification graphs, and Mistral
+FP16 TP2 graphs. Check actual graph capture and replay, finite logits
+and logprobs, successful requests, token-level equivalence on identical
+positions, and effective collective routes on every rank. Confirm no
+host custom AR, AITER custom AR or host custom QR communicator was
+initialized in the graph case. Keep ordinary ALU QuickReduce off in
+these graph tests, then independently recheck its explicit serialized
+graph contract. Compare TP1 graph controls and FP16/INT4 TP2/TP4 eager
+arms; verify the eligible eager custom AR request is preserved rather
+than merely observing a passing host fallback. Repeat graph launch with
+force flags and eager startup with one rank vetoing CUSTOM_AR in a
+disposable group. The latter must use uniform fallback or fail startup,
+never hang or submit divergent collectives. If the stack cannot provide
+rank-specific controls without changing host code, report that case
+blocked and preserve the CPU consensus evidence. No profiling or global
+synchronization workaround may substitute for the primary test.
+
+A clean graph-policy result does not resolve the independent backward
+failure, Qwen logprob tails or BF16 host limitation. Treat all of those
+as separate acceptance items.
+
 ## Full vLLM serving acceptance (additional physical tests)
 
 The native runner does NOT start vLLM or prove model-level equivalence,

@@ -31,8 +31,12 @@ PART is one of BACKEND, QUICK_REDUCE, CUSTOM_AR, TRITON_PIN, NORM, ACT,
 GDN_DECODE, GDN_PREFILL, GEMM, W4A16. GEMM includes the add-on's logits
 optimization; GDN_DECODE/PREFILL controls are shared across engine and add-on.
 Disabling BACKEND does not disable independent GDN or GEMM components.
-Disabling CUSTOM_AR disables ALU's opt-in, not necessarily the host's own
-stock all-reduce implementation. An explicit vLLM backend selection still
+When ALUPlatform is active, disabling CUSTOM_AR forbids initialization of
+the host custom all-reduce on the TP group; ordinary host fallback remains.
+The initial capability report is only eligibility. C16-F05 requires explicit
+eager execution and unanimous startup agreement before custom AR can run.
+Neither force nor the independent QR graph opt-in waives this safety gate.
+When ALU is entirely inactive, the host retains its own policy. An explicit vLLM backend selection still
 takes precedence over ALU's default selection.
 
 The boolean convention is unchanged from the original engine policy:

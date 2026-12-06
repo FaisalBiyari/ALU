@@ -289,6 +289,13 @@ def serve_command(args, env):
         argv.extend(["--quantization", "gptq"])
     if not graphs:
         argv.append("--enforce-eager")
+    # C16-F05: keep graph capture enabled, but explicitly disable the
+    # host custom collective in every managed graph launch (all profiles).
+    # Eager uses the host's default enable request, subject to ALU's
+    # config/worker safety gate. Respect explicit operator disable controls.
+    if graphs or any(env.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
+                     for name in ("ALU_DISABLE_CUSTOM_AR", "ALU_PLATFORM_COMPAT_ONLY")):
+        argv.append("--disable-custom-all-reduce")
     # Qwen launchers explicitly opt into text-only operation in both profiles.
     # Keep generic qualification usable for other models without forcing it.
     if tuned or args.language_model_only:
@@ -296,7 +303,7 @@ def serve_command(args, env):
     if tuned or args.skip_mm_profiling:
         argv.append("--skip-mm-profiling")
     if tuned:
-        argv.extend(["--enable-custom-all-reduce", "--block-size", "1024", "--enable-prefix-caching",
+        argv.extend(["--block-size", "1024", "--enable-prefix-caching",
                      "--mamba-cache-mode", "align", "--prefix-match-unit", "64",
                      "--prefix-cache-retention-interval", "1024",
                      "--enable-mamba-shared-prefix-checkpoint",

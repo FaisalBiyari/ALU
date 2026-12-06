@@ -108,11 +108,10 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
 
     @classmethod
     def use_custom_allreduce(cls):
-        cap = resolve_capability()
-        if cap["CUSTOM_AR"]["enabled"]:
-            _logger.info("ALU platform: custom all-reduce enabled on gfx1030.")
-            return True
-        return super().use_custom_allreduce()
+        # ParallelConfig queries this *before* the final model/compilation
+        # config exists. This is candidate capability, not authorization.
+        # Do not delegate a disabled ALU part to an enabling host default.
+        return bool(resolve_capability()["CUSTOM_AR"]["enabled"])
 
     @classmethod
     def check_and_update_config(cls, vllm_config):
@@ -123,4 +122,18 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
             if "VLLM_TRITON_FORCE_FIRST_CONFIG" not in os.environ:
                 os.environ["VLLM_TRITON_FORCE_FIRST_CONFIG"] = "1"
                 _logger.info("ALU platform: host first-config tuning requested.")
-        return super().check_and_update_config(vllm_config)
+        # vLLM's Worker consumes parallel_config.disable_custom_all_reduce
+        # before constructing host communicators. Make the decision here,
+        # after the host has resolved its configuration, not during capture.
+        result = super().check_and_update_config(vllm_config)
+        from alu_attn.custom_ar_policy import enforce_config
+        from vllm import envs
+        reason = enforce_config(
+            vllm_config, enabled=cap["CUSTOM_AR"]["enabled"],
+            batch_invariant=bool(getattr(envs, "VLLM_BATCH_INVARIANT", False)),
+        )
+        if reason is None:
+            _logger.info("ALU platform: host custom AR eligible for explicit eager serving (subject to worker consensus).")
+        else:
+            _logger.info("ALU platform: host custom AR OFF: %s", reason)
+        return result

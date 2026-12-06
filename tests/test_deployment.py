@@ -78,7 +78,7 @@ class DeploymentTests(unittest.TestCase):
                     '--generation-config': 'auto', '--served-model-name': 'qwen3.8-27b'}
         for flag, value in expected.items():
             self.assertEqual(cmd[cmd.index(flag) + 1], value, flag)
-        for flag in ('--enable-custom-all-reduce', '--enable-prefix-caching',
+        for flag in ('--disable-custom-all-reduce', '--enable-prefix-caching',
                      '--enable-mamba-shared-prefix-checkpoint', '--enable-chunked-prefill',
                      '--skip-mm-profiling', '--language-model-only', '--enable-auto-tool-choice',
                      '--enable-per-request-metrics', '--enable-force-include-usage',
@@ -109,6 +109,33 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(env['ALU_DISABLE_ACT'], '1')
         self.assertEqual(env['HSA_OVERRIDE_GFX_VERSION'], '10.3.0')
         self.assertEqual(env['OMP_NUM_THREADS'], '16')
+
+    def test_custom_ar_graph_guard_all_profiles_and_force(self):
+        for profile in ("qualification", "tuned"):
+            for tp in ("1", "2", "4", "8"):
+                for quant in ((), ("--int4",)):
+                    with self.subTest(profile=profile, tp=tp, quant=quant):
+                        cmd, env = self.command("--profile", profile, "--graphs", "--tp", tp, *quant,
+                            env={"ALU_FORCE": "1", "ALU_FORCE_CUSTOM_AR": "1",
+                                 "ALU_QR_SERIALIZED_GRAPH": "1", "ALU_DISABLE_CUSTOM_AR": "0"})
+                        self.assertEqual(cmd.count("--disable-custom-all-reduce"), 1)
+                        self.assertNotIn("--enable-custom-all-reduce", cmd)
+                        self.assertNotIn("--enforce-eager", cmd)
+                        self.assertEqual(env["ALU_QR_SERIALIZED_GRAPH"], "1")
+                        self.assertEqual(env["ALU_FORCE_CUSTOM_AR"], "1")
+
+    def test_custom_ar_eager_preserves_candidate_and_explicit_disables(self):
+        for profile in ("qualification", "tuned"):
+            cmd, _ = self.command("--profile", profile, "--no-graphs")
+            self.assertIn("--enforce-eager", cmd)
+            self.assertNotIn("--disable-custom-all-reduce", cmd)
+            self.assertNotIn("--enable-custom-all-reduce", cmd)
+            for var in ("ALU_DISABLE_CUSTOM_AR", "ALU_PLATFORM_COMPAT_ONLY"):
+                for value in ("1", " YES ", "off"):
+                    with self.subTest(profile=profile, var=var, value=value):
+                        cmd, _ = self.command("--profile", profile, "--no-graphs",
+                                              env={var: value, "ALU_FORCE_CUSTOM_AR": "1"})
+                        self.assertEqual("--disable-custom-all-reduce" in cmd, value != "off")
 
     def test_remote_bind_requires_both_controls(self):
         keyfile = self.root / 'key'
