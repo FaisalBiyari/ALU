@@ -53,6 +53,22 @@ class NumericalPolicyTests(unittest.TestCase):
         self.assertNotEqual(ref[0].item(), rounded[0].item())
         self.assertTrue(torch.isinf(rounded[1]))
 
+    def test_bf16_normal_range_encodings(self):
+        # Exhaust the BF16 bit space on CPU. This checks the numeric
+        # boundary constants; GPU tests exercise the actual native guard.
+        bits = torch.arange(65536, dtype=torch.int32).to(torch.int16)
+        magnitude = bits.bitwise_and(0x7fff)
+        admitted = magnitude.eq(0) | (magnitude.ge(0x3880) & magnitude.le(0x477f))
+        values = bits.view(torch.bfloat16).float().abs()
+        expected = values.eq(0) | (values.ge(2.**-14) & values.le(65504.))
+        self.assertTrue(torch.equal(admitted, expected))
+        self.assertTrue(admitted[0].item())
+        self.assertTrue(admitted[0x8000].item())
+        self.assertFalse(admitted[1].item())
+        self.assertFalse(admitted[0x8001].item())
+        self.assertFalse(admitted[0x7f80].item())
+        self.assertFalse(admitted[0x7fc0].item())
+
     def test_bf16_compatibility_sentinel_declines_even_with_opt_in(self):
         from alu_attn.torch_op import _eligible
         with FakeTensorMode(), patch.dict(os.environ, {

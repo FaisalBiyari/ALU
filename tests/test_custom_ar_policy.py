@@ -134,6 +134,10 @@ class HostBoundaryTests(unittest.TestCase):
 
         class HostPlatform:
             @classmethod
+            def get_attn_backend_cls(cls, selected_backend, config, num_heads=None):
+                return "host-attention"
+
+            @classmethod
             def use_custom_allreduce(cls):
                 return True  # disabled ALU path must not inherit this True
             @classmethod
@@ -199,6 +203,18 @@ class HostBoundaryTests(unittest.TestCase):
         self.cap["CUSTOM_AR"]["enabled"] = False
         self.assertFalse(cls.use_custom_allreduce())
         self.assertEqual(cls.check_and_update_config(config()), "host-result")
+
+    def test_bf16_attention_selector_delegates_even_with_opt_in(self):
+        self.cap["BACKEND"] = {"enabled": True}
+        self.torch.float16 = "torch.float16"
+        self.torch.float32 = "torch.float32"
+        self.torch.bfloat16 = "torch.bfloat16"
+        with patch.dict(os.environ, {"ALU_FORCE": "1", "ALU_ALLOW_BF16_FP16_ATTENTION": "1"}):
+            cls = self.platform.ALUPlatform
+            for dtype, cache in (("torch.bfloat16", "auto"), ("torch.float16", "bfloat16")):
+                selector = NS(dtype=dtype, kv_cache_dtype=cache, head_size=128)
+                self.assertEqual(cls.get_attn_backend_cls(None, selector), "host-attention")
+                self.assertEqual(cls.get_attn_backend_cls(NS(name="CUSTOM"), selector), "host-attention")
 
     def test_bf16_host_config_does_not_set_first_config_tuning(self):
         self.cap["TRITON_PIN"]["enabled"] = True

@@ -103,14 +103,15 @@ def worker(config_path, result_path):
     cfg = json.loads(Path(config_path).read_text())
     prompts = validate_prompts(cfg["prompts"], cfg["cell"]["max_len"])
     model, cell, arm = cfg["model"], cfg["cell"], cfg["arm"]
-    from vllm import LLM, SamplingParams
-    from vllm.inputs import TokensPrompt
+    # Set startup policy before importing the host or loading plugins.
     # Explicit bounded eager diagnostic; same precision and TP as the
     # approved serving cell. Do not claim tuned/graph equivalence here.
     dtype = cell.get("dtype", "float16")
     if dtype == "bfloat16":
         os.environ.update(ALU_ALLOW_BF16_FP16_ATTENTION="0", ALU_DISABLE_TRITON_PIN="1",
                           VLLM_TRITON_FORCE_FIRST_CONFIG="0")
+    from vllm import LLM, SamplingParams
+    from vllm.inputs import TokensPrompt
     kwargs = dict(model=model["path"], load_format="safetensors",
                   trust_remote_code=False, dtype=dtype, kv_cache_dtype="auto" if dtype == "bfloat16" else "float16",
                   tensor_parallel_size=cell["tp"], gpu_memory_utilization=cell["gmu"],

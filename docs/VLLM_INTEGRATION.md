@@ -102,3 +102,13 @@ FP16/BF16, GPTQ, TP2/4/8, eager/graph execution, batch-invariant operation and
 GDN state-update equivalence; measure performance relative to compatibility-only
 host execution. No actual vLLM 0.34.0/ROCm runtime qualification is claimed
 by the CPU integration tests.
+
+### BF16 boundary (C16.5)
+
+The direct bounded eager BF16 forward diagnostic is not a vLLM backend opt-in.
+BF16 query or cache selects/delegates to the host regardless of the narrowing
+flag. A resolved BF16 model also vetoes ALU's host custom AR authorization and
+first-config tuning request; QuickReduce rejects BF16. Use explicit managed
+BF16 qualification only, with actual dtype and route evidence, not a silent
+FP16 cast. The reported Mistral D=128 Triton LDS failure remains a host-stack
+qualification blocker until reproduced and repaired in the target stack.

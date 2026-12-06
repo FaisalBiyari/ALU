@@ -151,7 +151,8 @@ def main():
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
               "wheels": {}, "steps": {name: {"status": "not-tested"} for name in plan}, "unqualified": [
                   "full vLLM serving, model logits and state equivalence",
-                  "native BF16 narrowing outside bounded inputs",
+                  "native BF16 backward, paged/cache decode and unbounded narrowing",
+                  "BF16 host serving and actual resolved dtype/route evidence",
                   "legacy fused GDN convolution path",
                   "host TP8/BF16 collectives",
                   "cross-device graph/concurrency and external installation"]}

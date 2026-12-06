@@ -342,6 +342,12 @@ def bf16_policy(e):
                 args=[q.clone(),k.clone(),v.clone()]
                 args[pos][0,0,0,0]=value
                 e.rejects(f"BF16/{name}/reject/{value}", lambda: dense(*args), "finite FP16 normal range")
+        # Write the smallest BF16 subnormal as raw bits, so conversion
+        # cannot flush it to zero before the native range check sees it.
+        for bits in (1, -32767):
+            bad=q.clone()
+            bad.view(torch.int16)[0,0,0,0]=bits
+            e.rejects(f"BF16/raw-subnormal/{bits}",lambda: dense(bad,k,v),"finite FP16 normal range")
         e.rejects("BF16/dropout",lambda: dense(dropout=.1),"does not support dropout")
         # Varlen uses the identical native range boundary. Exercise one
         # independent bounded reference and one extreme value refusal.

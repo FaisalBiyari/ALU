@@ -27,7 +27,9 @@ each value zero or with absolute magnitude in [2^-14, 65504]. A BF16
 operand within that normal FP16 interval is representable, but that alone
 does not prove the attention result is numerically equivalent. Nonzero
 FP16 subnormals are rejected rather than assuming denormal handling.
-The native preflight performs current-stream tensor checks and host reads
+The native preflight checks original BF16 magnitude bits (not converted
+floating-point values) so even BF16 subnormals cannot evade the range gate
+through flush-to-zero. It uses current-stream tensor checks and host reads
 before any ALU computation. It is intentionally not a capture-safe or
 production performance path. FP16/FP32 skip these checks.
 Native BF16 cache decode/append and backward are withheld even with opt-in:

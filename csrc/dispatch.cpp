@@ -106,10 +106,13 @@ static void check_bf16_forward(const torch::Tensor& q, const torch::Tensor& k,
     require_eager_attention(q, "ALU bounded BF16 forward requires eager execution");
     TORCH_CHECK(dropout==0.0, "ALU bounded BF16 forward does not support dropout");
     for (const auto& t : {q,k,v}) {
-        const auto m = t.to(torch::kFloat32).abs();
-        const auto valid = torch::logical_and(m.le(65504.0),
-                          torch::logical_or(m.eq(0.0), m.ge(0x1p-14)));
-        // NaN and +/-Inf also fail the ordered comparisons.
+        // Inspect the original BF16 bits, not converted FP32 values:
+        // a floating-point conversion may flush BF16 subnormals to zero.
+        // 0x3880 = 2^-14; 0x477f = 65280 (largest BF16 <= 65504).
+        // Magnitude bits above that include all Inf/NaN encodings.
+        const auto m = torch::bitwise_and(t.view(torch::kShort), 0x7fff);
+        const auto valid = torch::logical_or(m.eq(0),
+                           torch::logical_and(m.ge(0x3880), m.le(0x477f)));
         TORCH_CHECK(valid.all().item<bool>(),
                     "ALU BF16 operand outside finite FP16 normal range (or zero); "
                     "use a BF16-capable host attention implementation");
