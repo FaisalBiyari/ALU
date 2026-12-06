@@ -102,8 +102,9 @@ recorded finite numerical assertion mismatch in an isolated native case may
 continue, after the entire process group exits and the KFD process inventory
 is idle. All failed cases still fail the overall run; unstarted cases are
 explicitly recorded. A timeout, nonfinite result, contract failure, lost rank,
-missing evidence or uncertain cleanup stops the run. The KFD check is a
-conservative idle test, not proof of GPU/IPC health; do not continue after an
+missing evidence or uncertain cleanup stops the run. A per-case deadline defaults to 600 seconds; use an explicit reviewed
+`--case-timeout 900` (allowed range 60..1800 seconds) if the target needs it.
+The KFD check is a conservative idle test, not proof of GPU/IPC health; do not continue after an
 asynchronous HIP fault or trap.
 Reset the disposable worker and discard live graph/IPC/model state before
 attempting diagnostics in a new run. A killed process group is not proof
@@ -296,7 +297,7 @@ The matrix uses the managed launcher for FP16 and GPTQ, including the
 existing tuned Qwen arguments and graph custom-AR restriction. Every arm
 gets a fresh process group, owner-only random key, loopback port and caches.
 It tests missing/wrong keys on protected inference and model routes, correct
-authentication, deterministic greedy completions, exact output token IDs,
+authentication, unauthenticated health, deterministic greedy completions, exact output token IDs,
 prompt-token logprobs, warm repeats and three concurrent requests. It uses
 identical tokenized prompts in each matched arm, truncating to the explicit
 context budget and recording lengths. It stops on startup, request or teardown

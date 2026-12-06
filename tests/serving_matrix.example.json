@@ -213,10 +213,10 @@
       "arms": [
         "compat",
         "active",
-        "master-disabled",
         "backend-disabled",
         "triton-pin-disabled",
-        "custom-ar-disabled"
+        "custom-ar-disabled",
+        "master-disabled"
       ]
     }
   ]

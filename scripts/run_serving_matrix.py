@@ -64,7 +64,7 @@ def read_plan(path, expected_gpus, expected_sha256=None):
         require(hashlib.sha256(raw).hexdigest() == expected_sha256, "sealed plan SHA-256 mismatch")
     data = json.loads(raw)
     require(isinstance(data, dict) and set(data) == {"schema", "models", "cells"}
-            and data["schema"] == 1, "invalid matrix plan")
+            and type(data["schema"]) is int and data["schema"] == 1, "invalid matrix plan")
     require(isinstance(data["models"], dict) and data["models"], "missing models")
     for name, model in data["models"].items():
         require(re.fullmatch(r"[a-zA-Z0-9_-]+", name) and isinstance(model, dict)
@@ -278,6 +278,10 @@ def launcher_args(cell, model, directory, port):
 def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, request_timeout):
     directory.mkdir(mode=0o700)
     local = private_caches(dict(env, **ARMS[arm]), directory)
+    # The native qualification environment pins OMP to 1. Do not carry
+    # that test setting into the tuned managed launcher (default 8).
+    if cell["profile"] == "tuned":
+        local.pop("OMP_NUM_THREADS", None)
     key = secrets.token_urlsafe(48)
     key_file = directory / "api-key"
     with key_file.open("x", encoding="ascii") as stream:
@@ -316,6 +320,9 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
                                     stderr=subprocess.STDOUT, start_new_session=True)
             wait_ready(proc, port, key, time.monotonic() + startup_timeout)
             report["startup"] = "passed"
+            report["authentication"]["health-without-key"] = request(port, "/health", timeout=request_timeout)[0]
+            require(report["authentication"]["health-without-key"] == 200,
+                    "unexpected unauthenticated health response")
             report["startup_seconds"] = round(time.monotonic() - started, 3)
             # Authenticate every arm; never serialize the API key itself.
             for label, supplied in (("missing", None), ("wrong", "not-the-key"), ("correct", key)):
@@ -333,7 +340,14 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
                 begin = time.monotonic()
                 status, body = request(port, "/v1/completions", key=key, payload=payload(prompt),
                                        timeout=request_timeout)
-                require(status == 200, "completion returned HTTP " + str(status))
+                if status != 200:
+                    # Retain the bounded error reason (e.g. sampler NaN) in
+                    # the private report, without serializing credentials.
+                    message = body.get("error", body) if isinstance(body, dict) else body
+                    if isinstance(message, dict):
+                        message = message.get("message", message.get("type", "unspecified error"))
+                    detail = str(message).replace(key, "[REDACTED]")[:2048]
+                    raise ValueError(f"completion returned HTTP {status}: {detail}")
                 result = parse_completion(body, prompt)
                 result["elapsed_seconds"] = round(time.monotonic() - begin, 3)
                 return result

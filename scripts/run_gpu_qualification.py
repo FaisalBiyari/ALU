@@ -117,6 +117,8 @@ def main():
     p.add_argument("--qr-tp", type=int, choices=(2, 4), action="append", default=[])
     p.add_argument("--qr-serialized-graph", action="store_true",
                    help="also qualify explicitly serialized QuickReduce graph replay")
+    p.add_argument("--case-timeout", type=int, default=600,
+                   help="per-native-case deadline in seconds (60..1800)")
     p.add_argument("--keep-going", action="store_true",
                    help="continue only after recorded finite numerical mismatch and clean idle check")
     a = p.parse_args()
@@ -124,6 +126,7 @@ def main():
     commit = checked_checkout(a.commit)
     require(os.getenv("ALU_CI_ISOLATED_RUNNER") == "1", "explicit isolated-worker opt-in required")
     require(1 <= a.expected_gpus <= 8, "reserve 1..8 visible GPUs")
+    require(60 <= a.case_timeout <= 1800, "case timeout must be in 60..1800 seconds")
     require(len(set(a.qr_tp)) == len(a.qr_tp) and all(tp <= a.expected_gpus for tp in a.qr_tp),
             "invalid requested QuickReduce clique sizes")
     require(not a.qr_serialized_graph or bool(a.qr_tp), "graph opt-in requires --qr-tp")
@@ -141,6 +144,7 @@ def main():
              for graph in (("0", "1") if a.qr_serialized_graph else ("0",))]
     report = {"schema": 2, "commit": commit, "status": "running", "keep_going": a.keep_going,
               "expected_gpus": a.expected_gpus, "qr_tp": sorted(a.qr_tp),
+              "case_timeout_seconds": a.case_timeout,
               "qr_serialized_graph_requested": a.qr_serialized_graph,
               "python": sys.version.split()[0],
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
@@ -237,7 +241,7 @@ def main():
                 evidence = output / (name + ".json")
                 run_step(name, py("tests/gpu_correctness.py", "--case", case,
                                   "--device", device, "--report", evidence),
-                         numeric_case=(evidence, case, device),
+                         timeout=a.case_timeout, numeric_case=(evidence, case, device),
                          validator=lambda: {"evidence": evidence.name,
                              **validate_evidence(evidence, case, device)})
         # Re-run the eight Correction 15 regression tests in addition to the
