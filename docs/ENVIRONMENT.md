@@ -132,10 +132,13 @@ available to direct developer APIs. See [deployment](DEPLOYMENT.md) for the
 qualification and tuned profiles, network opt-in and cache rules.
 
 
-The separate C16.5.1 experimental host build reads
-`ALU_EXPERIMENTAL_BF16_LDS=1` and `ALU_CI_ISOLATED_RUNNER=1` at module
-startup. Managed serving discards inherited experiment requests and enables
-this only through explicit --experimental-bf16-lds, isolated BF16
-qualification, loopback and fresh caches. Master disable and host batch
-invariance veto it. Compatibility-only is permitted as a matched host
-reference. This is not native ALU BF16 acceleration.
+The separate C16.5.1 LDS-compatible host build reads
+`ALU_LDS_DTYPE=float16` or `ALU_LDS_DTYPE=bfloat16` together with
+`ALU_CI_ISOLATED_RUNNER=1` at module startup. Managed serving clears
+inherited LDS requests and accepts only explicit --lds-fp16 or
+--lds-bf16 with matching --dtype, isolated local unquantized
+qualification, loopback and fresh caches. It selects host TRITON_ATTN,
+not ALU's native attention, and disables first-config tuning for these
+runs. Master disable and host batch invariance veto LDS activation.
+Compatibility-only is permitted as the matched host reference.
+Normal FP16 production defaults are unchanged.

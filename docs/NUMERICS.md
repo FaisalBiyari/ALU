@@ -142,21 +142,28 @@ for an unqualified host kernel. Separate BF16 model/stack qualification
 is required; the native policy marker requires a fresh engine rebuild.
 
 
-## Correction 16.5.1: LDS-aware host BF16 candidate
+## Correction 16.5.1: precision-specific LDS host compatibility
+
+RDNA2 gfx1030 has native FP16 arithmetic for ALU's production kernels;
+BF16 matrix arithmetic requires emulation. FP16 remains the default.
+The operator reports approximately 2 tokens/s BF16 decode on the local
+stack, not a general performance guarantee. Smaller LDS allocations
+cannot remove BF16 emulation costs.
 
 Gemma 4's D512 native forward uses K/V LDS reuse and one full-dimension
-softmax (50 KiB static pool); the BF16 variant still uses FP16 narrowing.
-Do not reuse that variant as genuine BF16 support. The separate experimental
-host build caps prefill and decode KV tiles at 16 and sets num_stages=1
-after host tuning. The split-K reducer receives the same decode tile.
-The host attention math, query tile, segment count, mask and cache layout
-are unchanged. It requires exact reported gfx1030 with 64 KiB per-block
-shared memory, BF16 Q/K/V/output, unquantized cache, D128/256/512,
-BLOCK_M=16, GQA<=16, no tensor descriptors/quantized output/invariance,
-and explicit isolated startup opt-in. Master disable wins; compatibility
-mode can be used for the matched candidate host reference. Force does not
-waive this gate. Other configurations retain the host tile policy.
-Smaller tiles may reduce compiler LDS usage but are not proof of it.
-The raw F06 failing kernel has not been identified from the available
-report. If it differs from unified_attention this candidate does not
-repair it. C16.5 native BF16 safety boundaries remain unchanged.
+softmax (50 KiB static pool); its old BF16 variant uses FP16 narrowing.
+The separate host variant caps both prefill and decode KV tiles at 16
+and sets num_stages=1 after host tuning. The split-K reducer receives
+the same decode tile. Host arithmetic, query tile, segment count,
+mask and cache layout are unchanged. --lds-fp16 requires FP16 Q/K/V/out;
+--lds-bf16 requires BF16 Q/K/V/out. Neither changes precision. Both
+require reported gfx1030 with 64 KiB per-block shared memory,
+unquantized KV, D128/256/512, BLOCK_M=16, GQA<=16, no tensor descriptors
+or quantized output, no batch invariance and explicit isolated startup
+opt-in. Master disable wins. Compatibility-only can be the matched
+host reference. Force does not waive the gate. Normal FP16 production
+and native attention remain unchanged when the option is absent.
+Smaller tiles may reduce compiled LDS but do not establish actual
+resource usage. The exact F06 failing kernel is not yet identified.
+If it differs from unified_attention, this policy does not repair it.
+C16.5 native BF16 boundaries are unchanged.

@@ -235,7 +235,7 @@ independent installation and final privacy/licensing review remain release
 gates. See [NUMERICS.md](NUMERICS.md) and [CI.md](CI.md).
 
 
-## Correction 16.5.1: separate experimental BF16 LDS host build
+## Correction 16.5.1: separate LDS-compatible host build
 
 The reviewed vLLM v0.34.0 commit is
 `62d4bc3c7e33b1b6c906e233e6af2d3506c482ca`, with unified-attention
@@ -245,17 +245,22 @@ Build from a trusted local copy of that tag in a fresh build venv:
 ```bash
 "$BUILD_VENV/bin/python" -I scripts/build_vllm_host.py \
   --source "$VLLM_SOURCE" --commit 62d4bc3c7e33b1b6c906e233e6af2d3506c482ca \
-  --gpu-arch gfx1030 --experimental-bf16-lds \
+  --gpu-arch gfx1030 --lds-fp16 \
   --output-dir "$NEW_PRIVATE_HOST_WHEEL_DIR"
 ```
 
-The existing dependency-lock requirements apply. This mode refuses source
-drift, an existing output directory and --install. The disposable source
-clone receives only two inserted policy blocks in the exact approved
-upstream module; upstream copyright/license notices remain intact. Inspect
-the resulting wheel and vllm-bf16-lds-build.json, record the wheel SHA-256,
-and install without dependency resolution into a separate disposable host
-qualification venv using trusted local wheel staging. Never replace the
-baseline host wheel or production environment. The upstream package version
-is unchanged: distinguish the private variant by its wheel digest and build
-evidence. No experimental host wheel is published by ALU.
+Either --lds-fp16 or --lds-bf16 produces the same precision-selectable
+host source variant; the selected build option is recorded in the build
+report. The runtime option is separate and must match --dtype. No
+option enables itself by default. The existing dependency-lock
+requirements apply. This mode refuses source drift, an existing output
+directory and --install. The disposable clone receives only two inserted
+policy blocks in the approved upstream module; its license and copyright
+notices remain intact. Inspect the wheel and vllm-lds-build.json, record
+its SHA-256, and install without dependency resolution into a separate
+disposable host qualification venv using trusted local wheel staging.
+Do not replace the baseline wheel or production environment. Distinguish
+the private variant by its digest and build evidence; the upstream
+package version is unchanged. The previous BF16-only LDS host build is
+not accepted by the revised verification policy. No LDS host wheel is
+published by ALU.

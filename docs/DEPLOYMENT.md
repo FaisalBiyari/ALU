@@ -92,3 +92,13 @@ are rejected. This is an isolated host compatibility diagnostic, not a
 supported production BF16 acceleration claim. Verify actual worker dtypes
 and route evidence. All FP16/INT4 defaults, security and tuned args remain
 unchanged. See GPU_QUALIFICATION.md for F06 reproduction.
+
+## LDS compatibility options (Correction 16.5.1)
+
+FP16 remains the default production dtype on gfx1030. The separate LDS
+host wheel supports --lds-fp16 with --dtype float16 and --lds-bf16 with
+--dtype bfloat16. These are mutually exclusive, local qualification-only
+options; see BUILD.md and GPU_QUALIFICATION.md. Both explicitly select
+host TRITON_ATTN rather than native ALU attention, cap eligible KV tiles
+at 16, and use one pipeline stage. Neither changes dtype. Without either
+option, existing tuned and qualification command defaults remain unchanged.

@@ -458,47 +458,57 @@ A host stack/tile repair may be evaluated later as a distinct qualification
 configuration; it is not part of this correction.
 
 
-## Correction 16.5.1: LDS-aware BF16 host qualification
+## Correction 16.5.1: precision-specific LDS host qualification
 
-First recover the original F06 raw traceback, failing kernel, device
-properties and compiler metadata. The report establishes the 81920/65536
-resource error, not the precise failing source location. The reviewed host
-unified-attention function selects both 2D and split-K tile sizes. The
-candidate caps both at 16 and sets num_stages=1, without changing BF16
-operands or the attention kernel arithmetic. The reducer uses the same
-decode tile. See BUILD.md for the pinned, separate experimental host build.
-If the trace identifies another kernel, stop and investigate it separately.
-Do not globally hook Triton or edit installed host files.
+Prefer FP16 on gfx1030: native FP16 arithmetic is the production path;
+BF16 matrix arithmetic is emulated on this hardware. Approximately
+2 tokens/s BF16 decode has been observed by the operator on the local
+stack; this is not a portable benchmark or guaranteed rate. LDS tiling
+addresses resource usage, not BF16 emulation overhead.
+
+Recover the original F06 traceback, failing kernel, device properties
+and compiler metadata. The prior report establishes the 81920/65536
+resource error, not the exact source location. The reviewed unified
+attention function selects both 2D and split-K tiles. The LDS host
+variant caps both at 16 and sets num_stages=1 without changing operand
+precision or the attention kernel arithmetic. The reducer uses the
+same decode tile. See BUILD.md for the pinned host build. If the trace
+identifies another kernel, investigate it separately. No global Triton
+hook or installed host edits are used.
 
 Install matching corrected ALU wheels in the separate host qualification
-venv. Use the existing serving matrix command with these additional options
-(select only BF16 cells):
-```bash
---cell S05 --cell S06 --experimental-bf16-lds \
---host-wheel "$EXPERIMENTAL_HOST_WHEEL" --host-wheel-sha256 "$HOST_SHA256"
-```
-Both active and compatibility arms use the same explicitly verified host
-variant; the latter is NOT unmodified stock. The runner requires a
-launch-policy marker (device, head width, 2D/3D, tile, stages) and verifies
-installed host package files against the trusted wheel. Marker evidence is
-not measured compiler resource usage or proof of all-rank dispatch. Inspect
-every rank, actual dtype/cache/backend, graph replay and compiled LDS bytes.
-Use the original unmodified host in a separate baseline with --host-wheel
-and --host-wheel-sha256, without --experimental-bf16-lds. Use independent
-environments and reset after failed startup; no in-process retry. Preserve
-failed logs; never infer success from matching failures.
+venv. Use the existing serving matrix command with additional options
+such as:
 
-Repeat BF16 full-logit qualification with --experimental-bf16-lds and
-the same host wheel arguments, using S05 eager. Add Gemma 4 31B's local
-snapshot in a sealed private plan, with FP16 baseline and BF16
-qualification cells, TP as supported by memory/head layout, text-only
-where appropriate. Verify D256 sliding-window and D512 full-attention
-routes and existing FP16 Gemma implementation separately. Also compare
-BF16 unquantized host paged attention against a dense FP64 oracle on
-small ragged/GQA cases (prefill, single/multi-token split-K and 2D decode,
-block/tile boundaries, partial final pages and sliding windows). Include
-values outside FP16 range chosen so the true scores/output remain finite.
-Record actual compiled kernel LDS and the exact context of each case.
-No thresholds are loosened. A successful candidate test qualifies only
-the bounded tested configuration under that host variant, not native
-BF16 backward/decode, arbitrary context or general hardware support.
+```bash
+--cell S08e --cell S08g --lds-fp16 \
+--host-wheel "$LDS_HOST_WHEEL" --host-wheel-sha256 "$HOST_SHA256"
+```
+
+These options require explicitly selected unquantized qualification cells
+with exactly the matched compat/active arms. If necessary, create a sealed
+private plan with only those arms for the selected FP16 cells.
+For the BF16 compatibility check use S05/S06 and --lds-bf16 instead.
+Both flags select the matching host TRITON_ATTN route; no implicit cast.
+Both arms use the same verified LDS host variant. Neither arm is an
+unmodified stock reference. The runner verifies installed host package
+bytes and requires a matching dtype/device/head-width/mode/tile/stage
+launch marker. Inspect every rank and actual dtype/cache/backend, graph
+replay and compiled LDS bytes. A marker is not measured LDS consumption.
+Use the original unmodified host in a separate baseline with --host-wheel
+and --host-wheel-sha256 and neither LDS flag. Preserve failed logs, reset
+after failure and do not retry within a process.
+
+Repeat full-logit qualification with the same precision and host wheel
+options for S08e (FP16) and S05 (BF16). Add the local Gemma 4 31B snapshot
+in a sealed private plan, testing FP16 native ALU, host baseline and
+LDS-aware host FP16 separately. Include BF16 only as a compatibility
+check. Test the D256 sliding-window and D512 full-attention paths, with
+TP as supported by model layout and memory. Compare the matching
+precision's host paged attention to an independent FP64 oracle on
+ragged/GQA, prefill, single/multi-token split-K, 2D decode, block/tile
+boundaries, partial pages and sliding windows. For BF16 include
+finite, well-conditioned values outside FP16's range. Record actual
+compiled LDS, numerical gates and dtype-specific decode speed. Do not
+loosen thresholds. Measure performance relative to each same-dtype
+baseline; BF16 compatibility is not a claim of native BF16 performance.
