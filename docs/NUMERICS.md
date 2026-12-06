@@ -9,7 +9,7 @@ and reference arithmetic, not HIP execution.
 
 | Component | Precision contract |
 | --- | --- |
-| Attention FP16 | Existing optimized paths; reduced-precision input/output with FP32 math where implemented. |
+| Attention FP16 | Existing forward paths; reduced-precision input/output with FP32 math where implemented. Native backward at batch >1 is withheld pending C16-F01 physical qualification; see NATIVE_VALIDATION.md. |
 | Attention BF16 | Stock vLLM by default. Direct ALU API rejects without explicit narrowing opt-in. |
 | Attention FP32 | Native supported paths; forward/varlen dropout is rejected; backward head dimension must be at most 224. |
 | QuickReduce v5 | FP16 tensors only; native storage is contiguous and aligned (views are normalized); local group sizes 2 and 4. BF16 and unsupported group sizes use the host collective. |

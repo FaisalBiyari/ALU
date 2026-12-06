@@ -53,3 +53,33 @@ QuickReduce device selection, IPC ownership, rank agreement and cleanup are
 Correction 10. Capture and cross-request ownership are Correction 11. Neither
 is certified by these changes. No complete ROCm build or GPU execution has
 been performed for this correction at commit time.
+
+## Correction 16.2 — FP16 attention backward (C16-F01)
+
+The physical report at 54493ed9 observed unwritten FP16 gradients for batch
+size >=2 despite successful HIP launch checks. Device-wide synchronization
+changed the result; stream synchronization did not. Profiling perturbed
+batch-one results too. Static inspection identified a concrete undefined-
+behavior defect: HIP BwdParams had a trailing benchmark probe field absent
+in the host declaration; the parameter crossed translation units by value.
+This does not establish that this mismatch alone caused C16-F01.
+
+The host and HIP use one parameter/launcher declaration now. Production
+initializes probe to zero, refuses ablation, and uses immutable stage/variant
+choices. The FP16 candidate launches one batch at a time on the caller's
+stream (grid.z=1), rebasing input/output and LSE/workspace pointers while
+preserving strides, ALiBi and the forward dropout seed. No device-wide or
+stream synchronization is added between forward and backward. FP32 grid
+selection and forward dispatch are unchanged.
+
+Until physical qualification, native FP16 backward at B>1 rejects before
+allocating gradients, including with force or HSA overrides. The explicit
+ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD=1 is solely for isolated eager testing
+of the candidate, not production. There is no implicit reference fallback
+or zero-filled substitute. The public autograd wrapper requires the new
+ATTENTION_BACKWARD_ABI marker before calling native backward. A new native
+wheel with matching source identity is required. Host CI checks the shared
+layout and pointer rebasing. GPU qualification retains the original numeric
+thresholds and adds direct/public refusal, batch/stride/stream, masked and
+zero-gradient cases. BF16 backward, dropout and backward graph capture remain
+unqualified. No GPU results are claimed for this correction.

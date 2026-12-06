@@ -135,6 +135,23 @@ A clean graph-policy result does not resolve the independent backward
 failure, Qwen logprob tails or BF16 host limitation. Treat all of those
 as separate acceptance items.
 
+## C16-F01 targeted backward requalification (Correction 16.2)
+
+Build fresh matching native wheels; C15/C16 wheel bytes cannot qualify
+the changed ABI. Require ATTENTION_BACKWARD_ABI and matching native source
+identity. First prove default rejection of FP16 B>1 even with force.
+The isolated backward worker opts into the experimental eager route only
+for FP16 multi-batch comparisons; labels record that choice. Preserve the
+original failing shapes and tolerances, and test every reserved GPU:
+B=1/2/3/4, FP32 controls, MHA/GQA, all three gradients, strided inputs,
+nondefault streams, masked rows, softcap, zero gradients and public
+autograd. Repeat the original failure in fresh processes. Do not insert
+synchronization between forward and backward, enable profilers or relax
+tolerances. Retain failed reports; the default rejection remains until
+reviewed physical acceptance. Experimental success is not a supported
+training claim. BF16 backward, dropout and backward graphs remain separate
+unqualified cases.
+
 ## Full vLLM serving acceptance (additional physical tests)
 
 The native runner does NOT start vLLM or prove model-level equivalence,

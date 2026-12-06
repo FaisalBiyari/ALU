@@ -189,6 +189,14 @@ static std::vector<torch::Tensor> bwd(
     const int Hk=k.size(1), SK=k.size(2);
     const int dt = dt_of(q), gqa = Hq/Hk;
     TORCH_CHECK(dt!=2 || D<=224, "FP32 native backward supports head dimension at most 224");
+    // C16-F01: shared ABI + per-batch launch is a repair candidate, not a
+    // qualified training route. Force/HSA cannot waive this safety gate.
+    if (alu_backward::fp16_multibatch(dt, B)) {
+        TORCH_CHECK(alu::env_flag("ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD"),
+                    "C16-F01: FP16 backward with batch > 1 is not qualified; "
+                    "use another backward implementation (experimental qualification only)");
+        require_eager_attention(q, "C16-F01: experimental FP16 multi-batch backward requires eager execution");
+    }
     if (dt==1 || dropout_p>0.0)
         require_eager_attention(q,"ALU BF16/dropout backward requires eager execution");
     auto dq = torch::empty_like(q), dk = torch::empty_like(k), dv = torch::empty_like(v);
@@ -197,6 +205,7 @@ static std::vector<torch::Tensor> bwd(
     void* st = cur_stream(q);
     auto S=[&](const torch::Tensor& x){ return Str{ x.stride(0), x.stride(1), x.stride(2) }; };
     BwdParams pr{};
+    pr.probe=0; // production never executes the standalone ablation
     pr.Q=q.data_ptr(); pr.K=k.data_ptr(); pr.V=v.data_ptr(); pr.O=out.data_ptr(); pr.dO=dout.data_ptr();
     pr.dQ=dq.data_ptr(); pr.dK=dk.data_ptr(); pr.dV=dv.data_ptr();
     pr.lse=lse.data_ptr<float>(); pr.dsum=dsum.data_ptr<float>();
@@ -512,6 +521,7 @@ void gdn_validate_slots(torch::Tensor idx, int64_t slots);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
     m.attr("ATTENTION_INTEGRATION_ABI") = 1;
+    m.attr("ATTENTION_BACKWARD_ABI") = 1;
     m.attr("GDN_SLOT_VALIDATION_ABI") = 1;
     m.def("gdn_validate_slots", &gdn_validate_slots, py::arg("indices"), py::arg("slots"));
     m.attr("GDN_DECAY_DTYPE_ABI") = 1;

@@ -63,6 +63,7 @@ libraries, invent devices, or waive tensor/ABI/topology requirements.
 | ALU_QWEN3827_RESOLVE | off | Re-evaluate cached add-on capabilities for diagnostics; not recommended in timed runs |
 | ALU_DISPATCH_DEBUG | off | Emit attention route diagnostics |
 | ALU_ALLOW_BF16_FP16_ATTENTION | off | Permit range-limited BF16-to-FP16 native attention; default BF16 vLLM route is stock |
+| ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD | off | Private eager qualification only: permit unqualified C16-F01 repair candidate; never set in production |
 | ALU_ALLOW_FP16_LOGITS | off | Permit FP16-rounded native logits for a head requesting FP32 output |
 | ALU_DEC_NSPLIT_SCHED | off | Enable native per-row decode split scheduling |
 | ALU_W4A16_PREF_FP16 | on | Enable eligible FP16-dequantized prefill path |

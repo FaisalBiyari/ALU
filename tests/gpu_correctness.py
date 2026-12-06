@@ -119,23 +119,75 @@ def dense(e):
 
 def backward(e):
     from alu_attn import _C
-    for dtype, d, sq, sk, causal in ((torch.float16, 64, 17, 31, False),
-                                      (torch.float16, 128, 33, 47, True),
-                                      (torch.float32, 64, 17, 19, True)):
-        q = rand((2, 4, sq, d), dtype)
-        k, v = rand((2, 2, sk, d), dtype), rand((2, 2, sk, d), dtype)
-        dout = rand(q.shape, dtype)
-        scale = d ** -0.5
-        out, lse = _C.fwd(q, k, v, scale, causal, -1, 0 if causal else -1,
-                          0., None, 0., SEED)
-        grads = _C.bwd(dout, q, k, v, out, lse, scale, causal, -1,
-                       0 if causal else -1, 0., None, 0., SEED)
+    from alu_attn.flash_attn_interface import flash_attn_func
+    flag = "ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD"
+    e.check("backward/shared-ABI", getattr(_C, "ATTENTION_BACKWARD_ABI", None) == 1)
+    q = rand((2, 4, 17, 64))
+    k, v = rand((2, 2, 31, 64)), rand((2, 2, 31, 64))
+    dout = rand(q.shape)
+    out, lse = _C.fwd(q, k, v, .125, False, -1, -1, 0., None, 0., SEED)
+    with patch.dict(os.environ, {flag: "0", "ALU_FORCE": "1"}):
+        e.rejects("fp16/b2/default refusal with force", lambda: _C.bwd(
+            dout, q, k, v, out, lse, .125, False, -1, -1, 0., None, 0., SEED), "C16-F01")
+        inputs = tuple(t.transpose(1, 2).detach().requires_grad_() for t in (q, k, v))
+        e.rejects("fp16/b2/public autograd refusal", lambda: flash_attn_func(
+            *inputs).backward(dout.transpose(1, 2)), "C16-F01")
+
+    def run(batch, dtype, d, sq, sk, causal, *, heads=4, kvheads=2,
+            strided=False, side_stream=False, zero=False, left=-1, cap=0.):
+        # Preserve original numerical assertions. No sync between fwd/bwd.
+        experimental = dtype == torch.float16 and batch > 1
+        stream = torch.cuda.Stream() if side_stream else torch.cuda.current_stream()
+        with patch.dict(os.environ, {flag: "1" if experimental else "0"}):
+            with torch.cuda.stream(stream):
+                def make(h, s):
+                    if strided:
+                        return rand((batch, s, h, d), dtype).transpose(1, 2)
+                    return rand((batch, h, s, d), dtype)
+                q, k, v = make(heads, sq), make(kvheads, sk), make(kvheads, sk)
+                dout = torch.zeros_like(q) if zero else make(heads, sq)
+                scale = d ** -0.5
+                out_buf = torch.empty_like(q) if strided else None
+                out, lse = _C.fwd(q, k, v, scale, causal, left, 0 if causal else -1,
+                                  cap, None, 0., SEED, 0, out_buf)
+                grads = _C.bwd(dout, q, k, v, out, lse, scale, causal, left,
+                               0 if causal else -1, cap, None, 0., SEED)
+            # Wait only after the entire sequence, before reading evidence.
+            stream.synchronize()
         refs = tuple(cpu64(x).requires_grad_() for x in (q, k, v))
-        expected, _ = attention(*refs, scale=scale, causal=causal)
+        expected, _ = attention(*refs, scale=scale, causal=causal,
+                                window=(left, -1), softcap=cap)
         rg = torch.autograd.grad(expected, refs, cpu64(dout))
+        tag = (f"{dtype}/b{batch}/d{d}/q{sq}/k{sk}/h{heads}-{kvheads}/causal{causal}"
+               f"/strided{strided}/side{side_stream}/zero{zero}/left{left}/cap{cap}"
+               f"/experimental{experimental}")
         for name, actual, ref in zip(("dq", "dk", "dv"), grads, rg, strict=True):
-            e.tensor(f"{dtype}/d{d}/causal{causal}/{name}", actual, ref,
-                     dtype=dtype, **GRAD)
+            e.tensor(tag + "/" + name, actual, ref, dtype=dtype, **GRAD)
+
+    # Original failure reproduction and controls.
+    run(2, torch.float16, 64, 17, 31, False)
+    run(2, torch.float16, 128, 33, 47, True)
+    run(2, torch.float32, 64, 17, 19, True)
+    run(1, torch.float16, 64, 17, 31, False)
+    run(1, torch.float32, 64, 17, 19, True)
+    run(3, torch.float16, 64, 33, 47, True, heads=4, kvheads=4, strided=True)
+    run(4, torch.float16, 128, 17, 31, False, strided=True, side_stream=True)
+    run(2, torch.float16, 64, 17, 7, True, left=3, cap=.7)
+    run(2, torch.float16, 64, 17, 31, False, zero=True)
+
+    # Public autograd must honor the same safety gate and corrected ABI.
+    with patch.dict(os.environ, {flag: "1"}):
+        q, k, v = (rand((2, h, s, 64)).transpose(1, 2).detach().requires_grad_()
+                   for h, s in ((4, 17), (2, 31), (2, 31)))
+        dout = rand((2, 4, 17, 64)).transpose(1, 2)
+        out = flash_attn_func(q, k, v)
+        grads = torch.autograd.grad(out, (q, k, v), dout)
+        refs = tuple(cpu64(x.transpose(1, 2)).requires_grad_() for x in (q, k, v))
+        expected, _ = attention(*refs, scale=.125)
+        rg = torch.autograd.grad(expected, refs, cpu64(dout.transpose(1, 2)))
+        for name, actual, ref in zip(("dq", "dk", "dv"), grads, rg, strict=True):
+            e.tensor("public/experimental/b2/" + name, actual.transpose(1, 2), ref,
+                     dtype=torch.float16, **GRAD)
 
 
 def varlen(e):

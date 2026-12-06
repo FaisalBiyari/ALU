@@ -25,9 +25,8 @@
 //
 // Build and run: bash tools/build_kernel_gates.sh
 #include "fa_common.hpp"
+#include "../csrc/alu_backward_params.hpp"
 #include <stdexcept>
-
-struct Str { long long b, h, s; };      // strides in elements, dim contiguous
 
 enum FaBwdDT { BW_F16 = 0, BW_BF16 = 1, BW_F32 = 2 };
 
@@ -62,22 +61,6 @@ template<int MODE> __device__ __forceinline__ void store_out(void* p, long long 
     if (MODE == BW_BF16) { ((uint16_t*)p)[idx] = f_to_bf16_rn(v); return; }
     ((float*)p)[idx] = v;
 }
-
-struct BwdParams {
-    const void *Q,*K,*V,*O,*dO;  void *dQ,*dK,*dV;
-    const float *lse; float *dsum;
-    Str qs,ks,vs,os,dos,dqs,dks,dvs;
-    int B,Hq,Hk,SQ,SK,D,gqa;
-    float scale, softcap;
-    const float *alibi;          // [Hq] or nullptr
-    // Window using flash-attn semantics: allowed keys [qq+delta-win_left .. qq+delta+win_right],
-    // negative means no boundary. causal is equivalent to win_right==0 (kept as a separate field
-    // for fast tile-level branches).
-    int causal, win_left, win_right;
-    int dropout; unsigned long long drop_seed; float dropout_p, keep_scale;
-    int shQ,shK,shV,shdO;        // bf16 pow2 shifts (0 for fp16/fp32)
-    int probe;                   // 1 = probe: skip second GEMM (result is invalid; measurement only)
-};
 
 // forward mask: masked if key>=SK || (causal&&key>qq+delta) || (window: outside [lo..qq+delta])
 __device__ __forceinline__ bool fwd_ok(const BwdParams& pr, int qq, int kk){
@@ -396,14 +379,14 @@ void fa_bwd_dq(BwdParams pr){
 // ============================ launcher ============================
 // stage: 0 = all three (production path), 1 = preprocess only, 2 = dK/dV only, 3 = dQ only.
 // Used to measure stages independently: total time alone does not reveal which stage dominates.
+// Mutable ablations and tile sweeps belong only to the standalone benchmark.
+#ifdef FA_STANDALONE
 static int g_bwd_stage = 0;
-// Ablation INSIDE the kernel: pr.probe=1 skips the second GEMM (only fill_pd remains).
-// The result is invalid — this is a probe for measuring contribution, not an operating mode.
-static int g_bwd_probe = 0;
-
-// Layout/tile variant is selected at runtime — the test bench sweeps the entire cube and measures each one.
-// 0 = production configuration (BQ64 BK32, paired, padding 0). Change only based on measurements.
 static int g_bwd_variant = 0;
+#else
+static constexpr int g_bwd_stage = 0;
+static constexpr int g_bwd_variant = 0;
+#endif
 
 template<int D,int MODE,int BQ,int BK,int OUT,int LP,int UN,int DINT>
 static void launch_mode(BwdParams pr, hipStream_t st){
@@ -519,7 +502,7 @@ static bool bwd_variant_buildable(int v,int MODE){
     if (MODE==BW_BF16) return launch_variant<128,BW_BF16>(dummy,0,v,true);
     return v==0;
 }
-extern "C" void alu_attn_backward_launch(BwdParams pr, int MODE, hipStream_t st){
+static void launch_backward_grid(BwdParams pr, int MODE, hipStream_t st){
     switch (pr.D){
         case 16: launch_D<16>(pr,MODE,st); break;   case 32: launch_D<32>(pr,MODE,st); break;
         case 48: launch_D<48>(pr,MODE,st); break;   case 64: launch_D<64>(pr,MODE,st); break;
@@ -532,6 +515,25 @@ extern "C" void alu_attn_backward_launch(BwdParams pr, int MODE, hipStream_t st)
         default:
             throw std::runtime_error("ALU attention: unsupported native launch configuration");
     }
+}
+
+extern "C" void alu_attn_backward_launch(BwdParams pr, int MODE, void* stream) {
+    const auto st = static_cast<hipStream_t>(stream);
+#ifndef FA_STANDALONE
+    if (pr.probe != 0)
+        throw std::runtime_error("ALU attention: backward ablation is standalone-only");
+#endif
+    if (pr.B <= 0)
+        throw std::runtime_error("ALU attention: invalid backward batch");
+    // C16-F01 candidate: avoid the observed FP16 grid.z > 1 failure.
+    // All three stages per batch remain ordered on the caller stream.
+    // No host wait, device synchronization or fallback after enqueue.
+    if (alu_backward::fp16_multibatch(MODE, pr.B)) {
+        for (int batch = 0; batch < pr.B; ++batch)
+            launch_backward_grid(alu_backward::batch_slice(pr, batch, 2), MODE, st);
+        return;
+    }
+    launch_backward_grid(pr, MODE, st);
 }
 
 // ==========================================================================

@@ -221,6 +221,8 @@ class _ALUAttnFn(torch.autograd.Function):
             raise NotImplementedError(
                 "alu_attn: backward with attention_chunk is not supported, matching FA-3. "
                 "For chunked-attention inference, run forward under torch.no_grad().")
+        if getattr(_C, "ATTENTION_BACKWARD_ABI", None) != 1:
+            raise RuntimeError("ALU attention backward requires a rebuilt matching engine (C16-F01 ABI)")
         q, k, v, out, lse, alibi = ctx.saved_tensors
         al = alibi if ctx.has_alibi else None
         dq, dk, dv = _C.bwd(dout.contiguous(), q, k, v, out, lse,
