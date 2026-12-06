@@ -52,7 +52,7 @@ def _alu_lds_tiles(q, k, v, out, *, head_size, block_m, gqa,
     lds = getattr(props, "shared_memory_per_block", None)
     if arch != "gfx1030" or lds != 65536:
         return None
-    # Candidate only: preserve host mathematics, BLOCK_M/Q and split-K
+    # Preserve host mathematics, BLOCK_M/Q and split-K
     # segment count. Both launch and reducer must use the same decode tile.
     return min(prefill_tile, 16), min(decode_tile, 16), 1
 

@@ -65,28 +65,36 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--kv-cache-dtype")+1], "float16")
         self.assertNotIn("ALU_DISABLE_TRITON_PIN", env)
 
-    def test_experimental_lds_requires_explicit_isolated_bf16(self):
-        key = "ALU_EXPERIMENTAL_BF16_LDS"
-        cmd, env = self.command(env={key: "1", "ALU_CI_ISOLATED_RUNNER": "1"})
-        self.assertNotIn(key, env)
-        options = ("--dtype", "bfloat16", "--experimental-bf16-lds")
-        cmd, env = self.command(*options, env={"ALU_CI_ISOLATED_RUNNER": "1",
-                                              "ALU_PLATFORM_COMPAT_ONLY": "1"})
-        self.assertEqual(env[key], "1")
-        self.assertEqual(cmd[cmd.index("--dtype")+1], "bfloat16")
-        self.assertEqual(cmd[cmd.index("--kv-cache-dtype")+1], "auto")
-        self.assertEqual(env["ALU_ALLOW_BF16_FP16_ATTENTION"], "0")
-        self.assertIn("--disable-custom-all-reduce", cmd)
-        for extra in (("--reuse-cache",), ("--host", "0.0.0.0"), ("--profile", "tuned"),
-                      ("--int4",)):
+    def test_lds_requires_explicit_isolated_matching_precision(self):
+        key = "ALU_LDS_DTYPE"
+        default_cmd, default_env = self.command(env={key: "bfloat16", "ALU_CI_ISOLATED_RUNNER": "1"})
+        self.assertNotIn(key, default_env)
+        self.assertNotIn("--attention-backend", default_cmd)
+        self.assertEqual(default_cmd[default_cmd.index("--dtype")+1], "float16")
+        for dtype, flag, cache in (("bfloat16","--lds-bf16","auto"),
+                                   ("float16","--lds-fp16","float16")):
+            options = ("--dtype", dtype, flag)
+            cmd, env = self.command(*options, env={"ALU_CI_ISOLATED_RUNNER": "1",
+                                                  "ALU_PLATFORM_COMPAT_ONLY": "1"})
+            self.assertEqual(env[key], dtype)
+            self.assertEqual(cmd[cmd.index("--dtype")+1], dtype)
+            self.assertEqual(cmd[cmd.index("--kv-cache-dtype")+1], cache)
+            self.assertEqual(cmd[cmd.index("--attention-backend")+1], "TRITON_ATTN")
+            self.assertEqual(env["VLLM_TRITON_FORCE_FIRST_CONFIG"],"0")
+            self.assertIn("--disable-custom-all-reduce", cmd)
+            for extra in (("--reuse-cache",), ("--host","0.0.0.0"), ("--profile","tuned"),
+                          ("--int4",)):
+                with self.assertRaises(ValueError):
+                    self.command(*options,*extra,env={"ALU_CI_ISOLATED_RUNNER":"1"})
+            for bad in ({}, {"ALU_CI_ISOLATED_RUNNER":"1","ALU_DISABLE":"1"},
+                        {"ALU_CI_ISOLATED_RUNNER":"1","VLLM_BATCH_INVARIANT":"1"}):
+                with self.assertRaises(ValueError):
+                    self.command(*options,env=bad)
+        for options in (("--lds-bf16",),("--dtype","bfloat16","--lds-fp16")):
             with self.assertRaises(ValueError):
-                self.command(*options, *extra, env={"ALU_CI_ISOLATED_RUNNER": "1"})
-        for bad in ({}, {"ALU_CI_ISOLATED_RUNNER": "1", "ALU_DISABLE": "1"},
-                    {"ALU_CI_ISOLATED_RUNNER": "1", "VLLM_BATCH_INVARIANT": "1"}):
-            with self.assertRaises(ValueError):
-                self.command(*options, env=bad)
-        with self.assertRaises(ValueError):
-            self.command("--experimental-bf16-lds", env={"ALU_CI_ISOLATED_RUNNER": "1"})
+                self.command(*options,env={"ALU_CI_ISOLATED_RUNNER":"1"})
+        with self.assertRaises(SystemExit):
+            self.command("--lds-bf16","--lds-fp16",env={"ALU_CI_ISOLATED_RUNNER":"1"})
 
     def test_qwen_qualification_text_only_flags(self):
         for options in ((), ("--int4",)):
