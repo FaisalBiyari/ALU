@@ -320,7 +320,8 @@ def launcher_args(cell, model, directory, port):
     return args
 
 
-def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, request_timeout):
+def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, request_timeout,
+            *, experimental_lds=False):
     directory.mkdir(mode=0o700)
     local = private_caches(dict(env, **ARMS[arm]), directory)
     # The native qualification environment pins OMP to 1. Do not carry
@@ -334,8 +335,12 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
     # Parent umask is 077; explicitly verify the credential's mode.
     key_file.chmod(0o600)
     args = launcher_args(cell, model, directory, port)
+    if experimental_lds:
+        args.append("--experimental-bf16-lds")
+        local["ALU_CI_ISOLATED_RUNNER"] = "1"
     argv = [sys.executable, "-I", str(ROOT / "scripts/alu_deploy.py"), *args]
     report = {"status": "running", "argv": argv, "route_request": ARMS[arm],
+              "experimental_bf16_lds": experimental_lds,
               "requested_model_dtype": cell.get("dtype", "float16"),
               "requested_cache_dtype": "auto" if cell.get("dtype") == "bfloat16" else "float16",
               "startup": "not-ready",
@@ -425,6 +430,9 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
             report["self_token_divergences"] = [name for name, value in
                 report["self_comparisons"].items() if value["token_divergences"]]
             require(proc.poll() is None, "server died during requests")
+            if experimental_lds:
+                from bf16_lds_host import route_evidence
+                report["lds_launch_policy_evidence"] = route_evidence(directory / "server.log")
             report["status"] = ("failed" if any(value["gate"]["status"] != "passed"
                 for value in report["self_comparisons"].values()) else "api-regression-passed")
     except BaseException as exc:
@@ -471,6 +479,10 @@ def main():
     p.add_argument("--request-timeout", type=int, default=180)
     p.add_argument("--cell", action="append", default=[],
                    help="run named cells only after review/reset; never report full matrix pass")
+    p.add_argument("--host-wheel", type=Path)
+    p.add_argument("--host-wheel-sha256")
+    p.add_argument("--experimental-bf16-lds", action="store_true",
+                   help="verified experimental host; explicitly selected BF16 cells only")
     p.add_argument("--bf16-arm", choices=("compat", "active"),
                    help="one BF16 cell/arm only, after independent reset; never a matched pass")
     a = p.parse_args()
@@ -488,6 +500,13 @@ def main():
     require(len(a.cell) == len(set(a.cell)) and set(a.cell) <= available,
             "unknown or duplicate selected cell")
     selected = set(a.cell) or available
+    require(bool(a.host_wheel) == bool(a.host_wheel_sha256), "provide host wheel and SHA-256 together")
+    if a.host_wheel:
+        require(re.fullmatch(r"[0-9a-f]{64}", a.host_wheel_sha256), "trusted host SHA-256 required")
+    if a.experimental_bf16_lds:
+        require(a.host_wheel and a.cell and all(c.get("dtype") == "bfloat16"
+                for c in plan["cells"] if c["id"] in selected),
+                "experimental LDS requires a verified host wheel and explicit BF16-only cells")
     if a.bf16_arm:
         require(len(a.cell) == 1 and any(c["id"] == a.cell[0] and c.get("dtype") == "bfloat16"
                                         for c in plan["cells"]),
@@ -499,6 +518,8 @@ def main():
     report = {"schema": 1, "commit": commit, "plan_sha256": a.plan_sha256,
               "status": "running", "seed": SEED, "numerical_policy": POLICY,
               "selected_cells": sorted(selected), "selected_bf16_arm": a.bf16_arm,
+              "experimental_bf16_lds": a.experimental_bf16_lds,
+              "host_wheel_sha256": a.host_wheel_sha256,
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
               "wheels": {"engine": a.engine_sha256, "addon": a.addon_sha256},
@@ -522,12 +543,22 @@ def main():
                 "--expected-gpus", str(a.expected_gpus), "--report", str(preflight_dir / "result.json")]
         if a.allow_hsa_override:
             argv.append("--allow-hsa-override")
+        if a.host_wheel:
+            argv += ["--host-wheel", str(a.host_wheel.resolve()), "--host-wheel-sha256", a.host_wheel_sha256]
+        if a.experimental_bf16_lds:
+            argv.append("--experimental-bf16-lds")
         require(run_logged(argv, env=local, log=preflight_dir / "preflight.log", timeout=900) == 0,
                 "serving preflight failed")
         require_idle()
         hardware = json.loads((preflight_dir / "result.json").read_text())
         require(hardware.get("status") == "passed" and len(hardware["devices"]) == a.expected_gpus
                 and len(hardware["native_abi"]) == 10, "incomplete serving preflight")
+        report["verified_host"] = hardware.get("verified_host")
+        if a.experimental_bf16_lds:
+            from bf16_lds_host import VARIANT
+            require(report["verified_host"] and report["verified_host"]["variant"] == VARIANT,
+                    "missing experimental host evidence")
+        save_json(result_file, report)
         # Import the trusted local tokenizer only after preflight. Never enable
         # custom remote code or initialize a model on GPU in the controller.
         os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
@@ -589,11 +620,14 @@ def main():
                     # detect model drift between arms. No snapshots are changed.
                     verify_model(model)
                     outcome = run_arm(cell, model, arm, prompts, env, cell_dir / arm,
-                                      a.port, a.startup_timeout, a.request_timeout)
+                                      a.port, a.startup_timeout, a.request_timeout,
+                                      experimental_lds=a.experimental_bf16_lds)
                     arms[arm] = outcome["requests"]
                     verify_model(model)
                     step["status"] = outcome["status"]
                     step["self_token_divergences"] = outcome["self_token_divergences"]
+                    if a.experimental_bf16_lds:
+                        step["lds_launch_policy_evidence"] = outcome["lds_launch_policy_evidence"]
                 except BaseException as exc:
                     step.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
                     cell_report["status"] = "failed"
