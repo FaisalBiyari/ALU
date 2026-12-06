@@ -66,7 +66,8 @@ def main():
     p.add_argument("--addon-sha256", required=True)
     p.add_argument("--host-wheel", type=Path)
     p.add_argument("--host-wheel-sha256")
-    p.add_argument("--experimental-bf16-lds", action="store_true")
+    from lds_host import add_lds_options
+    add_lds_options(p)
     p.add_argument("--expected-gpus", type=int, required=True)
     p.add_argument("--allow-hsa-override", action="store_true")
     p.add_argument("--report", type=Path, required=True)
@@ -80,16 +81,17 @@ def main():
     inventory = {name: verify_package_bytes(wheel, name) for name, wheel in (
         ("alu_attn", a.engine), ("alu_qwen3827", a.addon))}
     require(bool(a.host_wheel) == bool(a.host_wheel_sha256)
-            and (not a.experimental_bf16_lds or a.host_wheel),
-            "experimental host requires verified host wheel and SHA-256")
+            and (not a.lds_dtype or a.host_wheel),
+            "LDS host requires verified host wheel and SHA-256")
     host = None
     if a.host_wheel:
         require(digest(a.host_wheel) == a.host_wheel_sha256, "trusted host wheel digest mismatch")
         host = {"wheel_sha256": a.host_wheel_sha256,
                 "verified_files": verify_package_bytes(a.host_wheel, "vllm")}
-        if a.experimental_bf16_lds:
-            from bf16_lds_host import verify_candidate_wheel, verify_installed_candidate
+        if a.lds_dtype:
+            from lds_host import verify_candidate_wheel, verify_installed_candidate
             host.update(verify_candidate_wheel(a.host_wheel))
+            host["lds_dtype"] = a.lds_dtype
             require(verify_installed_candidate()["candidate_sha256"] == host["candidate_sha256"],
                     "installed host candidate differs from approved wheel")
     native = verify_native_archive(a.engine)
@@ -108,10 +110,10 @@ def main():
         devices.append({"ordinal": i, "name": props.name, "reported_arch": props.gcnArchName,
                         "memory_bytes": props.total_memory, "compute_units": props.multi_processor_count,
                         "shared_memory_per_block": getattr(props, "shared_memory_per_block", None)})
-    if a.experimental_bf16_lds:
+    if a.lds_dtype:
         require(all(str(dev["reported_arch"]).split(":", 1)[0] == "gfx1030"
                     and dev["shared_memory_per_block"] == 65536 for dev in devices),
-                "experimental LDS candidate requires gfx1030 and reported 64 KiB per-block LDS")
+                "LDS compatibility requires gfx1030 and reported 64 KiB per-block LDS")
     peers = [[i == j or torch.cuda.can_device_access_peer(i, j)
               for j in range(a.expected_gpus)] for i in range(a.expected_gpus)]
     abi = verify_installed_native(native_identity(ROOT), expected_hashes={
