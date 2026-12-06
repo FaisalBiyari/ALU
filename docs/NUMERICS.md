@@ -10,7 +10,7 @@ and reference arithmetic, not HIP execution.
 | Component | Precision contract |
 | --- | --- |
 | Attention FP16 | Existing forward paths; reduced-precision input/output with FP32 math where implemented. Native backward at batch >1 is withheld pending C16-F01 physical qualification; see NATIVE_VALIDATION.md. |
-| Attention BF16 | Stock vLLM by default. Direct ALU API rejects without explicit narrowing opt-in. |
+| Attention BF16 | Host vLLM only. Direct dense/varlen forward is an eager-only, checked, explicit narrowing diagnostic. Native paged/cache decode and backward are withheld. |
 | Attention FP32 | Native supported paths; forward/varlen dropout is rejected; backward head dimension must be at most 224. |
 | QuickReduce v5 | FP16 tensors only; native storage is contiguous and aligned (views are normalized); local group sizes 2 and 4. BF16 and unsupported group sizes use the host collective. |
 | Modern GDN v2/v4 | FP16 activations/output, FP32 recurrent state, independently FP16 or FP32 decay parameters. |
@@ -19,13 +19,22 @@ and reference arithmetic, not HIP execution.
 | Add-on logits | Stock for FP32 heads by default; native FP16 head route retained. |
 | W4A16 GPTQ | Explicit zero-point convention and native offset; FP16 activation/output. |
 
-The native attention BF16 forward and decode kernels can narrow operands to
-FP16; the backward implementation uses power-of-two scaling. A BF16 value
-can overflow, underflow or lose precision in these paths. Scaling does not
-establish lossless conversion over the full BF16 exponent range. The old
-optimized routes remain available through
-`ALU_ALLOW_BF16_FP16_ATTENTION=1`, after operator qualification.
-This flag is independent of force and HSA compatibility controls.
+The native BF16 kernels narrow operands to FP16. Power-of-two scaling does
+not establish lossless conversion over the full BF16 exponent range.
+Correction 16.5 retains `ALU_ALLOW_BF16_FP16_ATTENTION=1` only for direct
+dense and varlen **forward** diagnostics: eager, no dropout, finite Q/K/V,
+each value zero or with absolute magnitude in [2^-14, 65504]. A BF16
+operand within that normal FP16 interval is representable, but that alone
+does not prove the attention result is numerically equivalent. Nonzero
+FP16 subnormals are rejected rather than assuming denormal handling.
+The native preflight performs current-stream tensor checks and host reads
+before any ALU computation. It is intentionally not a capture-safe or
+production performance path. FP16/FP32 skip these checks.
+Native BF16 cache decode/append and backward are withheld even with opt-in:
+live-row/rotary range checks and scaled gradient correctness are not
+qualified. The compatibility sentinel operator declines BF16 before
+launch. vLLM uses the host attention path, regardless of opt-in.
+Force and HSA override cannot waive these boundaries.
 
 QuickReduce v5 previously treated BF16 payload bits as half in the
 reduction arithmetic. Passing a cast flag did not make this a valid BF16
@@ -113,3 +122,19 @@ support, nor does it turn direct native APIs into batch-invariant operators.
 The native recurrence suite now checks 32 steps, changing batch order, slot
 reuse and independent singleton outputs/states against the same FP64 oracle
 without weakening existing tolerances. These checks are primitive-level only.
+
+## Correction 16.5: compatibility is not BF16 acceleration
+
+The resolved BF16 model dtype vetoes host custom AR and the ALU request for
+Triton first-config tuning; QuickReduce already refuses non-FP16 models.
+BF16 projection splits stay on the exact host route, and FP16 GEMM warmup
+is not run for BF16 weights. Existing per-tensor GDN, norm, activation,
+W4A16 and LM-head precision checks still apply. Direct BF16 ba_any uses
+its existing host linear path, not a BF16 native arithmetic claim.
+Host-owned BF16 execution can still fail: F06 reported a Mistral D=128
+Triton warmup requesting 81920 bytes of LDS against 65536 in both active
+and compatibility-only arms. Neither matching failures nor compatibility
+platform selection certify BF16 serving. Do not silently cast the model
+or cache to FP16, tune upstream tile sizes by guess, or claim an ALU fix
+for an unqualified host kernel. Separate BF16 model/stack qualification
+is required; the native policy marker requires a fresh engine rebuild.

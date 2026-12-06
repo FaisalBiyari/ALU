@@ -390,7 +390,9 @@ def _gemm_split_impl(x, weight, bias):
     """Prefill N-cliff split (n>=128). Returns None when not eligible."""
     if bias is not None or not weight.is_contiguous():
         return None
-    if x.dtype not in (torch.float16, torch.bfloat16):
+    # Keep BF16 projection arithmetic on the exact host route. The split
+    # optimization was qualified for the FP16 workload, not BF16 models.
+    if x.dtype != torch.float16 or weight.dtype != torch.float16:
         return None
     n = x.numel() // x.size(-1)
     m, k = weight.shape[0], weight.shape[1]
@@ -467,7 +469,7 @@ def make_oot_linear(stock_linear_cls, quant_method_cls=None):
                 if _cap()["GEMM"]["enabled"]:
                     try:
                         dev = self.weight.device
-                        if dev.type == "cuda":
+                        if dev.type == "cuda" and self.weight.dtype == torch.float16:
                             _verify_skinny_kernel(dev)
                             _verify_smallm_kernel(dev)
                     except Exception as exc:

@@ -9,6 +9,12 @@ from alu_attn.hardware import disabled_by
 from alu_attn.quickreduce.protocol import phase, CollectiveFailure
 
 
+def bf16_model(config):
+    """Check the resolved host model dtype without importing torch/vLLM."""
+    dtype = getattr(getattr(config, "model_config", None), "dtype", None)
+    return str(dtype) in ("torch.bfloat16", "bfloat16")
+
+
 def custom_ar_blocker(config, *, enabled, batch_invariant=False):
     """Return a reason to disable, or None for an explicitly eager host.
 
@@ -23,6 +29,8 @@ def custom_ar_blocker(config, *, enabled, batch_invariant=False):
         return "ALU custom AR not eligible"
     if batch_invariant:
         return "host batch invariance requested"
+    if bf16_model(config):
+        return "BF16 host custom AR not qualified on gfx1030; use ordinary host collective"
     parallel = getattr(config, "parallel_config", None)
     if getattr(parallel, "disable_custom_all_reduce", None) is not False:
         return "host custom AR disabled or unknown"

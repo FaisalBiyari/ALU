@@ -21,7 +21,8 @@ COMPILER_POLICY = "alu-linux-cxx20-precise-v2"
 # These are public/loader-facing binding names, not inferred from a stale .so.
 BINDINGS = {
     "alu_attn._C": (
-        {"ATTENTION_INTEGRATION_ABI": 1, "ATTENTION_BACKWARD_ABI": 1, "GDN_SLOT_VALIDATION_ABI": 1,
+        {"ATTENTION_INTEGRATION_ABI": 1, "ATTENTION_BACKWARD_ABI": 1, "ATTENTION_BF16_POLICY_ABI": 1,
+          "GDN_SLOT_VALIDATION_ABI": 1,
          "GDN_DECAY_DTYPE_ABI": 1, "DECODE_ABI_VERSION": 3},
         ("fwd", "bwd", "fwd_varlen", "dec", "gdn_prefill", "gdn_dec",
          "gdn_dec_fused", "gdn_dec_v4", "gdn_validate_slots")),

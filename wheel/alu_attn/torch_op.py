@@ -12,7 +12,7 @@ import math
 import torch
 
 from .concurrency import SUPPORTED_HEAD_DIMS
-from .hardware import component_status, env_set
+from .hardware import component_status
 from .integration import startup_once, register_tensor_op
 
 LAST_ERROR = None
@@ -24,10 +24,8 @@ _native = None
 def _eligible(q, k, v, scale):
     if (q.dim() != 4 or k.dim() != 4 or v.dim() != 4
             or q.device.type != "cuda"
-            or q.dtype not in (torch.float16, torch.bfloat16)
+            or q.dtype != torch.float16
             or any(t.device != q.device or t.dtype != q.dtype for t in (k, v))):
-        return False
-    if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
         return False
     if (any(not 0 < d <= 536870911 for t in (q, k, v) for d in t.shape)
             or q.shape[-1] not in SUPPORTED_HEAD_DIMS

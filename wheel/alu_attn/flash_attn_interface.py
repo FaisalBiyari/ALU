@@ -120,8 +120,11 @@ def _check_chunk(attention_chunk):
 
 
 def _check_attention_dtype(q):
-    if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
-        raise ValueError("ALU BF16 attention narrows values to FP16; use host attention or explicitly set ALU_ALLOW_BF16_FP16_ATTENTION=1")
+    if q.dtype == torch.bfloat16:
+        if not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
+            raise ValueError("ALU BF16 attention narrows values to FP16; use host attention or explicitly set ALU_ALLOW_BF16_FP16_ATTENTION=1")
+        if getattr(_C, "ATTENTION_BF16_POLICY_ABI", None) != 1:
+            raise RuntimeError("ALU bounded BF16 forward requires a rebuilt matching engine")
 
 
 def _check_supported(q, k, window_size, softcap, dim_ok=True):
@@ -306,6 +309,8 @@ def _fwd_bshd(q, k, v, dropout_p, softmax_scale, causal, window_size, softcap, a
     B, SQ, Hq, D = q.shape
     Hkv = k.shape[2]
     need_grad = torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad)
+    if need_grad and q.dtype == torch.bfloat16:
+        raise ValueError("ALU BF16 backward is not qualified; use host attention")
 
     qh = q.transpose(1, 2); kh = k.transpose(1, 2); vh = v.transpose(1, 2)
     if need_grad:
@@ -441,6 +446,8 @@ def flash_attn_varlen_func(q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, ma
         softmax_scale = 1.0 / math.sqrt(q.shape[-1])
 
     need_grad = torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad)
+    if need_grad and q.dtype == torch.bfloat16:
+        raise ValueError("ALU BF16 backward is not qualified; use host attention")
     if not need_grad:
         if q.dim() != 3:
             raise ValueError(f"alu_attn: varlen expects (total, nheads, headdim), got {tuple(q.shape)}")
@@ -575,6 +582,8 @@ def flash_attn_with_kvcache(q, k_cache, v_cache, k=None, v=None, qv=None,
     An older implementation ignored block_table and ran prefill on a cache slice, which silently
     produced incorrect paged-cache results. This path now calls the real decode kernel.
     """
+    if q.dtype == torch.bfloat16:
+        raise ValueError("ALU BF16 paged/cache decode is not qualified; use host attention")
     _check_attention_dtype(q)
     _reject_fp8(q_descale, k_descale, v_descale)
     _accept_hints(num_splits, pack_gqa, sm_margin)

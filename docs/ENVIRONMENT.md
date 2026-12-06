@@ -63,7 +63,7 @@ libraries, invent devices, or waive tensor/ABI/topology requirements.
 | ALU_W4A16_APPEND | off | Keep stock kernel priority when registering ALU W4A16 |
 | ALU_QWEN3827_RESOLVE | off | Re-evaluate cached add-on capabilities for diagnostics; not recommended in timed runs |
 | ALU_DISPATCH_DEBUG | off | Emit attention route diagnostics |
-| ALU_ALLOW_BF16_FP16_ATTENTION | off | Permit range-limited BF16-to-FP16 native attention; default BF16 vLLM route is stock |
+| ALU_ALLOW_BF16_FP16_ATTENTION | off | Direct eager dense/varlen forward diagnostic only: check finite FP16-normal-range-or-zero operands, no dropout. Does not enable BF16 vLLM attention, backward, paged decode or append |
 | ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD | off | Private eager qualification only: permit unqualified C16-F01 repair candidate; never set in production |
 | ALU_ALLOW_FP16_LOGITS | off | Permit FP16-rounded native logits for a head requesting FP32 output |
 | ALU_DISABLE_LOGITS | off | Disable only the add-on LM-head acceleration, retaining eligible other GEMM paths; parent GEMM/master/compat/invariance disable still wins |

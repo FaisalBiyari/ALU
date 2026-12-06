@@ -46,6 +46,18 @@ class CustomARPolicyTests(unittest.TestCase):
                 self.assertEqual(enforce_config(cfg, enabled=True) is None, allowed)
                 self.assertEqual(cfg.parallel_config.disable_custom_all_reduce, not allowed)
 
+    def test_bf16_model_veto_even_when_forced(self):
+        with patch.dict(os.environ, {"ALU_FORCE": "1", "ALU_FORCE_CUSTOM_AR": "1",
+                                     "ALU_ALLOW_BF16_FP16_ATTENTION": "1"}):
+            for dtype in ("torch.bfloat16", "bfloat16"):
+                cfg = config()
+                cfg.model_config.dtype = dtype
+                self.assertIn("BF16", enforce_config(cfg, enabled=True))
+                self.assertTrue(cfg.parallel_config.disable_custom_all_reduce)
+            cfg = config()
+            cfg.model_config.dtype = "torch.float16"
+            self.assertIsNone(enforce_config(cfg, enabled=True))
+
     def test_unknown_and_encoder_modes_fail_closed(self):
         for cfg in (config(mode=None), config(mode="NONE"), config(encoder=True),
                     config(eager=1)):
@@ -187,6 +199,17 @@ class HostBoundaryTests(unittest.TestCase):
         self.cap["CUSTOM_AR"]["enabled"] = False
         self.assertFalse(cls.use_custom_allreduce())
         self.assertEqual(cls.check_and_update_config(config()), "host-result")
+
+    def test_bf16_host_config_does_not_set_first_config_tuning(self):
+        self.cap["TRITON_PIN"]["enabled"] = True
+        self.cfg.model_config.dtype = "torch.bfloat16"
+        self.assertEqual(self.platform.ALUPlatform.check_and_update_config(self.cfg), "host-result")
+        self.assertTrue(self.cfg.parallel_config.disable_custom_all_reduce)
+        self.assertNotIn("VLLM_TRITON_FORCE_FIRST_CONFIG", os.environ)
+        self.cfg = config()
+        self.cfg.model_config.dtype = "torch.float16"
+        self.platform.ALUPlatform.check_and_update_config(self.cfg)
+        self.assertEqual(os.environ["VLLM_TRITON_FORCE_FIRST_CONFIG"], "1")
 
     def test_graph_vote_precedes_host_allocation_and_host_fallback(self):
         self.cfg = config(False, Mode.FULL_AND_PIECEWISE)

@@ -94,13 +94,26 @@ static void require_eager_attention(const torch::Tensor& t, const char* reason) 
     TORCH_CHECK(alu_stream_capture_status(t.get_device())==0, reason);
 }
 
-static int bf16_shift(const torch::Tensor& t, int dt){
-    if (dt!=1) return 0;
-    float m = t.abs().max().item<float>();
-    TORCH_CHECK(std::isfinite(m), "BF16 backward scaling requires finite inputs");
-    if (m<=0.f) return 0;
-    int e; std::frexp(m,&e);   // m in [2^(e-1),2^e)
-    return 13 - e;
+// C16-F06: the direct BF16 opt-in is a bounded forward diagnostic, not
+// general BF16 support. BF16 has fewer mantissa bits than FP16, so BF16
+// operands in the finite FP16 normal interval (or zero) fit exactly.
+// Exclude nonzero FP16 subnormals: do not assume device denormal behavior.
+// All reductions/host reads occur before an ALU launch, on the query device
+// and current stream. No BF16 value check or synchronization on FP16/FP32.
+static void check_bf16_forward(const torch::Tensor& q, const torch::Tensor& k,
+                               const torch::Tensor& v, int dt, double dropout) {
+    if (dt!=1) return;
+    require_eager_attention(q, "ALU bounded BF16 forward requires eager execution");
+    TORCH_CHECK(dropout==0.0, "ALU bounded BF16 forward does not support dropout");
+    for (const auto& t : {q,k,v}) {
+        const auto m = t.to(torch::kFloat32).abs();
+        const auto valid = torch::logical_and(m.le(65504.0),
+                          torch::logical_or(m.eq(0.0), m.ge(0x1p-14)));
+        // NaN and +/-Inf also fail the ordered comparisons.
+        TORCH_CHECK(valid.all().item<bool>(),
+                    "ALU BF16 operand outside finite FP16 normal range (or zero); "
+                    "use a BF16-capable host attention implementation");
+    }
 }
 static void* cur_stream(const torch::Tensor& t){
     return alu_current_stream((long long)t.get_device());
@@ -126,6 +139,7 @@ static std::vector<torch::Tensor> fwd(
     TORCH_CHECK(Hk>0 && Hq%Hk==0, "Hq must be divisible by positive Hk (GQA)");
     const int dt = dt_of(q), gqa = Hq/Hk;
     TORCH_CHECK(dt!=2 || dropout_p==0.0, "FP32 native forward does not implement dropout");
+    check_bf16_forward(q,k,v,dt,dropout_p);
     if (dropout_p>0.0)
         require_eager_attention(q,"ALU dropout uses a host seed; graph replay would reuse its mask");
     // out can be supplied by the wrapper in (B,S,H,D) layout so callers receive a CONTIGUOUS tensor,
@@ -187,6 +201,8 @@ static std::vector<torch::Tensor> bwd(
     c10::DeviceGuard device_guard(q.device());
     const int B=q.size(0), Hq=q.size(1), SQ=q.size(2), D=q.size(3);
     const int Hk=k.size(1), SK=k.size(2);
+    TORCH_CHECK(q.scalar_type()!=torch::kBFloat16,
+                "ALU BF16 backward is not qualified; use host attention");
     const int dt = dt_of(q), gqa = Hq/Hk;
     TORCH_CHECK(dt!=2 || D<=224, "FP32 native backward supports head dimension at most 224");
     // C16-F01: shared ABI + per-batch launch is a repair candidate, not a
@@ -197,8 +213,8 @@ static std::vector<torch::Tensor> bwd(
                     "use another backward implementation (experimental qualification only)");
         require_eager_attention(q, "C16-F01: experimental FP16 multi-batch backward requires eager execution");
     }
-    if (dt==1 || dropout_p>0.0)
-        require_eager_attention(q,"ALU BF16/dropout backward requires eager execution");
+    if (dropout_p>0.0)
+        require_eager_attention(q,"ALU dropout backward requires eager execution");
     auto dq = torch::empty_like(q), dk = torch::empty_like(k), dv = torch::empty_like(v);
     auto dsum = torch::empty({B,Hq,SQ}, q.options().dtype(torch::kFloat32));
     const float* al = alibi.has_value() ? alibi->data_ptr<float>() : nullptr;
@@ -216,11 +232,8 @@ static std::vector<torch::Tensor> bwd(
     pr.causal=causal?1:0; pr.win_left=(int)win_left; pr.win_right=(int)win_right;
     pr.dropout=(dropout_p>0)?1:0; pr.drop_seed=(unsigned long long)seed;
     pr.dropout_p=(float)dropout_p; pr.keep_scale=(dropout_p>0)?(float)(1.0/(1.0-dropout_p)):1.f;
-    pr.shQ=bf16_shift(q,dt); pr.shK=bf16_shift(k,dt); pr.shV=bf16_shift(v,dt); pr.shdO=bf16_shift(dout,dt);
-    if(dt==1) {
-        for(int shift : {pr.shQ,pr.shK,pr.shV,pr.shdO,pr.shQ+pr.shK,pr.shdO+pr.shV})
-            TORCH_CHECK(shift>=-126 && shift<=126, "BF16 backward scaling exceeds safe FP32 exponent range");
-    }
+    // BF16 backward is withheld; the shared zero-initialized FP16/FP32
+    // parameter block needs no BF16 power-of-two shifts.
     alu_attn_backward_launch(pr, dt, st);
     attention_launch_check("attention backward");
     return {dq, dk, dv};
@@ -260,6 +273,7 @@ static torch::Tensor fwd_varlen(
     TORCH_CHECK(Hk>0 && Hq%Hk==0, "Hq must be divisible by positive Hk (GQA)");
     const int dt = dt_of(q);
     TORCH_CHECK(dt!=2 || dropout_p==0.0, "FP32 native varlen forward does not implement dropout");
+    check_bf16_forward(q,k,v,dt,dropout_p);
     if (dropout_p>0.0)
         require_eager_attention(q,"ALU dropout uses a host seed; graph replay would reuse its mask");
     const int batch = (int)cu_q.numel() - 1;
@@ -324,9 +338,12 @@ static std::vector<torch::Tensor> dec(
     c10::optional<torch::Tensor> workspace, c10::optional<torch::Tensor> lse_buffer)
 {
     TORCH_CHECK(q.is_cuda(), "ALU Attention decode requires a HIP/GPU query tensor");
+    TORCH_CHECK(q.scalar_type()!=torch::kBFloat16,
+                "ALU BF16 paged/cache decode is not qualified; use host attention");
     c10::DeviceGuard device_guard(q.device());
-    TORCH_CHECK(q.scalar_type()==torch::kHalf || q.scalar_type()==torch::kBFloat16 ||
-                q.scalar_type()==torch::kFloat32, "decode supports fp16, bf16, and fp32 only");
+    TORCH_CHECK(q.scalar_type()==torch::kHalf ||
+                q.scalar_type()==torch::kFloat32, "native decode supports FP16 and FP32 only");
+    const int dt = dt_of(q);
     TORCH_CHECK(q.is_contiguous(), "q must be contiguous");
     const bool packed=query_start_loc.has_value();
     TORCH_CHECK(q.dim()==(packed?3:4), "expected packed [T,Hq,D] with query_start_loc, or [B,NQ,Hq,D]");
@@ -480,7 +497,7 @@ static std::vector<torch::Tensor> dec(
     p.v_block_stride=v_cache.stride(0); p.v_token_stride=v_cache.stride(1); p.v_head_stride=v_cache.stride(2);
     const void* nk=new_k.has_value() ? new_k->data_ptr() : nullptr;
     const void* nv=new_v.has_value() ? new_v->data_ptr() : nullptr;
-    fa_decode_launch(p,dt_of(q),cur_stream(q),nk,nv);
+    fa_decode_launch(p,dt,cur_stream(q),nk,nv);
     const int error=alu_last_launch_error();
     TORCH_CHECK(error==0,"ALU Attention HIP launch failed (error code ",error,")");
     return {out,lse};
@@ -522,6 +539,7 @@ void gdn_validate_slots(torch::Tensor idx, int64_t slots);
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
     m.attr("ATTENTION_INTEGRATION_ABI") = 1;
     m.attr("ATTENTION_BACKWARD_ABI") = 1;
+    m.attr("ATTENTION_BF16_POLICY_ABI") = 1;
     m.attr("GDN_SLOT_VALIDATION_ABI") = 1;
     m.def("gdn_validate_slots", &gdn_validate_slots, py::arg("indices"), py::arg("slots"));
     m.attr("GDN_DECAY_DTYPE_ABI") = 1;

@@ -89,3 +89,14 @@ native kernel requires aligned contiguous storage; rank-local views are
 normalized after a collective-invariant payload decision. BF16 and TP8
 retain host collective routing. See [QuickReduce lifecycle](QUICKREDUCE.md)
 for rollback, shutdown, and remaining qualification requirements.
+
+## BF16 and compatibility boundaries (C16.5)
+
+Reported ISA eligibility, HSA overrides and ALU force requests do not
+qualify BF16 arithmetic. Automatic vLLM BF16 attention stays host-owned;
+ALU does not request first-config Triton tuning or host custom AR for a
+resolved BF16 model. QuickReduce is FP16-only. A host BF16 warmup can still
+be blocked by hardware-specific tile resource limits. The compatibility-only
+platform fixes ROCm/CUDA-family selection; it cannot supply missing BF16
+kernels or guarantee host success. See NUMERICS.md for the narrower direct
+BF16 forward diagnostic and GPU_QUALIFICATION.md for exact target tests.

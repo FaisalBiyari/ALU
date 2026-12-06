@@ -244,7 +244,6 @@ class AluAttentionImpl(TritonAttentionImpl):
         if self.kv_cache_dtype not in (
             "auto",
             "float16",
-            "bfloat16",
             "float32",
         ):
             return (
@@ -322,7 +321,6 @@ class AluAttentionImpl(TritonAttentionImpl):
 
         if query.dtype not in (
             torch.float16,
-            torch.bfloat16,
             torch.float32,
         ):
             return (
@@ -416,9 +414,12 @@ class AluAttentionImpl(TritonAttentionImpl):
                                        output, output_scale, output_block_scale)
             return output.fill_(0)
 
-        # Backstop if the selector did not expose the model dtype. No native
-        # cache update/attention has been launched by ALU on this path.
-        if query.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
+        # BF16 is host-owned, even with the direct bounded-forward opt-in.
+        # Check actual operands before any ALU launch or cache mutation.
+        if query.dtype == torch.bfloat16 or kv_cache.dtype == torch.bfloat16:
+            if not getattr(self, "_alu_fallback_logged", False):
+                _logger.warning("ALU attention pre-dispatch fallback: BF16 serving is host-owned")
+                self._alu_fallback_logged = True
             return super().forward(layer, query, key, value, kv_cache, attn_metadata,
                                    output, output_scale, output_block_scale)
 

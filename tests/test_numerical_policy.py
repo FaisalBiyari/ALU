@@ -4,6 +4,8 @@ import math
 from pathlib import Path
 import sys
 import unittest
+import os
+from unittest.mock import patch
 
 import torch
 from torch._subclasses.fake_tensor import FakeTensorMode
@@ -50,6 +52,28 @@ class NumericalPolicyTests(unittest.TestCase):
         rounded = ref.half().float()
         self.assertNotEqual(ref[0].item(), rounded[0].item())
         self.assertTrue(torch.isinf(rounded[1]))
+
+    def test_bf16_compatibility_sentinel_declines_even_with_opt_in(self):
+        from alu_attn.torch_op import _eligible
+        with FakeTensorMode(), patch.dict(os.environ, {
+                "ALU_ALLOW_BF16_FP16_ATTENTION": "1", "ALU_FORCE": "1"}):
+            q = torch.empty((1,2,17,64), device="cuda:0", dtype=torch.bfloat16)
+            self.assertFalse(_eligible(q,q,q,.125))
+            h = torch.empty_like(q, dtype=torch.float16)
+            self.assertTrue(_eligible(h,h,h,.125))
+
+    def test_bf16_paged_apis_refuse_before_workspace_or_native_load(self):
+        from alu_attn.paged import create_decode_workspace, paged_attention
+        with FakeTensorMode(), patch.dict(os.environ, {"ALU_ALLOW_BF16_FP16_ATTENTION": "1"}):
+            q = torch.empty((1,2,64), device="cuda:0", dtype=torch.bfloat16)
+            k = torch.empty((1,16,2,64), device="cuda:0", dtype=q.dtype)
+            table = torch.empty((1,1), device="cuda:0", dtype=torch.int32)
+            lengths = torch.empty((1,), device="cuda:0", dtype=torch.int32)
+            loc = torch.empty((2,), device="cuda:0", dtype=torch.int32)
+            with self.assertRaisesRegex(ValueError, "BF16 paged/cache decode"):
+                create_decode_workspace(q,k,table)
+            with self.assertRaisesRegex(ValueError, "BF16 paged/cache decode"):
+                paged_attention(q,k,k,table,lengths,loc)
 
     def test_gemm_verification_rejects_nan_inf_and_wrong_shapes(self):
         ref = torch.tensor([1., 2.])

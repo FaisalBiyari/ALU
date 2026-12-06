@@ -14,7 +14,6 @@ from typing import Optional
 import torch
 
 from .concurrency import DecodePlan, plan_decode, validate_workspace_use
-from .hardware import env_set
 
 
 @dataclass
@@ -38,6 +37,8 @@ def create_decode_workspace(q: torch.Tensor, k_cache: torch.Tensor,
                             return_lse: bool = False,
                             serialized_graph: bool = False) -> DecodeWorkspace:
     """Allocate fixed-shape buffers outside capture; metadata VALUES may change on replay."""
+    if q.dtype == torch.bfloat16 or k_cache.dtype == torch.bfloat16:
+        raise ValueError("ALU BF16 paged/cache decode is not qualified; use host attention")
     if q.dim() not in (3, 4) or not q.is_cuda:
         raise ValueError("workspace requires a HIP/GPU q with packed or rectangular shape")
     if k_cache.dim() != 4 or block_table.dim() != 2:
@@ -95,8 +96,8 @@ def paged_attention(q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tenso
     Qualify cache ownership and concurrent replay on the target GPU. Unlike the
     compatibility API, this path does not silently copy/cast query or cache tensors.
     """
-    if q.dtype == torch.bfloat16 and not env_set("ALU_ALLOW_BF16_FP16_ATTENTION"):
-        raise ValueError("ALU BF16 attention requires explicit FP16-narrowing opt-in")
+    if any(t.dtype == torch.bfloat16 for t in (q, k_cache, v_cache)):
+        raise ValueError("ALU BF16 paged/cache decode is not qualified; use host attention")
     from . import _C
     if getattr(_C, "DECODE_ABI_VERSION", 0) < 3:
         raise RuntimeError("ALU Attention decode ABI 3 is required; rebuild the native extension")

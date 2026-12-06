@@ -309,23 +309,83 @@ def paged_graph(e):
 
 def bf16_policy(e):
     from alu_attn import _C
-    from alu_attn.flash_attn_interface import flash_attn_func
+    from alu_attn.flash_attn_interface import flash_attn_func, flash_attn_with_kvcache
+    from alu_attn.paged import paged_attention, create_decode_workspace
     q, k, v = (rand((1, 2, 17, 64), torch.bfloat16) for _ in range(3))
-    q[0, 0, 0, 0] = 2.**80
+    e.check("BF16/native-policy-ABI", getattr(_C, "ATTENTION_BF16_POLICY_ABI", None) == 1)
+    def dense(q=q, k=k, v=v, dropout=0.):
+        return _C.fwd(q,k,v,.125,False,-1,-1,0.,None,dropout,SEED)
+    q[0,0,0,0] = 2.**80
     with patch.dict(os.environ, {"ALU_ALLOW_BF16_FP16_ATTENTION": "0", "ALU_FORCE": "1"}):
-        e.rejects("native BF16 default rejection", lambda: _C.fwd(q, k, v, .125, False,
-                  -1, -1, 0., None, 0., SEED), "explicitly opt in")
+        e.rejects("native BF16 default rejection", dense, "explicitly opt in")
         e.rejects("public BF16 default rejection", lambda: flash_attn_func(
                   q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)),
                   "explicitly set", ValueError)
-    # Only bounded, representable inputs in explicit opt-in mode. Do not claim
-    # lossless BF16 or run overflowing BF16 values through the narrowed path.
-    q[0, 0, 0, 0] = .25
-    with patch.dict(os.environ, {"ALU_ALLOW_BF16_FP16_ATTENTION": "1", "ALU_FORCE": "0"}):
-        out, lse = _C.fwd(q, k, v, .125, False, -1, -1, 0., None, 0., SEED)
+    q[0,0,0,0] = .25
+    # Explicit opt-in never waives finite normal-range checks, even with force.
+    with patch.dict(os.environ, {"ALU_ALLOW_BF16_FP16_ATTENTION": "1", "ALU_FORCE": "1"}):
+        out, lse = dense()
         ref, rlse = attention(cpu64(q), cpu64(k), cpu64(v), scale=.125)
         e.tensor("bounded opt-in", out, ref, dtype=q.dtype, atol=.004, rtol=.02)
         e.lse("bounded opt-in/lse", lse, rlse)
+        # Zero and the smallest FP16 normal are admissible; the largest BF16
+        # within the FP16 range is tested in an unweighted single-token row.
+        for value in (0., 2.**-14, 65280.):
+            sq = torch.zeros((1,1,1,64),device=q.device,dtype=q.dtype)
+            sv = torch.full_like(sq,value)
+            so,_ = dense(sq,sq,sv)
+            e.tensor(f"BF16/boundary/{value}",so,cpu64(sv),dtype=q.dtype,atol=0.,rtol=0.)
+        for value in (2.**80, 65536., 2.**-15, 2.**-80, float("nan"), float("inf"), -float("inf")):
+            for name, pos in (("q",0),("k",1),("v",2)):
+                args=[q.clone(),k.clone(),v.clone()]
+                args[pos][0,0,0,0]=value
+                e.rejects(f"BF16/{name}/reject/{value}", lambda: dense(*args), "finite FP16 normal range")
+        e.rejects("BF16/dropout",lambda: dense(dropout=.1),"does not support dropout")
+        # Varlen uses the identical native range boundary. Exercise one
+        # independent bounded reference and one extreme value refusal.
+        qv,kv,vv=(t[0].transpose(0,1).contiguous() for t in (q,k,v))
+        offsets=idx([0,17])
+        def var(a,b,c):
+            return _C.fwd_varlen(a,b,c,offsets,offsets,17,17,.125,False,-1,-1,0.,None,0.,SEED)
+        actual=var(qv,kv,vv)
+        e.tensor("BF16/varlen/bounded",actual,ref[0].transpose(0,1),dtype=q.dtype,atol=.004,rtol=.02)
+        bad=kv.clone(); bad[0,0,0]=2.**80
+        e.rejects("BF16/varlen/range",lambda: var(qv,bad,vv),"finite FP16 normal range")
+        e.rejects("BF16/native backward",lambda: _C.bwd(q,q,k,v,out,lse,.125,False,-1,-1,0.,None,0.,SEED),
+                  "BF16 backward is not qualified")
+        e.rejects("BF16/public training",lambda: flash_attn_func(
+            q.transpose(1,2).detach().requires_grad_(),k.transpose(1,2),v.transpose(1,2)),
+            "BF16 backward is not qualified",ValueError)
+        packed=rand((1,2,64),torch.bfloat16)
+        cache_k,cache_v=(rand((1,16,2,64),torch.bfloat16) for _ in range(2))
+        original_k,original_v=cache_k.clone(),cache_v.clone()
+        table,lens,loc=idx([[0]]),idx([1]),idx([0,1])
+        e.rejects("BF16/paged",lambda: paged_attention(packed,cache_k,cache_v,table,lens,loc,
+                  new_k=packed,new_v=packed),"BF16 paged/cache decode is not qualified",ValueError)
+        e.rejects("BF16/workspace",lambda: create_decode_workspace(packed,cache_k,table),
+                  "BF16 paged/cache decode is not qualified",ValueError)
+        e.rejects("BF16/public kvcache",lambda: flash_attn_with_kvcache(
+                  packed.unsqueeze(0),cache_k,cache_v),"BF16 paged/cache decode is not qualified",ValueError)
+        e.rejects("BF16/native append",lambda: _C.dec(
+                  packed,cache_k,cache_v,table,lens,packed,packed,None,None,True,.125,-1,1,
+                  None,False,0.,None,0,None,query_start_loc=loc),
+                  "BF16 paged/cache decode is not qualified")
+        e.tensor("BF16/rejected append K unchanged",cache_k,original_k,dtype=q.dtype,atol=0.,rtol=0.)
+        e.tensor("BF16/rejected append V unchanged",cache_v,original_v,dtype=q.dtype,atol=0.,rtol=0.)
+        # Capture the error boundary without enqueuing a range scan or ALU
+        # kernel. No new device sync is introduced into qualified FP16 paths.
+        stream=torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            graph=torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph,stream=stream):
+                try:
+                    dense()
+                except RuntimeError as exc:
+                    rejected="requires eager execution" in str(exc)
+                else:
+                    rejected=False
+        e.check("BF16/capture refused",rejected)
 
 
 def gdn_decode(e):

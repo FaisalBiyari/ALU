@@ -73,21 +73,19 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
             return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
 
         import torch
-        from alu_attn.hardware import env_set
         from alu_attn.concurrency import SUPPORTED_HEAD_DIMS
         from vllm import envs
         cap = resolve_capability()
         config = attn_selector_config
         dtype = getattr(config, "dtype", None)
         eligible = (cap["BACKEND"]["enabled"]
-                    and dtype in (torch.float16, torch.bfloat16, torch.float32)
-                    and (dtype != torch.bfloat16 or env_set("ALU_ALLOW_BF16_FP16_ATTENTION"))
+                    and dtype in (torch.float16, torch.float32)
                     and getattr(config, "head_size", None) in SUPPORTED_HEAD_DIMS
                     and not getattr(envs, "VLLM_BATCH_INVARIANT", False)
                     and not any(getattr(config, key, False) for key in
                                 ("use_mla", "use_sparse", "has_sink", "use_mm_prefix"))
                     and getattr(config, "kv_cache_dtype", "auto") in
-                        ("auto", "float16", "bfloat16", "float32"))
+                        ("auto", "float16", "float32"))
         if eligible:
             try:
                 from alu_attn.vllm_backend import ensure_backend_registered
@@ -116,7 +114,8 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
     @classmethod
     def check_and_update_config(cls, vllm_config):
         cap = resolve_capability()
-        if cap["TRITON_PIN"]["enabled"]:
+        from alu_attn.custom_ar_policy import bf16_model
+        if cap["TRITON_PIN"]["enabled"] and not bf16_model(vllm_config):
             # A genuine stock vLLM var (VLLM_TRITON_*), NOT a
             # VLLM_ROCM_GFX1030_* var. Respect any user override.
             if "VLLM_TRITON_FORCE_FIRST_CONFIG" not in os.environ:
