@@ -64,6 +64,9 @@ def main():
     p.add_argument("--engine-sha256", required=True)
     p.add_argument("--addon", type=Path, required=True)
     p.add_argument("--addon-sha256", required=True)
+    p.add_argument("--host-wheel", type=Path)
+    p.add_argument("--host-wheel-sha256")
+    p.add_argument("--experimental-bf16-lds", action="store_true")
     p.add_argument("--expected-gpus", type=int, required=True)
     p.add_argument("--allow-hsa-override", action="store_true")
     p.add_argument("--report", type=Path, required=True)
@@ -76,6 +79,19 @@ def main():
     verify_wheel(a.addon, ROOT, "addon")
     inventory = {name: verify_package_bytes(wheel, name) for name, wheel in (
         ("alu_attn", a.engine), ("alu_qwen3827", a.addon))}
+    require(bool(a.host_wheel) == bool(a.host_wheel_sha256)
+            and (not a.experimental_bf16_lds or a.host_wheel),
+            "experimental host requires verified host wheel and SHA-256")
+    host = None
+    if a.host_wheel:
+        require(digest(a.host_wheel) == a.host_wheel_sha256, "trusted host wheel digest mismatch")
+        host = {"wheel_sha256": a.host_wheel_sha256,
+                "verified_files": verify_package_bytes(a.host_wheel, "vllm")}
+        if a.experimental_bf16_lds:
+            from bf16_lds_host import verify_candidate_wheel, verify_installed_candidate
+            host.update(verify_candidate_wheel(a.host_wheel))
+            require(verify_installed_candidate()["candidate_sha256"] == host["candidate_sha256"],
+                    "installed host candidate differs from approved wheel")
     native = verify_native_archive(a.engine)
     import torch
     from alu_attn.hardware import probe_hardware
@@ -90,7 +106,12 @@ def main():
     for i in range(a.expected_gpus):
         props = torch.cuda.get_device_properties(i)
         devices.append({"ordinal": i, "name": props.name, "reported_arch": props.gcnArchName,
-                        "memory_bytes": props.total_memory, "compute_units": props.multi_processor_count})
+                        "memory_bytes": props.total_memory, "compute_units": props.multi_processor_count,
+                        "shared_memory_per_block": getattr(props, "shared_memory_per_block", None)})
+    if a.experimental_bf16_lds:
+        require(all(str(dev["reported_arch"]).split(":", 1)[0] == "gfx1030"
+                    and dev["shared_memory_per_block"] == 65536 for dev in devices),
+                "experimental LDS candidate requires gfx1030 and reported 64 KiB per-block LDS")
     peers = [[i == j or torch.cuda.can_device_access_peer(i, j)
               for j in range(a.expected_gpus)] for i in range(a.expected_gpus)]
     abi = verify_installed_native(native_identity(ROOT), expected_hashes={
@@ -101,7 +122,7 @@ def main():
               "hardware_mode": status.mode, "architectures": list(status.architectures),
               "devices": devices, "peer_access": peers,
               "native_identity": native_identity(ROOT), "native_abi": abi,
-              "verified_package_files": inventory}
+              "verified_package_files": inventory, "verified_host": host}
     with a.report.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2, allow_nan=False)
         stream.write("\n")
