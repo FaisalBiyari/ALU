@@ -236,6 +236,16 @@ def model_args(args, env):
 def serve_command(args, env):
     tuned = args.profile == "tuned"
     bf16 = args.dtype == "bfloat16"
+    env.pop("ALU_EXPERIMENTAL_BF16_LDS", None)
+    if args.experimental_bf16_lds:
+        require(bf16 and not tuned and not args.int4 and not args.reuse_cache
+                and env.get("ALU_CI_ISOLATED_RUNNER") == "1"
+                and ipaddress.ip_address(args.host).is_loopback,
+                "BF16 LDS candidate requires isolated loopback BF16 qualification and fresh caches")
+        for name in ("ALU_DISABLE", "VLLM_BATCH_INVARIANT"):
+            require(env.get(name, "").strip().lower() in ("", "0", "false", "no", "off"),
+                    "BF16 LDS candidate cannot override " + name)
+        env["ALU_EXPERIMENTAL_BF16_LDS"] = "1"
     if bf16:
         require(not tuned and not args.int4, "BF16 is a host qualification-only unquantized profile")
         require(not args.trust_local_code and not args.allow_download,
@@ -382,6 +392,9 @@ def serve(args):
     check_target()
     env = sdk_env()
     argv = serve_command(args, env)
+    if args.experimental_bf16_lds:
+        from bf16_lds_host import verify_installed_candidate
+        verify_installed_candidate()
     # Preflight sees the exact same GPU visibility, HSA overrides and SDK as launch.
     probe_env = {k: v for k, v in env.items() if k != "VLLM_API_KEY"}
     verify_installed(probe_env, tp=args.tp)
@@ -420,6 +433,8 @@ def parser():
     srv.add_argument("--trust-local-code", action="store_true",
                      help="execute reviewed local model code; never for remote IDs")
     srv.add_argument("--int4", action="store_true")
+    srv.add_argument("--experimental-bf16-lds", action="store_true",
+                     help="isolated BF16 diagnostic with pinned experimental host")
     srv.add_argument("--dtype", choices=("float16", "bfloat16"), default="float16",
                      help="BF16 is a host-only qualification diagnostic, not a tuned profile")
     srv.add_argument("--language-model-only", action="store_true",
