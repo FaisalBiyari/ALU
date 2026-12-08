@@ -262,6 +262,8 @@ class CaptureProbe:
                 after=self.write_state(tensor[untouched],layer=index,kind=kind,
                     identity=previous["identity"],slot=untouched,role="untouched-after")
                 self.untouched.append({"before":previous["name"],"after":after["name"],
+                                       "during":{"run":self.label,"phase":self.current[0]["phase"]},
+                                       "selected_slots":list(slots),
                                        "same_bytes":previous["sha256"]==after["sha256"]})
         self.completed.add(index)
 
