@@ -41,6 +41,27 @@ class RocmHostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.original(m.WARMUP,raw+b"# drift")
 
+    def test_stock_host_requires_original_module_bytes(self):
+        import zipfile
+        source=b"original\n"
+        expected=(len(source),lds.git_blob(source),lds.sha_bytes(source))
+        with tempfile.TemporaryDirectory() as tmp:
+            wheel=Path(tmp)/"host.whl"
+            with patch.object(lds,"verify_host_wheel_identity",return_value="0.34.0"), \
+                 patch.object(m,"IDENTITIES",{m.WARMUP:expected}), \
+                 patch.object(lds,"SOURCE_SIZE",expected[0]), \
+                 patch.object(lds,"SOURCE_BLOB",expected[1]), \
+                 patch.object(lds,"SOURCE_SHA256",expected[2]):
+                for raw in (source,b"patched\n"):
+                    with zipfile.ZipFile(wheel,"w") as archive:
+                        archive.writestr(m.WARMUP,raw)
+                        archive.writestr(lds.MODULE,source)
+                    if raw==source:
+                        self.assertEqual(m.verify_stock_preimages(wheel)["variant"],"pinned-stock-preimages")
+                    else:
+                        with self.assertRaisesRegex(ValueError,"unmodified pinned"):
+                            m.verify_stock_preimages(wheel)
+
     def test_fixed_gemm_scope_and_no_batch_dependent_config(self):
         helper = next(n for n in ast.parse(m.GEMM_HELPER).body if isinstance(n,ast.FunctionDef))
         device = NS(type="cuda")

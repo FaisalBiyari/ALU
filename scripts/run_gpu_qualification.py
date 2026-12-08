@@ -167,6 +167,8 @@ def main():
     p.add_argument("--addon-sha256", required=True)
     p.add_argument("--host-wheel", type=Path)
     p.add_argument("--host-wheel-sha256")
+    p.add_argument("--rocm-host-compat", action="store_true",
+                   help="qualify the exact guard-only host variant")
     p.add_argument("--expected-gpus", type=int, required=True)
     p.add_argument("--allow-hsa-override", action="store_true")
     p.add_argument("--qr-tp", type=int, choices=(2, 4), action="append", default=[])
@@ -188,7 +190,7 @@ def main():
     require(len(set(a.qr_tp)) == len(a.qr_tp) and all(tp <= a.expected_gpus for tp in a.qr_tp),
             "invalid requested QuickReduce clique sizes")
     require(not (a.qr_serialized_graph or a.qr_peer_link) or bool(a.qr_tp), "QR opt-in requires --qr-tp")
-    require(bool(a.host_wheel) == bool(a.host_wheel_sha256) and (not a.qr_peer_link or a.host_wheel),
+    require(bool(a.host_wheel) == bool(a.host_wheel_sha256) and (not (a.qr_peer_link or a.rocm_host_compat) or a.host_wheel),
             "experimental peer-link qualification requires approved host wheel and SHA-256")
     cases = read_cases(ROOT / "tests/gpu_correctness.py")
     output = a.output_dir.expanduser().resolve()
@@ -207,6 +209,7 @@ def main():
               "case_timeout_seconds": a.case_timeout,
               "qr_serialized_graph_requested": a.qr_serialized_graph,
               "qr_peer_link_requested": a.qr_peer_link,
+              "rocm_host_compat": a.rocm_host_compat,
               "python": sys.version.split()[0],
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
@@ -289,10 +292,20 @@ def main():
             command += ["--host-wheel", str(host), "--host-wheel-sha256", a.host_wheel_sha256]
             report["wheels"]["host"] = {"name": host.name, "sha256": a.host_wheel_sha256}
             save()
+        if a.rocm_host_compat:
+            command.append("--rocm-host-compat")
         run_step("preflight", command)
         hardware = json.loads(preflight.read_text())
         require(hardware["status"] == "passed" and len(hardware["native_abi"]) == 10
                 and len(hardware["devices"]) == a.expected_gpus, "incomplete preflight")
+        if a.host_wheel:
+            from rocm_host import GUARD_VARIANT
+            verified = hardware.get("verified_host") or {}
+            require(verified.get("wheel_sha256") == a.host_wheel_sha256 and
+                    verified.get("variant") == (GUARD_VARIANT if a.rocm_host_compat else "pinned-stock-preimages") and
+                    (not a.rocm_host_compat or verified.get("import_origin_verified") is True),
+                    "missing verified requested native host variant")
+            report["verified_host"] = verified
         report["hardware_report"] = preflight.name
         save()
         run_step("entrypoints", py("scripts/check_installed_plugins.py", "--expect-platform", "active"))

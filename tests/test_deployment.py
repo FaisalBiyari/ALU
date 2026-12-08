@@ -65,6 +65,21 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--kv-cache-dtype")+1], "float16")
         self.assertNotIn("ALU_DISABLE_TRITON_PIN", env)
 
+    def test_experimental_qr_managed_launch_is_isolated_local_fp16(self):
+        good = {"ALU_QR_ALLOW_PCIE":"1","ALU_CI_ISOLATED_RUNNER":"1",
+                "ALU_QR_QUALIFICATION_EVIDENCE":"1","ALU_DISABLE_CUSTOM_AR":"1"}
+        cmd, env = self.command("--tp","2",env=dict(good))
+        self.assertIn("--disable-custom-all-reduce",cmd)
+        self.assertEqual(env["ALU_QR_ALLOW_PCIE"],"1")
+        for args in (("--profile","tuned"),("--dtype","bfloat16"),("--tp","1"),
+                     ("--reuse-cache",),("--trust-local-code",),("--allow-network",)):
+            with self.assertRaisesRegex(ValueError,"experimental QR"):
+                self.command(*args,env=dict(good))
+        with self.assertRaisesRegex(ValueError,"experimental QR"):
+            self.command(env={"ALU_QR_ALLOW_PCIE":"1"})
+        cmd, env = self.command("--profile","tuned",env={"ALU_QR_ALLOW_PCIE":"0"})
+        self.assertNotIn("ALU_QR_QUALIFICATION_EVIDENCE",env)
+
     def test_lds_requires_explicit_isolated_matching_precision(self):
         key = "ALU_LDS_DTYPE"
         default_cmd, default_env = self.command(env={key: "bfloat16", "ALU_CI_ISOLATED_RUNNER": "1"})

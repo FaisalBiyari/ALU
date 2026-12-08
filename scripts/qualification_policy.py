@@ -28,6 +28,9 @@ def validate_qr_cell(cell):
             "explicit QR arms require FP16 TP2/TP4 qualification profile")
     require("qr-reference" in arms and bool(arms.intersection(QR_CANDIDATES)),
             "QR candidate requires a matched qr-reference arm")
+    require(all(cell["arms"].index("qr-reference") < cell["arms"].index(candidate)
+                for candidate in arms.intersection(QR_CANDIDATES)),
+            "run matched QR reference before candidates")
 
 
 def qr_controls(cell, arm):

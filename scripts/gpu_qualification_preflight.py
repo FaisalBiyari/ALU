@@ -105,6 +105,9 @@ def main():
             if a.lds_dtype:
                 from lds_host import MODULE
                 host["candidate_sha256"] = host["modules"][MODULE]["patched_sha256"]
+        else:
+            from rocm_host import verify_stock_preimages
+            host.update(verify_stock_preimages(a.host_wheel))
     native = verify_native_archive(a.engine)
     import torch
     from alu_attn.hardware import probe_hardware

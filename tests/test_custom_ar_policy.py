@@ -295,6 +295,34 @@ class HostBoundaryTests(unittest.TestCase):
         self.assertIs(c.all_reduce(inp), inp)
         self.assertEqual(self.events[-1], "host-reduce")
 
+    def test_qr_observation_reports_actual_submission_and_close_once(self):
+        self.torch.distributed.get_rank = Mock(return_value=0)
+        self.cfg = config(disabled=True)
+        self.qr.disabled = False
+        self.qr._peer_mode = True
+        self.qr._peer_probe_rounds = 4
+        self.qr._gather = lambda vote: [vote,vote]
+        self.qr.world = 2
+        self.qr.should_quick_allreduce.return_value = True
+        self.qr.quick_all_reduce.return_value = "native-result"
+        with patch.dict(os.environ, {"ALU_QR_QUALIFICATION_EVIDENCE":"1",
+                                     "ALU_CI_ISOLATED_RUNNER":"1"}):
+            with patch("builtins.print") as output:
+                c = self.communicator.AluCommunicator("cpu","gpu","device","tp:0")
+                inp = NS(dtype="torch.float16")
+                self.assertEqual(c.all_reduce(inp),"native-result")
+                self.assertEqual(c.all_reduce(inp),"native-result")
+                self.torch.cuda.is_current_stream_capturing.return_value = True
+                self.assertEqual(c.all_reduce(inp),"native-result")
+                c.destroy()
+        import json
+        rows = [json.loads(call.args[0].split("ALU_C16_QR_EVIDENCE ",1)[1])
+                for call in output.call_args_list]
+        self.assertEqual([r["event"] for r in rows],
+                         ["init","native-eager","native-capture","close"])
+        self.assertTrue(all(r["route"]=="peer-link" and r["probes"]==4 and
+                            r["host_custom_ar"] is False and r["rank"]==0 for r in rows))
+
     def test_eager_preserved_and_unexpected_capture_rejected(self):
         c = self.communicator.AluCommunicator("cpu", "gpu", "device", "tp:0")
         self.assertTrue(c.use_custom_allreduce)

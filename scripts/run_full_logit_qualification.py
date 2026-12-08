@@ -23,7 +23,7 @@ from qualification_runtime import (private_caches, require_idle, run_qualified_w
                                    save_json, log_evidence)
 from run_serving_matrix import (ARMS, CORPUS, SEED, exact_ids, model_fingerprint,
                                 read_plan, verify_model, tokenize_corpus, arm_controls)
-from qualification_policy import QR_ROUTES, QR_CANDIDATES, qr_route_evidence
+from qualification_policy import QR_ROUTES, QR_CANDIDATES, qr_route_evidence, PRECISION_CONTROLS
 from model_numerics import POLICY, full_logit_metrics, log_softmax
 from capture_probe import validate_schedule
 from logit_memory import (DEFAULT_BATCHED_TOKENS, memory_envelope, idle_baseline,
@@ -112,8 +112,9 @@ def worker(config_path, result_path):
     prompts = validate_prompts(cfg["prompts"], cfg["cell"]["max_len"])
     model, cell, arm = cfg["model"], cfg["cell"], cfg["arm"]
     envelope = cfg["envelope"]
-    require(arm in cell["arms"] and all(os.getenv(k) == v for k,v in arm_controls(cell, arm).items()),
-            "worker environment differs from sealed arm")
+    requested_controls = dict(PRECISION_CONTROLS, **arm_controls(cell, arm))
+    require(arm in cell["arms"] and all(os.getenv(k) == v for k,v in requested_controls.items()),
+            "worker environment differs from sealed arm or precision policy")
     require(fingerprint(cfg["context"]) == cfg["context_sha256"]
             and cfg["context"]["prompts"] == prompts
             and cfg["context"]["cell"] == cell
@@ -164,7 +165,7 @@ def worker(config_path, result_path):
     require(vocab == envelope["vocab"] and all(i < vocab for ids in prompts.values() for i in ids),
             "prompt token or model vocabulary outside envelope")
     report = {"status": "running", "arm": arm, "vocab": vocab, "config": kwargs,
-              "context_sha256": cfg["context_sha256"],
+              "context_sha256": cfg["context_sha256"], "observed_startup_controls": requested_controls,
               "model_fingerprint": model_fingerprint(model), "requests": {}, "schedule": {}}
     save_json(result_path, report)
     try:
@@ -257,6 +258,12 @@ def validate_capture(value, arm, prompts, fingerprint, *, context=None):
                 and vocab == envelope["vocab"]
                 and value.get("resolved_model_dtype") == "torch." + context["cell"].get("dtype","float16"),
                 "capture context, vocabulary or resolved precision differs")
+        # Historical C16.10 receipts remain readable; C16.12 receipts bind
+        # the exact startup policy and cannot be substituted for older captures.
+        if "precision_controls" in context:
+            require(context["precision_controls"] == PRECISION_CONTROLS and
+                    value.get("observed_startup_controls") == dict(PRECISION_CONTROLS, **arm_controls(context["cell"],arm)),
+                    "capture startup precision or route controls differ")
         expected = {k:envelope[k] for k in ("max_model_len","max_num_seqs","max_num_batched_tokens")}
         expected.update(tp=context["cell"]["tp"],
                         cache_dtype="auto" if context["cell"].get("dtype")=="bfloat16" else "float16",
@@ -612,7 +619,7 @@ def controller():
         effective={k:v for k,v in envelope.items() if k!="gmu_cap"}
         context={"commit":commit,"plan_sha256":a.plan_sha256,"cell":cell,
                  "model_fingerprint":report["model_fingerprint"],"prompts":prompts,
-                 "policy":POLICY,"seed":SEED,"decode_steps":DECODE_STEPS,
+                 "policy":POLICY,"precision_controls":PRECISION_CONTROLS,"seed":SEED,"decode_steps":DECODE_STEPS,
                  "wheels":report["wheels"],"host_wheel_sha256":a.host_wheel_sha256,
                  "verified_host":report["verified_host"],"lds_dtype":a.lds_dtype,
                  "rocm_host_compat":a.rocm_host_compat,"gpu_masks":report["gpu_masks"],

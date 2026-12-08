@@ -37,11 +37,16 @@ class QualificationRunnerTests(unittest.TestCase):
             "ALU_QR_SERIALIZED_GRAPH": "1", "ALU_QR_ALLOW_PCIE": "1", "HF_TOKEN": "fixture",
             "VLLM_API_KEY": "fixture", "LD_PRELOAD": "/other.so",
             "PYTHONPATH": "/other", "NCCL_DEBUG": "INFO",
-            "ALU_ALLOW_BF16_FP16_ATTENTION": "1", "ROCM_HOME": "/sdk",
+            "ALU_ALLOW_BF16_FP16_ATTENTION": "1", "ALU_ALLOW_FP16_LOGITS": "1",
+            "ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD": "1", "ALU_QR_QUALIFICATION_EVIDENCE": "1",
+            "ROCM_HOME": "/sdk",
         }, allow_override=False)
         self.assertEqual(result["ROCR_VISIBLE_DEVICES"], "2,0")
         self.assertEqual(result["ROCM_HOME"], "/sdk")
         self.assertEqual(result["ALU_ALLOW_BF16_FP16_ATTENTION"], "0")
+        self.assertEqual(result["ALU_ALLOW_FP16_LOGITS"], "0")
+        self.assertEqual(result["ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD"], "0")
+        self.assertNotIn("ALU_QR_QUALIFICATION_EVIDENCE", result)
         for name in ("ALU_FORCE", "ALU_DISABLE", "ALU_W4A16_EXT", "ALU_QR_SERIALIZED_GRAPH",
                      "ALU_QR_ALLOW_PCIE", "HF_TOKEN", "VLLM_API_KEY", "LD_PRELOAD", "PYTHONPATH", "NCCL_DEBUG"):
             self.assertNotIn(name, result)

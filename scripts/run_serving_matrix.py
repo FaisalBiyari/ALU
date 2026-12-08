@@ -28,7 +28,8 @@ from run_gpu_qualification import worker_environment, MASKS
 from qualification_runtime import (private_caches, require_idle, run_qualified_worker,
                                    save_json, stop_group, short_ipc, port_available, log_evidence)
 from model_numerics import POLICY, delta_metrics, logprob_gate, ranked_tail
-from qualification_policy import QR_ROUTES, QR_CANDIDATES, qr_controls, validate_qr_cell, qr_route_evidence
+from qualification_policy import (QR_ROUTES, QR_CANDIDATES, qr_controls, validate_qr_cell,
+                                  qr_route_evidence, PRECISION_CONTROLS)
 
 SEED = 160034
 # Text is tokenized once with the local model's tokenizer, then identical token
@@ -426,6 +427,12 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
         parsed = deploy_parser().parse_args(args)
         preview_env = dict(local)
         report["managed_argv"] = serve_command(parsed, preview_env)
+        # Direct CPU unit fixtures may call run_arm without the controller.
+        # Real qualification workers must carry the frozen policy.
+        if local.get("ALU_C16_WORKER") == "1":
+            require(all(preview_env.get(k) == v for k,v in
+                        dict(PRECISION_CONTROLS, **arm_controls(cell,arm)).items()),
+                    "managed launch altered sealed route or precision controls")
         report["effective_controls"] = {k: v for k, v in preview_env.items()
                                         if k.startswith("ALU_") or k in MASKS
                                         or k.startswith("HSA_OVERRIDE_GFX_VERSION")
@@ -632,6 +639,7 @@ def main():
     env = worker_environment(prepared_env, allow_override=a.allow_hsa_override)
     report = {"schema": 1, "commit": commit, "plan_sha256": a.plan_sha256,
               "status": "running", "seed": SEED, "numerical_policy": POLICY,
+              "precision_controls": PRECISION_CONTROLS,
               "selected_cells": sorted(selected), "selected_bf16_arm": a.bf16_arm,
               "selected_single_arm": selected_arm,
               "lds_dtype": a.lds_dtype, "rocm_host_compat": a.rocm_host_compat,

@@ -72,6 +72,28 @@ class ServingMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "BF16"):
             self.read(plan)
 
+    def test_explicit_qr_arms_require_matching_fp16_qualification(self):
+        plan = copy.deepcopy(self.plan)
+        cell = plan["cells"][0]
+        cell.update(profile="qualification", arms=["compat", "active", "qr-reference", "qr-peer-link"])
+        self.assertEqual(self.read(plan), plan)
+        from qualification_policy import QR_ROUTES
+        self.assertEqual(m.arm_controls(cell,"qr-peer-link")["ALU_QR_ALLOW_PCIE"], "1")
+        self.assertEqual(m.arm_controls(cell,"qr-peer-link")["ALU_QR_SERIALIZED_GRAPH"], "1")
+        self.assertEqual(m.arm_controls(cell,"qr-reference")["ALU_DISABLE_QUICK_REDUCE"], "1")
+        self.assertEqual(m.arm_controls(cell,"qr-reference")["ALU_DISABLE_CUSTOM_AR"], "1")
+        self.assertEqual(m.arm_controls(cell,"active"), {})
+        cell["graphs"] = False
+        self.assertEqual(m.arm_controls(cell,"qr-peer-link")["ALU_QR_SERIALIZED_GRAPH"], "0")
+        for key,value in (("tp",1),("tp",8),("profile","tuned"),
+                          ("arms",["compat","active","qr-peer-link"]),
+                          ("arms",["compat","active","qr-peer-link","qr-reference"]),
+                          ("arms",["compat","active","qr-reference"])):
+            bad=copy.deepcopy(plan)
+            bad["cells"][0][key]=value
+            with self.assertRaises(ValueError):
+                self.read(bad)
+
     def test_gemma_lds_head_size_contract(self):
         plan = copy.deepcopy(self.plan)
         plan["models"]["q"]["int4"] = False

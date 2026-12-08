@@ -11,7 +11,7 @@ import re
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from run_serving_matrix import ARMS, read_plan, model_fingerprint, exact_ids
+from run_serving_matrix import ARMS, read_plan, model_fingerprint, exact_ids, arm_controls
 from run_full_logit_qualification import bounded_json, MAX_CONTROL_BYTES, MAX_CAPTURE_BYTES
 from model_numerics import require, finite_vector
 from alu_deploy import digest
@@ -107,7 +107,7 @@ def main():
                 "source arm evidence path differs")
         row=read_approved(a.matrix.parent/expected,sha,MAX_CAPTURE_BYTES)
         require(row["startup"]=="passed" and row["teardown"]=="passed"
-                and row["route_request"]==ARMS[name],"incomplete source serving arm")
+                and row["route_request"]==arm_controls(cell,name),"incomplete source serving arm")
         return row["requests"]
     r=arm(a.reference_arm,a.reference_sha256)
     c=arm(a.active_arm,a.active_sha256)

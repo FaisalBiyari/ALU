@@ -135,6 +135,26 @@ def apply(checkout, commit, with_lds):
     return report
 
 
+def verify_stock_preimages(wheel):
+    """Check every host module touched by C16 patches against pinned originals.
+
+    This is not proof of the whole vLLM source tree or compiled binary build.
+    The independently approved wheel hash/build receipt still establishes scope.
+    """
+    version = lds.verify_host_wheel_identity(wheel)
+    expected = dict(IDENTITIES, **{lds.MODULE: (lds.SOURCE_SIZE, lds.SOURCE_BLOB, lds.SOURCE_SHA256)})
+    result = {}
+    with zipfile.ZipFile(wheel) as archive:
+        for path, identity in expected.items():
+            raw = archive.read(path)
+            lds.require((len(raw), lds.git_blob(raw), lds.sha_bytes(raw)) == identity,
+                        "unmodified pinned host preimage required: " + path)
+            result[path] = {"source_sha256": identity[2], "source_blob": identity[1],
+                            "source_bytes": identity[0]}
+    return {"variant": "pinned-stock-preimages", "host_version": version,
+            "host_commit": lds.HOST_COMMIT, "modules": result}
+
+
 def verify_wheel(wheel, with_lds):
     version = lds.verify_host_wheel_identity(wheel)
     with zipfile.ZipFile(wheel) as archive:
