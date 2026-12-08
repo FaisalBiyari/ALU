@@ -1,16 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """CPU lifecycle and continuation regression tests; no ROCm dependency."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import socket
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from qualification_runtime import (private_caches, recoverable_numerical_failure,
-                                   require_idle, run_logged, save_json)
+                                   require_idle, run_logged, save_json, short_ipc,
+                                   port_available, log_evidence, run_qualified_worker)
 
 
 class QualificationRuntimeTests(unittest.TestCase):
@@ -68,6 +73,75 @@ class QualificationRuntimeTests(unittest.TestCase):
             self.assertTrue(Path(x[key]).is_dir())
         with self.assertRaises(FileExistsError):
             private_caches({}, a)
+
+    def test_long_evidence_path_uses_real_short_private_ipc(self):
+        directory = self.root / ("deep-" + "x"*100) / ("nested-" + "y"*100)
+        directory.mkdir(parents=True)
+        with short_ipc({"TMPDIR": str(directory), "VLLM_RPC_BASE_PATH": "/wrong"}, directory) as env:
+            root = Path(env["TMPDIR"])
+            self.assertEqual(root, Path(env["VLLM_RPC_BASE_PATH"]))
+            self.assertEqual(root.resolve(), root)
+            self.assertFalse(root.is_relative_to(directory))
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            self.assertLessEqual(len(os.fsencode(root)) + 37, 107)
+            # A real AF_UNIX bind with the upstream UUID-length suffix.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                endpoint = root / ("a"*36)
+                sock.bind(str(endpoint))
+                endpoint.unlink()
+        self.assertFalse(root.exists())
+        self.assertEqual(json.loads((directory/"ipc.json").read_text())["status"],
+                         "removed-empty-after-clean-exit")
+
+    def test_ipc_failure_preserves_scratch_and_evidence(self):
+        with self.assertRaisesRegex(RuntimeError, "fixture"):
+            with short_ipc({}, self.root) as env:
+                root = Path(env["TMPDIR"])
+                self.addCleanup(shutil.rmtree, root, True)
+                (root/"diagnostic").write_text("keep")
+                raise RuntimeError("fixture")
+        self.assertEqual((root/"diagnostic").read_text(), "keep")
+        self.assertIn("retained-on-failure", (self.root/"ipc.json").read_text())
+        with self.assertRaises(FileExistsError):
+            with short_ipc({}, self.root):
+                self.fail("must not overwrite existing evidence")
+
+    def test_port_probe_reuses_time_wait_but_refuses_listener(self):
+        with socket.socket() as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            port = server.getsockname()[1]
+            with self.assertRaisesRegex(RuntimeError, "remains unavailable"):
+                port_available(port, timeout=0)
+            # Server actively closes the accepted connection (TIME_WAIT).
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+                conn, _ = server.accept()
+                conn.shutdown(socket.SHUT_WR)
+                self.assertEqual(client.recv(1), b"")
+                client.shutdown(socket.SHUT_WR)
+                conn.settimeout(2)
+                self.assertEqual(conn.recv(1), b"")
+                conn.close()
+        port_available(port, timeout=0)
+
+    def test_retained_log_hash_and_unsealed_log(self):
+        log = self.root/"server.log"
+        self.assertEqual(log_evidence(log, sealed=True)["status"],"not-created")
+        log.write_bytes(b"failed worker\n")
+        self.assertEqual(log_evidence(log, sealed=True)["sha256"],
+                         hashlib.sha256(log.read_bytes()).hexdigest())
+        self.assertNotIn("sha256",log_evidence(log,sealed=False))
+
+    def test_worker_failure_preserves_log_and_rechecks_idle(self):
+        log = self.root/"worker.log"
+        with patch("qualification_runtime.require_idle") as idle:
+            rc = run_qualified_worker([sys.executable, "-I", "-c", "print('error'); raise SystemExit(7)"],
+                                      env=dict(os.environ), directory=self.root, log=log, timeout=5)
+            self.assertEqual(rc, 7)
+            self.assertEqual(idle.call_count, 2)
+        self.assertIn("error",log.read_text())
+        self.assertTrue((self.root/"ipc.json").is_file())
 
     def test_real_subprocess_success_failure_and_timeout(self):
         for rc in (0, 7):

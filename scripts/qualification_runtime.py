@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Private qualification lifecycle helpers; never terminate unrelated processes."""
+from contextlib import contextmanager
+import errno
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import signal
+import socket
+import stat
 import subprocess
+import tempfile
 import time
 
 
@@ -27,6 +33,90 @@ def private_caches(env, directory):
         path.mkdir(mode=0o700)
         local[key] = str(path)
     return local
+
+
+@contextmanager
+def short_ipc(env, directory):
+    """Use a real short, private Linux IPC root, independent of evidence depth.
+
+    vLLM 0.34's VLLM_RPC_BASE_PATH appends a UUID; other rendezvous use
+    tempfile.gettempdir(). Never depend on an inherited TMPDIR or symlink.
+    Callers must finish their owned process group and verify KFD idleness
+    before a normal exit. Preserve nonempty or failed scratch directories
+    for inspection, rather than recursively deleting potential live files.
+    """
+    directory = Path(directory)
+    record = directory / "ipc.json"
+    if record.exists():
+        raise FileExistsError(record)
+    root = Path(tempfile.mkdtemp(prefix="alu-ipc-", dir="/tmp")).resolve(strict=True)
+    info = {"path": str(root), "status": "allocated; cleanup not verified"}
+    try:
+        mode = root.stat()
+        if (mode.st_uid != os.geteuid() or stat.S_IMODE(mode.st_mode) != 0o700
+                or len(os.fsencode(root)) > 48):
+            raise RuntimeError("short owner-only IPC directory unavailable")
+        save_json(record, info)
+        local = dict(env, TMPDIR=str(root), VLLM_RPC_BASE_PATH=str(root))
+        yield local
+    except BaseException:
+        info["status"] = "retained-on-failure; inspect after verified worker reset"
+        raise
+    else:
+        try:
+            root.rmdir()
+        except FileNotFoundError:
+            info["status"] = "already-removed"
+        except OSError as exc:
+            # No recursive cleanup, no signals, and no reuse of old paths.
+            info["status"] = "retained; scratch not empty or unavailable"
+            info["cleanup_errno"] = exc.errno
+        else:
+            info["status"] = "removed-empty-after-clean-exit"
+    finally:
+        save_json(record, info)
+
+
+def port_available(port, *, timeout=5):
+    """Probe loopback availability without treating TIME_WAIT as a listener.
+
+    SO_REUSEADDR permits reuse after a compatible listener's TIME_WAIT.
+    A bounded EADDRINUSE retry covers non-reusable prior sockets. Never use
+    SO_REUSEPORT, connect to an unknown server, or kill port owners.
+    This is a probe, not a reservation across exec; isolated host required.
+    """
+    if not 1 <= port <= 65535 or not 0 <= timeout <= 150:
+        raise ValueError("invalid port probe bounds")
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(("127.0.0.1", port))
+                sock.listen(1)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(
+                    f"loopback port {port} remains unavailable; inspect listener/TIME_WAIT "
+                    "and reset the isolated worker if necessary") from exc
+            time.sleep(min(.25, remaining))
+
+
+def log_evidence(path, *, sealed):
+    """Inventory a retained log. Hash only after owned workers have stopped."""
+    path = Path(path)
+    result = {"path": path.name, "status": "not-created"}
+    if path.is_file():
+        result.update(status="retained" if sealed else "retained-unsealed",
+                      bytes=path.stat().st_size)
+        if sealed:
+            with path.open("rb") as stream:
+                result["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return result
 
 
 def group_exists(pgid):
@@ -93,6 +183,17 @@ def require_idle(*, timeout=30, root=Path("/sys/class/kfd/kfd/proc")):
         if time.monotonic() >= deadline:
             raise RuntimeError("GPU clients remain; stop and reset isolated worker")
         time.sleep(.25)
+
+
+def run_qualified_worker(argv, *, env, directory, log, timeout):
+    """Short IPC, exclusive GPU worker and retained logs, even on failure."""
+    require_idle()
+    with short_ipc(env, directory) as local:
+        try:
+            return run_logged(argv, env=local, log=log, timeout=timeout)
+        finally:
+            # A failure does not waive the idle gate or permit another arm.
+            require_idle()
 
 
 def recoverable_numerical_failure(path, case, device, status):
