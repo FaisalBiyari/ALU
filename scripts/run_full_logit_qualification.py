@@ -24,10 +24,14 @@ from qualification_runtime import (private_caches, require_idle, run_qualified_w
 from run_serving_matrix import (ARMS, CORPUS, SEED, exact_ids, model_fingerprint,
                                 read_plan, verify_model, tokenize_corpus)
 from model_numerics import POLICY, full_logit_metrics
+from logit_memory import (DEFAULT_BATCHED_TOKENS, memory_envelope, idle_baseline,
+                          wait_memory_release, host_fingerprint, fingerprint)
 
 MAX_VOCAB = 300000
 DECODE_STEPS = 2
 NAMES = ("short", "math", "code")
+MAX_CAPTURE_BYTES = 192 * 1024**2
+MAX_CONTROL_BYTES = 4 * 1024**2
 
 
 def extract_vector(entries, vocab):
@@ -105,6 +109,12 @@ def worker(config_path, result_path):
     cfg = json.loads(Path(config_path).read_text())
     prompts = validate_prompts(cfg["prompts"], cfg["cell"]["max_len"])
     model, cell, arm = cfg["model"], cfg["cell"], cfg["arm"]
+    envelope = cfg["envelope"]
+    require(fingerprint(cfg["context"]) == cfg["context_sha256"]
+            and cfg["context"]["prompts"] == prompts
+            and cfg["context"]["cell"] == cell
+            and cfg["context"]["envelope"] == envelope,
+            "worker capture context mismatch")
     # Set startup policy before importing the host or loading plugins.
     # Explicit bounded eager diagnostic; same precision and TP as the
     # approved serving cell. Do not claim tuned/graph equivalence here.
@@ -122,9 +132,11 @@ def worker(config_path, result_path):
     from vllm.inputs import TokensPrompt
     kwargs = dict(model=model["path"], load_format="safetensors",
                   trust_remote_code=False, dtype=dtype, kv_cache_dtype="auto" if dtype == "bfloat16" else "float16",
-                  tensor_parallel_size=cell["tp"], gpu_memory_utilization=cell["gmu"],
-                  max_model_len=cell["max_len"], max_num_seqs=3,
-                  max_num_batched_tokens=cell["mbt"], enforce_eager=True,
+                  tensor_parallel_size=cell["tp"],
+                  gpu_memory_utilization=envelope["gpu_memory_utilization"],
+                  max_model_len=envelope["max_model_len"], max_num_seqs=envelope["max_num_seqs"],
+                  max_num_batched_tokens=envelope["max_num_batched_tokens"],
+                  enable_extensible_kv_cache=False, enforce_eager=True,
                   enable_prefix_caching=False, seed=SEED,
                   disable_custom_all_reduce=(bool(lds_dtype) or dtype == "bfloat16" or arm in ("compat", "custom-ar-disabled",
                                                       "invariant-compat", "invariant-active")),
@@ -140,8 +152,10 @@ def worker(config_path, result_path):
     raw = json.loads((Path(model["path"]) / "config.json").read_text())
     vocab = raw.get("text_config", raw).get("vocab_size")
     require(type(vocab) is int and 1 < vocab <= MAX_VOCAB, "model vocabulary exceeds diagnostic bound")
-    require(all(i < vocab for ids in prompts.values() for i in ids), "prompt token outside vocabulary")
+    require(vocab == envelope["vocab"] and all(i < vocab for ids in prompts.values() for i in ids),
+            "prompt token or model vocabulary outside envelope")
     report = {"status": "running", "arm": arm, "vocab": vocab, "config": kwargs,
+              "context_sha256": cfg["context_sha256"],
               "model_fingerprint": model_fingerprint(model), "requests": {}}
     save_json(result_path, report)
     try:
@@ -152,6 +166,21 @@ def worker(config_path, result_path):
         require(actual.logprobs_mode == "raw_logits" and actual.max_logprobs == -1
                 and actual.get_vocab_size() == vocab and actual.enforce_eager is True,
                 "host did not honor full raw-logit eager contract")
+        actual_config = llm.llm_engine.vllm_config
+        scheduler, cache = actual_config.scheduler_config, actual_config.cache_config
+        require(actual.max_model_len == envelope["max_model_len"]
+                and scheduler.max_num_seqs == envelope["max_num_seqs"]
+                and scheduler.max_num_batched_tokens == envelope["max_num_batched_tokens"]
+                and not cache.enable_prefix_caching and not cache.enable_extensible_kv_cache
+                and cache.cache_dtype == kwargs["kv_cache_dtype"]
+                and actual_config.parallel_config.tensor_parallel_size == cell["tp"],
+                "host changed bounded diagnostic scheduler/cache/TP contract")
+        report["resolved_envelope"] = {
+            "max_model_len": actual.max_model_len, "max_num_seqs": scheduler.max_num_seqs,
+            "max_num_batched_tokens": scheduler.max_num_batched_tokens,
+            "cache_dtype": cache.cache_dtype, "enable_prefix_caching": cache.enable_prefix_caching,
+            "enable_extensible_kv_cache": cache.enable_extensible_kv_cache,
+            "tp": actual_config.parallel_config.tensor_parallel_size}
         params = SamplingParams(temperature=0, seed=SEED, max_tokens=DECODE_STEPS,
                                 ignore_eos=True, detokenize=False, logprobs=-1)
         def run(names, prefix):
@@ -177,7 +206,7 @@ def worker(config_path, result_path):
         save_json(result_path,report)
 
 
-def validate_capture(value, arm, prompts, fingerprint):
+def validate_capture(value, arm, prompts, fingerprint, *, context=None):
     require(value["status"] == "captured" and value["arm"] == arm
             and value["model_fingerprint"] == fingerprint
             and value["config"]["logprobs_mode"] == "raw_logits"
@@ -185,6 +214,20 @@ def validate_capture(value, arm, prompts, fingerprint):
             "missing or mismatched offline evidence")
     vocab = value["vocab"]
     require(type(vocab) is int and 1 < vocab <= MAX_VOCAB, "invalid evidence vocabulary")
+    if context is not None:
+        from logit_memory import fingerprint as context_digest
+        envelope = context["envelope"]
+        require(value.get("context_sha256") == context_digest(context)
+                and vocab == envelope["vocab"]
+                and value.get("resolved_model_dtype") == "torch." + context["cell"].get("dtype","float16"),
+                "capture context, vocabulary or resolved precision differs")
+        expected = {k:envelope[k] for k in ("max_model_len","max_num_seqs","max_num_batched_tokens")}
+        expected.update(tp=context["cell"]["tp"],
+                        cache_dtype="auto" if context["cell"].get("dtype")=="bfloat16" else "float16",
+                        enable_prefix_caching=False,enable_extensible_kv_cache=False)
+        require(value.get("resolved_envelope")==expected
+                and value["config"]["gpu_memory_utilization"]==envelope["gpu_memory_utilization"],
+                "resolved capture envelope differs")
     names = sorted(prompts)
     expected = {prefix+n for prefix in ("singleton/","batch/","reverse/") for n in names}
     expected.add("repeat/"+names[0])
@@ -202,6 +245,91 @@ def validate_capture(value, arm, prompts, fingerprint):
     return requests
 
 
+def self_compare(requests, prompts, arm):
+    strict = arm in ("invariant-active", "invariant-compat")
+    return {other: compare_output(requests["singleton/"+name], requests[other], strict=strict)
+            for name in sorted(prompts) for prefix in ("batch/","reverse/","repeat/")
+            if (other := prefix+name) in requests}
+
+
+def bounded_json(path, limit):
+    path = Path(path)
+    require(path.is_file() and not path.is_symlink(), "missing or redirected capture file")
+    with path.open("rb") as stream:
+        raw = stream.read(limit+1)
+    require(len(raw)<=limit, "capture file exceeds diagnostic bound")
+    return json.loads(raw)
+
+
+def load_receipt(path, sha256):
+    path=Path(path)
+    require(re.fullmatch(r"[0-9a-f]{64}",sha256) and digest(path)==sha256,
+            "approved capture receipt SHA-256 mismatch")
+    receipt=bounded_json(path,MAX_CONTROL_BYTES)
+    require(set(receipt)=={"schema","arm","context","context_sha256","files"}
+            and receipt["schema"]==2 and receipt["context_sha256"]==fingerprint(receipt["context"]),
+            "invalid capture receipt")
+    context=receipt["context"]
+    require(context["policy"]==POLICY and receipt["arm"] in context["cell"]["arms"]
+            and context["host_wheel_sha256"] is not None, "capture receipt policy or provenance differs")
+    required={"result.json","release.json","worker.log","ipc.json"}
+    require(set(receipt["files"])==required,"incomplete capture receipt file inventory")
+    for name, sha in receipt["files"].items():
+        file=path.parent/name
+        require(file.is_file() and not file.is_symlink() and re.fullmatch(r"[0-9a-f]{64}",sha)
+                and digest(file)==sha, "capture evidence digest mismatch: "+name)
+    release=bounded_json(path.parent/"release.json",MAX_CONTROL_BYTES)
+    ipc=bounded_json(path.parent/"ipc.json",MAX_CONTROL_BYTES)
+    from logit_memory import memory_within
+    require(release["status"]=="passed" and release["stable_samples"]>=3
+            and memory_within(release["baseline"],release["last"])
+            and ipc["worker_exit_code"]==0 and ipc["idle_after"]=="passed",
+            "capture worker cleanup not verified")
+    value=bounded_json(path.parent/"result.json",MAX_CAPTURE_BYTES)
+    requests=validate_capture(value,receipt["arm"],context["prompts"],
+                              context["model_fingerprint"],context=context)
+    return receipt,requests
+
+
+def compare_receipts(reference,reference_sha,active,active_sha):
+    r,rr=load_receipt(reference,reference_sha)
+    a,ar=load_receipt(active,active_sha)
+    require(r["context"]==a["context"],"capture contexts differ: host/stack/model/plan/precision/budget/prompts")
+    strict=r["arm"]=="invariant-compat"
+    require((strict and a["arm"]=="invariant-active")
+            or (r["arm"]=="compat" and a["arm"] not in ("compat","invariant-compat","invariant-active")),
+            "not an approved reference/candidate pair")
+    comparisons=compare_inventory(rr,ar,strict=strict)
+    self_results={name:self_compare(rows,r["context"]["prompts"],name)
+                  for name,rows in ((r["arm"],rr),(a["arm"],ar))}
+    passed=comparisons["status"]=="passed" and all(x["status"]=="passed"
+              for rows in self_results.values() for x in rows.values())
+    return {"schema":2,"status":"bounded-eager-full-logit-pair-passed" if passed else "failed",
+            "policy":POLICY,"context_sha256":r["context_sha256"],
+            "receipts":{"reference":reference_sha,"active":active_sha},
+            "arms":[r["arm"],a["arm"]],"pair":comparisons,"self_comparisons":self_results,
+            "scope":"one sealed eager pair; no actual kernel-route, scheduling or graph qualification"}
+
+
+def compare_only(argv):
+    os.umask(0o077)
+    p=argparse.ArgumentParser(description="Compare two independently sealed offline captures (CPU only)")
+    for name in ("reference","active"):
+        p.add_argument("--"+name,type=Path,required=True)
+        p.add_argument("--"+name+"-sha256",required=True)
+    p.add_argument("--report",type=Path,required=True)
+    a=p.parse_args(argv)
+    require(not a.report.exists(),"comparison report already exists")
+    try:
+        result=compare_receipts(a.reference,a.reference_sha256,a.active,a.active_sha256)
+    except Exception as exc:
+        result={"status":"failed","error":type(exc).__name__+": "+str(exc)}
+    with a.report.open("x",encoding="utf-8") as stream:
+        json.dump(result,stream,indent=2,allow_nan=False)
+        stream.write("\n")
+    return 0 if result["status"]=="bounded-eager-full-logit-pair-passed" else 1
+
+
 def controller():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
@@ -210,6 +338,10 @@ def controller():
     p.add_argument("--plan-sha256",required=True)
     p.add_argument("--cell",required=True,help="one eager qualification-profile cell")
     p.add_argument("--arm",action="append",default=[],help="extra control from serving plan (repeatable)")
+    p.add_argument("--capture-arm",choices=sorted(ARMS),
+                   help="capture exactly one approved arm; compare sealed receipts independently")
+    p.add_argument("--capture-max-batched-tokens",type=int,default=DEFAULT_BATCHED_TOKENS)
+    p.add_argument("--capture-gmu",type=float,help="explicit diagnostic GPU utilization, no greater than computed cap")
     p.add_argument("--prompt-file",type=Path,help="private JSON with model_fingerprint and three prompt ID lists")
     p.add_argument("--prompt-sha256")
     p.add_argument("--engine",type=Path,required=True)
@@ -240,7 +372,8 @@ def controller():
     require(cell["profile"] == "qualification" and not cell["graphs"]
             and cell["max_len"] <= 8192 and cell["tp"] <= a.expected_gpus,
             "offline diagnostic requires bounded eager qualification cell and reserved TP")
-    require(bool(a.host_wheel)==bool(a.host_wheel_sha256),"provide host wheel and SHA-256 together")
+    require(a.host_wheel and a.host_wheel_sha256,
+            "full-logit capture requires approved host wheel and SHA-256")
     if a.host_wheel:
         require(re.fullmatch(r"[0-9a-f]{64}",a.host_wheel_sha256),"trusted host SHA-256 required")
     if a.rocm_host_compat:
@@ -249,16 +382,19 @@ def controller():
         from lds_host import validate_lds_cells
         require(a.host_wheel, "LDS compatibility requires verified host wheel")
         validate_lds_cells(a.lds_dtype, [cell], plan["models"])
-    arms = ["compat","active",*a.arm]
+    require(not (a.capture_arm and a.arm), "single capture and extra arms are mutually exclusive")
+    require(not a.capture_arm or a.capture_gmu is not None,
+            "independent captures require explicit common --capture-gmu")
+    arms = [a.capture_arm] if a.capture_arm else ["compat","active",*a.arm]
     require(len(arms)==len(set(arms)) and set(arms)<=set(cell["arms"])
-            and ("invariant-active" in arms)==("invariant-compat" in arms),
-            "extra arms must be unique, approved in cell, and invariant arms paired")
+            and (a.capture_arm or ("invariant-active" in arms)==("invariant-compat" in arms)),
+            "arms must be unique, approved in cell, and invariant comparisons paired")
     model = plan["models"][cell["model"]]
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT),"outputs must be outside checkout")
     output.mkdir(mode=0o700,parents=True,exist_ok=False)
     env = worker_environment(prepared_env,allow_override=a.allow_hsa_override)
-    report = {"schema":1,"commit":commit,"plan_sha256":a.plan_sha256,
+    report = {"schema":2,"commit":commit,"plan_sha256":a.plan_sha256,
               "cell":cell,"model_fingerprint":model_fingerprint(model),"policy":POLICY,
               "lds_dtype":a.lds_dtype,"rocm_host_compat":a.rocm_host_compat,
               "host_wheel_sha256":a.host_wheel_sha256,
@@ -266,6 +402,7 @@ def controller():
               "gpu_masks":{k:env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides":{k:v for k,v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
               "arms":{name:{"status":"not-tested"} for name in arms},"status":"running",
+              "capture_arm":a.capture_arm,
               "unqualified":["model recurrent state","actual kernel routes","graph execution",
                              "long-context maximum","performance"]}
     summary = output/"full-logits.json"
@@ -329,6 +466,27 @@ def controller():
             verify_model(model)
         prompts = validate_prompts(prompts,cell["max_len"])
         save_json(output/"prompt_ids.json",prompts)
+        baseline=idle_baseline(a.expected_gpus)
+        wait_memory_release(baseline,output/"baseline.json")
+        raw_config=bounded_json(root/"config.json",MAX_CONTROL_BYTES)
+        vocab=raw_config.get("text_config",raw_config).get("vocab_size")
+        envelope=memory_envelope(cell,prompts,vocab,baseline,
+                    batched_tokens=a.capture_max_batched_tokens,requested_gmu=a.capture_gmu)
+        report["memory_envelope"]=envelope
+        # The calculated cap may differ slightly as idle telemetry varies.
+        # Match the actual launch envelope, not that transient upper bound.
+        effective={k:v for k,v in envelope.items() if k!="gmu_cap"}
+        context={"commit":commit,"plan_sha256":a.plan_sha256,"cell":cell,
+                 "model_fingerprint":report["model_fingerprint"],"prompts":prompts,
+                 "policy":POLICY,"seed":SEED,"decode_steps":DECODE_STEPS,
+                 "wheels":report["wheels"],"host_wheel_sha256":a.host_wheel_sha256,
+                 "verified_host":report["verified_host"],"lds_dtype":a.lds_dtype,
+                 "rocm_host_compat":a.rocm_host_compat,"gpu_masks":report["gpu_masks"],
+                 "hsa_overrides":report["hsa_overrides"],
+                 "host_fingerprint":host_fingerprint(hardware,baseline),"envelope":effective}
+        context_sha=fingerprint(context)
+        report["capture_context_sha256"]=context_sha
+        save_json(summary,report)
         captured = {}
         for arm in arms:
             verify_model(model)
@@ -336,7 +494,8 @@ def controller():
             folder.mkdir(mode=0o700)
             cfg = folder/"config.json"
             result = folder/"result.json"
-            save_json(cfg,{"arm":arm,"cell":cell,"model":model,"prompts":prompts})
+            save_json(cfg,{"arm":arm,"cell":cell,"model":model,"prompts":prompts,
+                           "envelope":effective,"context":context,"context_sha256":context_sha})
             step = report["arms"][arm]
             step.update(status="running",evidence=f"{arm}/result.json",route_request=ARMS[arm])
             save_json(summary,report)
@@ -345,10 +504,15 @@ def controller():
                 local = private_caches(dict(env,**ARMS[arm],ALU_C16_LOGITS_WORKER="1"),folder)
                 if a.lds_dtype:
                     local.update(ALU_LDS_DTYPE=a.lds_dtype,ALU_CI_ISOLATED_RUNNER="1")
-                require(run_qualified_worker([sys.executable,"-I",str(Path(__file__).resolve()),
+                wait_memory_release(baseline,folder/"before.json")
+                status=run_qualified_worker([sys.executable,"-I",str(Path(__file__).resolve()),
                                     "--internal-worker",str(cfg),str(result)],
-                                   env=local,directory=folder,log=folder/"worker.log",timeout=a.timeout)==0,
-                        "offline full-logit worker failed")
+                                   env=local,directory=folder,log=folder/"worker.log",timeout=a.timeout)
+                step["exit_code"]=status
+                # run_qualified_worker returns only after its group is gone.
+                # Independently check VRAM before accepting a capture/next arm.
+                wait_memory_release(baseline,folder/"release.json")
+                require(status==0,"offline full-logit worker failed")
                 require_idle()
                 verify_model(model)
                 if a.lds_dtype:
@@ -360,17 +524,17 @@ def controller():
                     if arm in ("invariant-compat","invariant-active"):
                         from rocm_host import invariant_gemm_evidence
                         step["invariant_gemm_evidence"] = invariant_gemm_evidence(folder/"worker.log",cell["tp"])
-                requests = validate_capture(json.loads(result.read_text()),arm,prompts,report["model_fingerprint"])
-                captured[arm]=requests
-                strict = arm in ("invariant-active","invariant-compat")
-                comparisons = {}
-                for name in sorted(prompts):
-                    for prefix in ("batch/","reverse/","repeat/"):
-                        other=prefix+name
-                        if other in requests:
-                            comparisons[other]=compare_output(requests["singleton/"+name],
-                                                               requests[other],strict=strict)
-                step.update(status="captured",self_comparisons=comparisons)
+                requests = validate_capture(bounded_json(result,MAX_CAPTURE_BYTES),arm,prompts,
+                                            report["model_fingerprint"],context=context)
+                comparisons=self_compare(requests,prompts,arm)
+                del requests
+                receipt=folder/"capture.json"
+                save_json(receipt,{"schema":2,"arm":arm,"context":context,"context_sha256":context_sha,
+                    "files":{name:digest(folder/name) for name in ("result.json","release.json","worker.log","ipc.json")}})
+                receipt_sha=digest(receipt)
+                captured[arm]=(receipt,receipt_sha)
+                step.update(status="captured",self_comparisons=comparisons,
+                            receipt=f"{arm}/capture.json",receipt_sha256=receipt_sha)
             except BaseException as exc:
                 step.update(status="failed",error=type(exc).__name__+": "+str(exc))
                 raise
@@ -379,11 +543,19 @@ def controller():
                     sealed=step["status"]=="captured")
                 step["elapsed_seconds"]=round(time.monotonic()-begin,3)
                 save_json(summary,report)
-        report["comparisons"]={arm:compare_inventory(captured["compat"],value)
-            for arm,value in captured.items() if arm not in ("compat","invariant-compat","invariant-active")}
-        if "invariant-active" in captured:
-            report["comparisons"]["invariant-active"]=compare_inventory(
-                captured["invariant-compat"],captured["invariant-active"],strict=True)
+        checked_checkout(commit)
+        if a.capture_arm:
+            # Capture is deliberately not a paired qualification claim.
+            report["status"]="single-arm-captured; matched-not-tested"
+            require(all(x["status"]=="passed" for x in report["arms"][a.capture_arm]["self_comparisons"].values()),
+                    "single-arm self comparison failed; sealed evidence retained")
+            return
+        report["comparisons"]={}
+        for arm,pair in captured.items():
+            if arm in ("compat","invariant-compat"):
+                continue
+            reference="invariant-compat" if arm=="invariant-active" else "compat"
+            report["comparisons"][arm]=compare_receipts(*captured[reference],*pair)
         for step in report["arms"].values():
             step["status"]="passed" if all(x["status"]=="passed" for x in step["self_comparisons"].values()) else "failed"
         checked_checkout(commit)
@@ -404,5 +576,7 @@ def controller():
 if __name__=="__main__":
     if len(sys.argv)==4 and sys.argv[1]=="--internal-worker":
         worker(Path(sys.argv[2]),Path(sys.argv[3]))
+    elif len(sys.argv)>1 and sys.argv[1]=="--compare-captures":
+        sys.exit(compare_only(sys.argv[2:]))
     else:
         controller()
