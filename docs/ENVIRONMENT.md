@@ -155,3 +155,17 @@ Normal FP16 production defaults are unchanged.
 The guard-only host source fix is independent of ALU environment switches.
 It is not an ALU acceleration route and does not require ALU_FORCE.
 Do not classify a guard-only or LDS wheel as unmodified stock vLLM.
+
+## C16.12 explicit qualification controls
+
+ALU_QR_QUALIFICATION_EVIDENCE=1 emits one per-TP-rank observation per
+initialization/submission/close event only on an isolated qualification
+worker. It does not instrument graph replay or certify GPU completion.
+The sealed QR-specific arms disable host custom AR and require actual
+native or host submission receipts. Managed serving refuses experimental
+peer-link/evidence activation outside isolated local FP16 TP2/TP4
+qualification, fresh caches and reviewed local snapshots. Normal tuned
+settings and direct developer controls remain unchanged.
+Qualification workers freeze ALU_ALLOW_BF16_FP16_ATTENTION,
+ALU_ALLOW_FP16_LOGITS and ALU_EXPERIMENTAL_FP16_BATCH_BACKWARD to 0;
+explicit native diagnostic tests exercise the existing opt-ins separately.

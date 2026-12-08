@@ -899,3 +899,12 @@ serving/full-logit matrix scrubs inherited ALU overrides; do not assume
 it has opted into the new path. Add reviewed explicit matched QR route
 controls before claiming model-level PCIe qualification. Keep all raw
 evidence private. No automatic production enablement or publication.
+
+## Correction 16.12: consolidated dual-host campaign
+
+Use [DUAL_HOST_REQUALIFICATION.md](DUAL_HOST_REQUALIFICATION.md) for the
+sealed per-host plan generator, exact native/serving/logit/state sequence,
+extended QR stress and lifecycle checks, explicit host variant separation,
+precision freeze, failure containment, and private report inventory.
+The physical campaign and review are still outstanding; no source-only or
+CPU regression result clears them.

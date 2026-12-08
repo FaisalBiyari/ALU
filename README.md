@@ -9,7 +9,7 @@ Historical development results included Qwen3.8-27B, Gemma and Muse Glimmer acro
 
 | Line | Engine (`alu-attn`) | Add-on (`alu-qwen3827`) |
 |---|---|---|
-| Development source (`main`, native-build qualified on one stack) | 0.14.0a1 | 0.10.0a1 |
+| Development source (`main`, earlier native-build evidence; current ABI 4 pending) | 0.14.0a1 | 0.10.0a1 |
 | Existing published release | 0.13.3 | 0.9.16 |
 
 Development builds are prereleases, not replacements for existing assets.
@@ -78,6 +78,9 @@ The hosted CPU regression workflow runs on changes to `main` and pull
 requests. See [CI and private ROCm qualification](docs/CI.md) for local
 reproduction, native smoke tests and the separate hardware release gates.
 No self-hosted GPU runner is enabled by this repository.
+See [dual-host requalification](docs/DUAL_HOST_REQUALIFICATION.md) for the
+C16.12 private qualification procedure, precision policy and outstanding
+physical acceptance gates.
 
 ## License
 

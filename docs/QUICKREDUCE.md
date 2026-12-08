@@ -182,3 +182,15 @@ restricted visibility, sustained replay and multiple streams, and both
 numerical and latency behavior on each supported topology. Earlier native
 build or GPU reports do not qualify this ABI 4 revision. Fresh ROCm compilation,
 physical peer probes, smoke and serving verification are still required.
+
+## C16.12 model and extended physical tests
+
+The native controller's --qr-extended flag requires 256 queued changing
+payload checks, 128 serialized graph output checks when requested, real
+post-export/post-bind rollback, selected-device negative controls and fresh
+group recovery on every rank. It is not actual mid-import driver fault or
+lost-rank injection. Sealed QR serving/full-logit cells explicitly compare
+qr-reference with qr-host-clique or qr-peer-link; host custom AR is off in
+all these arms. Require observed TP rank initialization and actual route
+submission, not capability banners. See DUAL_HOST_REQUALIFICATION.md;
+physical execution, graph replay and real host teardown review remain open.

@@ -245,3 +245,16 @@ and a predeclared FP64 forward-error bound, independently for QR and RCCL.
 See GPU_QUALIFICATION.md. No claim is made for subnormal/overflow inputs,
 arbitrary PCIe links, concurrent graph use or model-level equivalence.
 The existing full-logit, state and invariant numerical gates are unchanged.
+
+## Correction 16.12: frozen release-candidate precision policy
+
+FP16 and GPTQ with FP16 activations remain the primary targets. BF16 is
+secondary actual host compatibility, not an accelerated FP16 substitution.
+The isolated qualification workers explicitly freeze lossy FP16 logits,
+BF16 forward narrowing and experimental batch backward opt-ins off; only
+existing dedicated native diagnostics may exercise their narrow scope.
+FP32 state and required FP32 head precision are preserved. Direct explicit
+developer switches remain available, not proof of supported serving.
+No arithmetic or c16.4-v1 tolerance is changed. Final promotion requires
+fresh exact-prefix model, state, route and physical QR evidence on both
+hosts; see DUAL_HOST_REQUALIFICATION.md.
