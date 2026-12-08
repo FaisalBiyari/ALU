@@ -34,7 +34,7 @@ class QualificationRunnerTests(unittest.TestCase):
         result = runner.worker_environment({
             "PATH": "/bin", "ROCR_VISIBLE_DEVICES": "2,0",
             "ALU_FORCE": "1", "ALU_DISABLE": "1", "ALU_W4A16_EXT": "/other.so",
-            "ALU_QR_SERIALIZED_GRAPH": "1", "HF_TOKEN": "fixture",
+            "ALU_QR_SERIALIZED_GRAPH": "1", "ALU_QR_ALLOW_PCIE": "1", "HF_TOKEN": "fixture",
             "VLLM_API_KEY": "fixture", "LD_PRELOAD": "/other.so",
             "PYTHONPATH": "/other", "NCCL_DEBUG": "INFO",
             "ALU_ALLOW_BF16_FP16_ATTENTION": "1", "ROCM_HOME": "/sdk",
@@ -43,7 +43,7 @@ class QualificationRunnerTests(unittest.TestCase):
         self.assertEqual(result["ROCM_HOME"], "/sdk")
         self.assertEqual(result["ALU_ALLOW_BF16_FP16_ATTENTION"], "0")
         for name in ("ALU_FORCE", "ALU_DISABLE", "ALU_W4A16_EXT", "ALU_QR_SERIALIZED_GRAPH",
-                     "HF_TOKEN", "VLLM_API_KEY", "LD_PRELOAD", "PYTHONPATH", "NCCL_DEBUG"):
+                     "ALU_QR_ALLOW_PCIE", "HF_TOKEN", "VLLM_API_KEY", "LD_PRELOAD", "PYTHONPATH", "NCCL_DEBUG"):
             self.assertNotIn(name, result)
 
     def test_validated_isolation_marker_is_propagated(self):
@@ -112,6 +112,35 @@ class QualificationRunnerTests(unittest.TestCase):
                 self.write(data)
                 with self.assertRaises(ValueError):
                     runner.validate_evidence(self.report, "dense", 0)
+
+    def test_qr_receipts_require_rank_routes_and_actual_inventory(self):
+        data = {"schema": 1, "status": "passed", "world": 2, "seed": 160034,
+                "rank_receipts": [{"rank": rank, "visible_ordinal": 1-rank,
+                    "route": "experimental-peer", "peer_probe_rounds": 4,
+                    "exact_cases": 24, "fractional_cases": 6, "graph_checks": 10,
+                    "disable_rejected": True, "mixed_policy_rejected": True,
+                    "default_route": "rejected"} for rank in range(2)],
+                "fractional": [{"elements": n, "native_max_abs": .01,
+                    "rccl_max_abs": .01, "native_rccl_max_abs": .01, "max_bound": .02}
+                    for n in (8, 8200, 16384, 16392, 65544, 163840)],
+                "latency_observations": [{"elements": n, "rank_samples_us": [[4., 6.], [5., 7.]]}
+                    for n in (5120, 16384, 32768, 163840)]}
+        self.write(data)
+        self.assertEqual(runner.validate_qr_evidence(self.report, 2, True, True, True)["ranks"], 2)
+        for key, invalid in (("peer_probe_rounds", 0), ("route", "host-clique"),
+                             ("graph_checks", 0), ("visible_ordinal", 0),
+                             ("mixed_policy_rejected", False)):
+            item = data["rank_receipts"][0]
+            old = item[key]
+            item[key] = invalid
+            self.write(data)
+            with self.assertRaises(ValueError):
+                runner.validate_qr_evidence(self.report, 2, True, True, True)
+            item[key] = old
+        data["fractional"][0]["native_max_abs"] = 1.
+        self.write(data)
+        with self.assertRaises(ValueError):
+            runner.validate_qr_evidence(self.report, 2, True, True, True)
 
     def test_policy_probe_must_have_successful_checks(self):
         data = {"status": "passed",

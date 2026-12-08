@@ -105,6 +105,48 @@ def validate_policy(path):
     return {"evidence": Path(path).name, "checks": len(data["checks"])}
 
 
+def validate_qr_evidence(path, tp, reverse, graph, peer):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    require(data.get("schema") == 1 and data.get("status") == "passed"
+            and data.get("world") == tp and data.get("seed") == 160034,
+            "incomplete QuickReduce evidence")
+    ranks = data.get("rank_receipts")
+    require(isinstance(ranks, list) and len(ranks) == tp, "missing QuickReduce rank receipt")
+    for rank, item in enumerate(ranks):
+        require(item.get("rank") == rank
+                and item.get("visible_ordinal") == (tp-1-rank if reverse else rank)
+                and item.get("route") == ("experimental-peer" if peer else "host-clique")
+                and item.get("peer_probe_rounds") == (4 if peer else 0)
+                and item.get("exact_cases") == 24 and item.get("fractional_cases") == 6
+                and item.get("graph_checks") == (10 if graph else 0)
+                and item.get("disable_rejected") is True and item.get("mixed_policy_rejected") is True
+                and (item.get("default_route") in ("host-clique", "rejected") if peer
+                     else item.get("default_route") is None),
+                "unexpected QuickReduce rank route or incomplete test inventory")
+    require(len({item["default_route"] for item in ranks}) == 1, "default route disagreement")
+    fractional = data.get("fractional")
+    require(isinstance(fractional, list) and [x.get("elements") for x in fractional]
+            == [8, 8200, 16384, 16392, 65544, 163840], "missing fractional evidence")
+    for item in fractional:
+        require(all(type(item.get(k)) in (float, int) and math.isfinite(item[k])
+                    and item[k] >= 0 for k in ("native_max_abs", "rccl_max_abs",
+                    "native_rccl_max_abs", "max_bound"))
+                and item["native_max_abs"] <= item["max_bound"]
+                and item["rccl_max_abs"] <= item["max_bound"], "invalid QR numerical evidence")
+    timing = data.get("latency_observations")
+    require(isinstance(timing, list) and [x.get("elements") for x in timing]
+            == [5120, 16384, 32768, 163840], "missing QR latency observations")
+    for item in timing:
+        pairs = item.get("rank_samples_us")
+        require(isinstance(pairs, list) and len(pairs) == tp and all(
+            isinstance(pair, list) and len(pair) == 2 and all(
+                type(v) in (float, int) and math.isfinite(v) and v > 0 for v in pair)
+            for pair in pairs), "invalid per-rank latency observations")
+    return {"route": ranks[0]["route"], "ranks": tp, "exact_cases": 24,
+            "fractional_cases": 6, "graph_checks": 10 if graph else 0,
+            "evidence": Path(path).name}
+
+
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
@@ -114,9 +156,13 @@ def main():
     p.add_argument("--engine-sha256", required=True)
     p.add_argument("--addon", type=Path, required=True)
     p.add_argument("--addon-sha256", required=True)
+    p.add_argument("--host-wheel", type=Path)
+    p.add_argument("--host-wheel-sha256")
     p.add_argument("--expected-gpus", type=int, required=True)
     p.add_argument("--allow-hsa-override", action="store_true")
     p.add_argument("--qr-tp", type=int, choices=(2, 4), action="append", default=[])
+    p.add_argument("--qr-peer-link", action="store_true",
+                   help="explicit experimental PCIe/peer-link route; isolated qualification only")
     p.add_argument("--qr-serialized-graph", action="store_true",
                    help="also qualify explicitly serialized QuickReduce graph replay")
     p.add_argument("--case-timeout", type=int, default=600,
@@ -132,7 +178,9 @@ def main():
     require(60 <= a.case_timeout <= 1800, "case timeout must be in 60..1800 seconds")
     require(len(set(a.qr_tp)) == len(a.qr_tp) and all(tp <= a.expected_gpus for tp in a.qr_tp),
             "invalid requested QuickReduce clique sizes")
-    require(not a.qr_serialized_graph or bool(a.qr_tp), "graph opt-in requires --qr-tp")
+    require(not (a.qr_serialized_graph or a.qr_peer_link) or bool(a.qr_tp), "QR opt-in requires --qr-tp")
+    require(bool(a.host_wheel) == bool(a.host_wheel_sha256) and (not a.qr_peer_link or a.host_wheel),
+            "experimental peer-link qualification requires approved host wheel and SHA-256")
     cases = read_cases(ROOT / "tests/gpu_correctness.py")
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
@@ -149,6 +197,7 @@ def main():
               "expected_gpus": a.expected_gpus, "qr_tp": sorted(a.qr_tp),
               "case_timeout_seconds": a.case_timeout,
               "qr_serialized_graph_requested": a.qr_serialized_graph,
+              "qr_peer_link_requested": a.qr_peer_link,
               "python": sys.version.split()[0],
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
@@ -163,6 +212,8 @@ def main():
         report["unqualified"].append("QuickReduce serialized graph opt-in")
     if not a.qr_tp:
         report["unqualified"].append("standalone distributed QuickReduce")
+    if not a.qr_peer_link:
+        report["unqualified"].append("experimental peer-link QuickReduce")
     def save():
         save_json(output / "qualification.json", report)
 
@@ -222,6 +273,13 @@ def main():
                      "--expected-gpus", a.expected_gpus, "--report", preflight)
         if a.allow_hsa_override:
             command.append("--allow-hsa-override")
+        if a.host_wheel:
+            host = a.host_wheel.resolve(strict=True)
+            require(re.fullmatch(r"[0-9a-f]{64}", a.host_wheel_sha256)
+                    and digest(host) == a.host_wheel_sha256, "approved host wheel digest mismatch")
+            command += ["--host-wheel", str(host), "--host-wheel-sha256", a.host_wheel_sha256]
+            report["wheels"]["host"] = {"name": host.name, "sha256": a.host_wheel_sha256}
+            save()
         run_step("preflight", command)
         hardware = json.loads(preflight.read_text())
         require(hardware["status"] == "passed" and len(hardware["native_abi"]) == 10
@@ -265,12 +323,18 @@ def main():
                     f"requested TP{tp} first-visible clique lacks peer access")
             for reverse in ("0", "1"):
                 for graph in (("0", "1") if a.qr_serialized_graph else ("0",)):
-                    run_step(f"qr-tp{tp}-reverse{reverse}-graph{graph}",
+                    name = f"qr-tp{tp}-reverse{reverse}-graph{graph}"
+                    evidence = output / (name + ".json")
+                    peer = "1" if a.qr_peer_link else "0"
+                    run_step(name,
                              [sys.executable, "-I", "-m", "torch.distributed.run", "--standalone",
                               f"--nproc-per-node={tp}", str(ROOT / "tests/quickreduce_gpu_smoke.py")],
                              local=dict(env, ALU_TEST_QR_GPU="1", ALU_QR_TEST_REVERSE=reverse,
                                         ALU_QR_SERIALIZED_GRAPH=graph, ALU_QR_TEST_GRAPH=graph,
-                                        VLLM_BATCH_INVARIANT="0"),
+                                        ALU_QR_ALLOW_PCIE=peer, ALU_QR_TEST_PEER=peer,
+                                        ALU_QR_REPORT=str(evidence), VLLM_BATCH_INVARIANT="0"),
+                             validator=lambda: validate_qr_evidence(evidence, tp, reverse == "1",
+                                                                   graph == "1", a.qr_peer_link),
                              timeout=300)
         require(all(step["status"] == "passed" for step in report["steps"].values()),
                 "one or more planned qualification steps failed or did not run")

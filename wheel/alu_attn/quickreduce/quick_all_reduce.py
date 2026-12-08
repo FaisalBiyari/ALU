@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 from threading import RLock
 
@@ -155,8 +156,12 @@ class QuickAllReduce:
 
         try:
             members = phase(self._gather, self.world, "prepare", prepare)
-            votes = phase(self._gather, self.world, "peer-link policy",
-                          lambda: env_set("ALU_QR_ALLOW_PCIE"))
+            def peer_policy():
+                requested = env_set("ALU_QR_ALLOW_PCIE")
+                if requested and os.environ.get("ALU_CI_ISOLATED_RUNNER") != "1":
+                    raise RuntimeError("experimental peer-link QuickReduce requires isolated qualification")
+                return requested
+            votes = phase(self._gather, self.world, "peer-link policy", peer_policy)
             # Selection runs inside a vote so all ranks reject a disagreement.
             def select():
                 self._peer_mode = select_peer_mode(votes)
