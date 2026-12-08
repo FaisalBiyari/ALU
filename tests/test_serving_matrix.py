@@ -157,6 +157,20 @@ class ServingMatrixTests(unittest.TestCase):
         self.assertFalse((directory/"api-key").exists())
         self.assertIn("setup refused",record["error"])
 
+    def test_tokenization_uses_isolated_sdk_child_and_validates_ids(self):
+        directory = self.path.parent / "tokenizer"
+        def worker(argv, *, env, directory, log, timeout):
+            self.assertEqual(argv[:3],[sys.executable,"-I","-c"])
+            self.assertIn("trust_remote_code=False",argv[3])
+            self.assertEqual(env["LD_LIBRARY_PATH"],"/prepared-sdk")
+            self.assertEqual(env["HF_HUB_OFFLINE"],"1")
+            self.assertEqual(json.loads(Path(argv[4]).read_text())["corpus"],{"short":"text"})
+            Path(argv[5]).write_text('{"short":[1,2,3]}')
+            return 0
+        with patch.object(m,"run_qualified_worker",side_effect=worker):
+            self.assertEqual(m.tokenize_corpus("/local/model",{"short":"text"},
+                {"LD_LIBRARY_PATH":"/prepared-sdk"},directory),{"short":[1,2,3]})
+
     def test_failed_startup_keeps_raw_log_and_primary_error(self):
         directory = self.path.parent/"failed-server"
         cell, model = self.plan["cells"][0], self.plan["models"]["q"]
@@ -164,8 +178,15 @@ class ServingMatrixTests(unittest.TestCase):
         real_popen = m.subprocess.Popen
         def spawn(argv, **kwargs):
             return real_popen([sys.executable,"-I","-c",fake],**kwargs)
+        def ready(proc, port, key, deadline):
+            proc.wait(timeout=5)
+            # Exercise the real exited-before-ready check without contacting
+            # any actual listener, even if the test machine has one.
+            original_wait_ready(proc,port,key,deadline)
+        original_wait_ready = m.wait_ready
         with patch.object(m,"serve_command",return_value=["fixture"]), \
                 patch.object(m,"require_idle"), patch.object(m,"port_available"), \
+                patch.object(m,"wait_ready",side_effect=ready), \
                 patch.object(m.subprocess,"Popen",side_effect=spawn):
             with self.assertRaises(m.StartupExit):
                 m.run_arm(cell,model,"compat",{},dict(os.environ),directory,18080,30,10)

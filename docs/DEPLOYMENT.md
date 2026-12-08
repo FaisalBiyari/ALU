@@ -102,3 +102,15 @@ options; see BUILD.md and GPU_QUALIFICATION.md. Both explicitly select
 host TRITON_ATTN rather than native ALU attention, cap eligible KV tiles
 at 16, and use one pipeline stage. Neither changes dtype. Without either
 option, existing tuned and qualification command defaults remain unchanged.
+
+
+## Correction 16.7: isolated deployment entry point
+
+Invoke the managed launcher using the prepared venv's python -I, or the
+existing versioned wrapper. The script resolves its own reviewed sibling
+modules even when Python safe-path mode omits the script directory and the
+current directory is unrelated. No PYTHONPATH or import shim is necessary.
+CPU regression exercises actual --help subprocesses from a foreign CWD.
+Physical --check-only and clean installation remain required qualification
+checks. The existing FP16 tuned/qualification serving arguments, LDS flag
+names and security boundaries are unchanged.

@@ -512,3 +512,63 @@ finite, well-conditioned values outside FP16's range. Record actual
 compiled LDS, numerical gates and dtype-specific decode speed. Do not
 loosen thresholds. Measure performance relative to each same-dtype
 baseline; BF16 compatibility is not a claim of native BF16 performance.
+
+
+## Correction 16.7: reliable isolated qualification
+
+The C16.6 physical campaign required import, IPC-path and port-drain
+workarounds. These are now handled by the qualification source. Use the
+reviewed checkout and the target prepared venv's `python -I`; no .pth file,
+runpy bootstrap, sitecustomize, symlink shortcut, or supplemental runner is
+needed for the corrected entry point. Do not reuse the prior campaign's
+shim-modified venvs. Set ALU_CI_ISOLATED_RUNNER=1 only after reserving the
+whole host/VM and stopping other workloads. The runner checks this before
+stack inspection, Git inspection or output creation, derives SDK loader
+paths from the target venv, and carries the validated marker to workers.
+Local tokenization runs in a separate SDK-prepared child with offline and
+no-remote-code settings.
+
+Keep the evidence output directory as long/descriptive as needed. Each
+serving, native, preflight, tokenizer and offline-logit worker uses a fresh
+real owner-only /tmp/alu-ipc-* directory for TMPDIR and
+VLLM_RPC_BASE_PATH; the pinned host appends a UUID to the latter.
+The real root is checked against a 48-byte budget, leaving room within
+Linux's 107-byte UNIX socket pathname limit. Compiler caches and
+persistent logs/results remain in the requested private evidence
+directory; large build and install staging uses that filesystem too.
+Review each ipc.json receipt. Only an empty scratch directory is removed
+after normal verified completion. Failed or nonempty scratch is retained
+at the recorded private path. Copy necessary scratch evidence back to the
+private report and remove it manually only after checking that no worker
+uses it. Do not sweep unrelated /tmp directories or foreign PIDs.
+
+The serving runner uses a bounded loopback bind/listen probe with
+SO_REUSEADDR, never SO_REUSEPORT, before startup and after teardown. It
+allows up to 150 seconds for address reuse, without accepting a live
+listener. The probe is not a reservation across exec. An isolated host,
+fresh authenticated readiness and owned process-group termination are
+still required. Concurrent request threads are joined after server
+termination. KFD clients must disappear before another worker starts.
+A surviving group, unavailable KFD inventory, remaining clients or
+unavailable port is a failed gate; reset/review before reuse. Do not
+weaken these checks to continue a failed worker.
+
+Per-arm result.json, server.log and ipc.json remain in the evidence
+directory on failure. Credentials are created owner-only and the
+controller-created key file is removed on ordinary teardown, including
+setup/startup errors. Preserve private logs (they may contain sensitive
+host or workload details); do not publish them. Log hashes are recorded
+after verified teardown, otherwise logs are marked unsealed. Primary
+error and teardown error are separate fields. SIGKILL/power loss cannot
+guarantee finalization: inspect existing receipts and reset manually.
+A cold tuned graph startup can take more than 900 seconds; use the
+existing --startup-timeout 2400 if required and record it. The default
+serving settings and numerical gates are unchanged.
+
+The next dual-host verification must run the unmodified corrected
+launcher and clean build/install workflow with no private import shim,
+use a deliberately deep evidence directory, demonstrate sequential
+authenticated arm reuse, and preserve evidence of a controlled failed
+startup. Test both W6800X and V620 independently. These harness changes
+do not qualify the LDS build, fix Qwen/Gemma model-level numerics, or
+change QuickReduce topology policy.

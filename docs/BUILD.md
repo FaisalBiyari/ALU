@@ -264,3 +264,30 @@ the private variant by its digest and build evidence; the upstream
 package version is unchanged. The previous BF16-only LDS host build is
 not accepted by the revised verification policy. No LDS host wheel is
 published by ALU.
+
+
+## Correction 16.7: native qualification receipts
+
+The clean ROCm build/install runner retains each step's command, private
+worker.log, exit code, duration and IPC receipt where applicable. It
+executes the two installed-wheel GPU smoke modules directly rather than
+nesting a separate process-group supervisor. All four tests per module
+must pass with no skips. It stops at the first failed step, preserves
+logs, and checks the approved checkout again before accepting smoke.
+The runner uses the reserved idle host; it never kills unrelated GPU
+clients. Use a newly provisioned venv without old import shims.
+
+For standalone GPU smoke on an installed matching stack:
+
+```bash
+ALU_CI_ISOLATED_RUNNER=1 "$VENV/bin/python" -I scripts/run_ci_tests.py \
+  --mode gpu --output-dir "$NEW_PRIVATE_SMOKE_REPORT"
+```
+
+The parent derives the SDK loader environment before starting each
+isolated child; do not invoke the internal --module/--report mode without
+the prepared startup environment. If --output-dir is omitted the runner
+prints a private /tmp evidence directory; for durable evidence use an
+explicit directory outside the checkout. It is not deleted by the runner.
+Use the individual step log paths for detailed diagnostics. CPU CI remains
+independent of ROCm.

@@ -296,6 +296,38 @@ def compare_pair(reference, active, *, strict=False):
 
 
 
+# Tokenization may import PyTorch indirectly. Do not import it in the
+# controller, whose dynamic loader environment was fixed at Python startup.
+# The child sees the same sanitized SDK environment as the other workers.
+TOKENIZER = """import json, sys
+from pathlib import Path
+from transformers import AutoTokenizer
+cfg = json.loads(Path(sys.argv[1]).read_text())
+tok = AutoTokenizer.from_pretrained(cfg["model"], local_files_only=True,
+                                    trust_remote_code=False)
+data = {name: tok.encode(value, add_special_tokens=False)
+        for name, value in cfg["corpus"].items()}
+Path(sys.argv[2]).write_text(json.dumps(data, allow_nan=False))
+"""
+
+
+def tokenize_corpus(root, corpus, env, directory):
+    directory.mkdir(mode=0o700)
+    config = directory / "input.json"
+    output = directory / "tokens.json"
+    save_json(config, {"model": str(root), "corpus": corpus})
+    local = private_caches(env, directory)
+    local.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    require(run_qualified_worker(
+        [sys.executable, "-I", "-c", TOKENIZER, str(config), str(output)],
+        env=local, directory=directory, log=directory / "tokenizer.log",
+        timeout=600) == 0, "local tokenizer worker failed")
+    data = json.loads(output.read_text())
+    require(isinstance(data, dict) and set(data) == set(corpus),
+            "tokenizer request inventory mismatch")
+    return {name: exact_ids(ids) for name, ids in data.items()}
+
+
 def launcher_args(cell, model, directory, port):
     args = ["serve", "--model", model["path"], "--served-name", "alu-c16",
             "--host", "127.0.0.1", "--port", str(port),
@@ -361,7 +393,7 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
     def deadline_expired(signum, frame):
         raise TimeoutError("whole serving arm deadline exceeded")
     previous_handler = signal.signal(signal.SIGALRM, deadline_expired)
-    signal.alarm(startup_timeout + (len(prompts) + 9) * request_timeout + 60)
+    signal.alarm(startup_timeout + (len(prompts) + 9) * request_timeout + 210)
     try:
         # Create the secret only inside the cleanup boundary, owner-only from
         # the first write. Never place it in argv, JSON or an environment dump.
@@ -385,7 +417,7 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
                                         or k in ("VLLM_BATCH_INVARIANT", "VLLM_TRITON_FORCE_FIRST_CONFIG")}
         save_json(result_file, report)
         require_idle()
-        port_available(port)
+        port_available(port, timeout=150)
         with (directory / "server.log").open("x", encoding="utf-8") as log:
             proc = subprocess.Popen(argv, cwd="/", env=local, stdout=log,
                                     stderr=subprocess.STDOUT, start_new_session=True)
@@ -589,20 +621,19 @@ def main():
                     and report["verified_host"]["lds_dtype"] == a.lds_dtype,
                     "missing or mismatched LDS host evidence")
         save_json(result_file, report)
-        # Import the trusted local tokenizer only after preflight. Never enable
-        # custom remote code or initialize a model on GPU in the controller.
-        os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-        from transformers import AutoTokenizer
+        # Tokenize in isolated SDK-prepared children after preflight.
+        # Use generated directory names, not model labels or user paths.
+        tokenizer_dir = output / "tokenizers"
+        tokenizer_dir.mkdir(mode=0o700)
         corpora = {}
         used_models = {c["model"] for c in plan["cells"] if c["id"] in selected}
         for name, model in plan["models"].items():
             if name not in used_models:
                 continue
             root = verify_model(model)
-            tok = AutoTokenizer.from_pretrained(str(root), local_files_only=True,
-                                                trust_remote_code=False)
-            corpora[name] = {n: exact_ids(tok.encode(text, add_special_tokens=False))
-                             for n, text in CORPUS.items()}
+            corpora[name] = tokenize_corpus(root, CORPUS, env,
+                                           tokenizer_dir / f"model-{len(corpora):02d}")
+            verify_model(model)
             report["models"][name] = {"fingerprint": model_fingerprint(model),
                                      "prompt_lengths": {n: len(t) for n, t in corpora[name].items()}}
         for cell in plan["cells"]:

@@ -21,7 +21,8 @@ from run_rocm_ci import checked_checkout, qualification_env
 from run_gpu_qualification import worker_environment, MASKS
 from qualification_runtime import (private_caches, require_idle, run_qualified_worker,
                                    save_json, log_evidence)
-from run_serving_matrix import ARMS, CORPUS, SEED, exact_ids, model_fingerprint, read_plan, verify_model
+from run_serving_matrix import (ARMS, CORPUS, SEED, exact_ids, model_fingerprint,
+                                read_plan, verify_model, tokenize_corpus)
 from model_numerics import POLICY, full_logit_metrics
 
 MAX_VOCAB = 300000
@@ -308,10 +309,9 @@ def controller():
             prompts = data["prompts"]
             report["prompt_sha256"] = a.prompt_sha256
         else:
-            os.environ.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
-            from transformers import AutoTokenizer
-            tokenizer = AutoTokenizer.from_pretrained(str(root),local_files_only=True,trust_remote_code=False)
-            prompts = {name:tokenizer.encode(CORPUS[name],add_special_tokens=False) for name in NAMES}
+            prompts = tokenize_corpus(root, {name: CORPUS[name] for name in NAMES},
+                                      env, output/"tokenizer")
+            verify_model(model)
         prompts = validate_prompts(prompts,cell["max_len"])
         save_json(output/"prompt_ids.json",prompts)
         captured = {}
