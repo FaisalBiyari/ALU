@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """C16.5.1 precision-specific LDS host compatibility. No installed-source edits."""
 import ast
+import base64
+from email.parser import BytesParser
 import hashlib
-from importlib import metadata
+from importlib import import_module, metadata
 from pathlib import Path
 import re
 import sys
@@ -14,6 +16,7 @@ SOURCE_BLOB = "3cb96878b1246bdc94b9d8b2ed79b95804f83f4a"
 SOURCE_SHA256 = "4f376e7a028866d3bff3c28839d0f9ea2e09257d1bfb2e0e666e2fd623bc2ff7"
 SOURCE_SIZE = 57487
 VARIANT = "c16.5.1-lds-v2"
+HOST_VERSION = re.compile(r"0\.34\.0(?:\+[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?")
 FLAG = "ALU_LDS_DTYPE"
 FLAGS = {"bfloat16": "--lds-bf16", "float16": "--lds-fp16"}
 FUNCTION = "def unified_attention(\n"
@@ -175,17 +178,71 @@ def verify_candidate_wheel(wheel):
             "source_sha256": SOURCE_SHA256, "candidate_sha256": sha_bytes(raw)}
 
 
-def verify_installed_candidate():
-    dist = metadata.distribution("vllm")
-    require(re.fullmatch(r"0\.34\.0(?:\+[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?",dist.version),
-            "LDS host version mismatch")
+def verify_host_wheel_identity(wheel):
+    """Check the actual wheel identity separately from source-member fixtures."""
+    from packaging.utils import parse_wheel_filename
+    name, version, _, tags = parse_wheel_filename(Path(wheel).name)
+    require(name == "vllm" and HOST_VERSION.fullmatch(str(version))
+            and any(t.interpreter == "cp312" and t.platform.endswith("x86_64") for t in tags),
+            "wrong vLLM wheel name, version or platform")
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        require(len(names) == len(set(names)), "duplicate host wheel members")
+        entries = [n for n in names if n.endswith(".dist-info/METADATA")]
+        require(len(entries) == 1, "wrong host wheel metadata inventory")
+        info = BytesParser().parsebytes(archive.read(entries[0]))
+        require(info["Name"] == "vllm" and info["Version"] == str(version),
+                "host wheel filename and METADATA identity differ")
+    return str(version)
+
+
+def verify_installed_candidate(*, expected_version=None):
+    distributions = list(metadata.distributions(name="vllm"))
+    require(len(distributions) == 1, "expected one installed vLLM distribution")
+    dist = distributions[0]
+    require(isinstance(dist.version, str) and HOST_VERSION.fullmatch(dist.version),
+            f"LDS host version mismatch: {dist.version!r}; expected 0.34.0 with optional local label")
+    require(expected_version is None or dist.version == expected_version,
+            "installed host version differs from approved wheel")
     path = Path(dist.locate_file(MODULE))
     require(path.is_file() and path.resolve() == path
             and path.is_relative_to(Path(sys.prefix).resolve()), "wrong installed host module")
     raw = path.read_bytes()
     original_source(raw)
-    return {"variant": VARIANT, "host_commit": HOST_COMMIT,
-            "source_sha256": SOURCE_SHA256, "candidate_sha256": sha_bytes(raw)}
+    records = [p for p in dist.files or () if str(p) == MODULE]
+    require(len(records) == 1, "expected one LDS source RECORD entry")
+    record = records[0]
+    encoded = base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode("ascii").rstrip("=")
+    require(record.hash is not None and record.hash.mode == "sha256"
+            and record.hash.value == encoded and record.size == len(raw),
+            "LDS installed source differs from RECORD")
+    return {"variant": VARIANT, "host_commit": HOST_COMMIT, "host_version": dist.version,
+            "source_sha256": SOURCE_SHA256, "candidate_sha256": sha_bytes(raw),
+            "module_path": str(path)}
+
+
+def verify_imported_candidate(*, expected_version=None):
+    """Call only in an SDK-prepared isolated worker, not the controller."""
+    result = verify_installed_candidate(expected_version=expected_version)
+    host = import_module("vllm")
+    require(getattr(host, "__version__", None) == result["host_version"],
+            "imported vLLM version differs from installed METADATA")
+    expected_package = Path(result["module_path"]).parents[4] / "vllm" / "__init__.py"
+    require(Path(host.__file__).resolve() == expected_package.resolve(),
+            "imported vLLM package origin mismatch")
+    name = MODULE.removesuffix(".py").replace("/", ".")
+    module = import_module(name)
+    path = Path(result["module_path"])
+    require(Path(module.__file__).resolve() == path
+            and getattr(module.__spec__, "origin", None) == str(path),
+            "imported LDS module origin mismatch")
+    for fn in (module.unified_attention, module._alu_lds_tiles):
+        require(fn.__module__ == name and Path(fn.__code__.co_filename).resolve() == path,
+                "imported LDS function origin mismatch")
+    require(sha_bytes(path.read_bytes()) == result["candidate_sha256"],
+            "LDS source changed during import")
+    result["import_origin_verified"] = True
+    return result
 
 
 def route_evidence(log, dtype):

@@ -153,8 +153,9 @@ def main():
                 require(info["Name"].lower() == "vllm" and info["Version"] == str(version),
                         "vLLM metadata mismatch")
             if candidate:
-                from lds_host import verify_candidate_wheel
+                from lds_host import verify_candidate_wheel, verify_host_wheel_identity
                 checked = verify_candidate_wheel(wheels[0])
+                candidate["host_version"] = verify_host_wheel_identity(wheels[0])
                 require(checked["candidate_sha256"] == candidate["candidate_sha256"],
                         "host wheel candidate source mismatch")
             output.mkdir(parents=True, exist_ok=not args.lds_dtype)

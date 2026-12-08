@@ -36,7 +36,9 @@ def verify_package_bytes(wheel, package):
             and directory.resolve().is_relative_to(Path(sys.prefix).resolve()),
             f"wrong installed package directory: {package}")
     with zipfile.ZipFile(wheel) as archive:
-        names = {n for n in archive.namelist() if n.startswith(package + "/") and not n.endswith("/")}
+        members = archive.namelist()
+        require(len(members) == len(set(members)), "duplicate wheel members")
+        names = {n for n in members if n.startswith(package + "/") and not n.endswith("/")}
         require(bool(names), f"missing package files: {package}")
         found = set()
         for path in directory.rglob("*"):
@@ -86,13 +88,16 @@ def main():
     host = None
     if a.host_wheel:
         require(digest(a.host_wheel) == a.host_wheel_sha256, "trusted host wheel digest mismatch")
-        host = {"wheel_sha256": a.host_wheel_sha256,
+        from lds_host import verify_host_wheel_identity
+        host_version = verify_host_wheel_identity(a.host_wheel)
+        require(metadata.version("vllm") == host_version, "installed host version differs from approved wheel")
+        host = {"wheel_sha256": a.host_wheel_sha256, "host_version": host_version,
                 "verified_files": verify_package_bytes(a.host_wheel, "vllm")}
         if a.lds_dtype:
             from lds_host import verify_candidate_wheel, verify_installed_candidate
             host.update(verify_candidate_wheel(a.host_wheel))
             host["lds_dtype"] = a.lds_dtype
-            require(verify_installed_candidate()["candidate_sha256"] == host["candidate_sha256"],
+            require(verify_installed_candidate(expected_version=host_version)["candidate_sha256"] == host["candidate_sha256"],
                     "installed host candidate differs from approved wheel")
     native = verify_native_archive(a.engine)
     import torch
@@ -118,6 +123,12 @@ def main():
               for j in range(a.expected_gpus)] for i in range(a.expected_gpus)]
     abi = verify_installed_native(native_identity(ROOT), expected_hashes={
         name: entry["sha256"] for name, entry in native.items()}, tp=a.expected_gpus)
+    if a.lds_dtype:
+        from lds_host import verify_imported_candidate
+        imported = verify_imported_candidate(expected_version=host["host_version"])
+        require(imported["candidate_sha256"] == host["candidate_sha256"],
+                "imported LDS host differs from approved wheel")
+        host["import_origin_verified"] = imported["import_origin_verified"]
     # Plugin entry-point checks use a fresh subprocess in the parent runner.
     report = {"status": "passed", "stack": {"torch": torch.__version__, "hip": torch.version.hip,
                "vllm": metadata.version("vllm"), "triton": metadata.version("triton")},

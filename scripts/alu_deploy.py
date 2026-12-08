@@ -420,6 +420,11 @@ def serve(args):
     # Preflight sees the exact same GPU visibility, HSA overrides and SDK as launch.
     probe_env = {k: v for k, v in env.items() if k != "VLLM_API_KEY"}
     verify_installed(probe_env, tp=args.tp)
+    if args.lds_dtype:
+        # The controller cannot safely import vLLM with a loader path set
+        # after interpreter startup. Verify the actual imported origin in
+        # the same SDK-prepared environment as the eventual server.
+        run([sys.executable, "-I", str(ROOT / "scripts/verify_lds_install.py")], probe_env)
     if "VLLM_API_KEY" in env:
         # Test host support without sending the real credential to a probe.
         auth_env = dict(probe_env, VLLM_API_KEY="alu-auth-preflight-placeholder")

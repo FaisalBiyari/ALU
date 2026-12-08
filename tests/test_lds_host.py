@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """CPU policy tests. No Triton compiler or GPU execution is implied."""
 import ast
+import base64
 from contextlib import contextmanager
 import hashlib
 import os
@@ -163,6 +164,53 @@ class HostLDSTests(unittest.TestCase):
                 z.writestr(m.MODULE,FIXTURE)
             with self.assertRaises(ValueError):
                 m.verify_candidate_wheel(wheel)
+
+    def test_actual_local_version_label_and_wheel_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wheel = Path(tmp)/"vllm-0.34.0+g62d4bc3c7.rocm100-cp312-cp312-linux_x86_64.whl"
+            with zipfile.ZipFile(wheel,"w") as z:
+                z.writestr("vllm-0.34.0+g62d4bc3c7.rocm100.dist-info/METADATA",
+                           "Name: vllm\nVersion: 0.34.0+g62d4bc3c7.rocm100\n")
+            self.assertEqual(m.verify_host_wheel_identity(wheel),"0.34.0+g62d4bc3c7.rocm100")
+            with zipfile.ZipFile(wheel,"w") as z:
+                z.writestr("vllm.dist-info/METADATA","Name: vllm\nVersion: 0.34.0\n")
+            with self.assertRaisesRegex(ValueError,"identity differ"):
+                m.verify_host_wheel_identity(wheel)
+
+    def test_installed_source_record_and_import_origin(self):
+        with tempfile.TemporaryDirectory() as tmp, fixture_identity(FIXTURE):
+            root = Path(tmp).resolve()
+            path = root/m.MODULE
+            path.parent.mkdir(parents=True)
+            raw = m.patch_source(FIXTURE)
+            path.write_bytes(raw)
+            record = Mock()
+            record.__str__ = Mock(return_value=m.MODULE)
+            record.hash = NS(mode="sha256", value=base64.urlsafe_b64encode(
+                hashlib.sha256(raw).digest()).decode("ascii").rstrip("="))
+            record.size = len(raw)
+            dist = NS(version="0.34.0+g62d4bc3c7.rocm100", files=[record],
+                      locate_file=lambda name:root/str(name))
+            module_name = m.MODULE.removesuffix(".py").replace("/",".")
+            fn = NS(__module__=module_name,__code__=NS(co_filename=str(path)))
+            module = NS(__file__=str(path),__spec__=NS(origin=str(path)),
+                        unified_attention=fn,_alu_lds_tiles=fn)
+            host = NS(__file__=str(root/"vllm/__init__.py"),__version__=dist.version)
+            with patch.object(m.metadata,"distributions",return_value=[dist]), \
+                    patch.object(m.sys,"prefix",str(root)), \
+                    patch.object(m,"import_module",side_effect=lambda name:host if name=="vllm" else module):
+                self.assertTrue(m.verify_imported_candidate()["import_origin_verified"])
+                with self.assertRaisesRegex(ValueError,"approved wheel"):
+                    m.verify_installed_candidate(expected_version="0.34.0")
+                module.__spec__.origin = "/wrong/module.py"
+                with self.assertRaisesRegex(ValueError,"origin"):
+                    m.verify_imported_candidate()
+                record.size = 0
+                with self.assertRaisesRegex(ValueError,"RECORD"):
+                    m.verify_installed_candidate()
+            with patch.object(m.metadata,"distributions",return_value=[dist,dist]):
+                with self.assertRaisesRegex(ValueError,"one installed"):
+                    m.verify_installed_candidate()
 
     def test_policy_evidence_not_silently_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
