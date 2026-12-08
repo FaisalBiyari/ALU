@@ -206,3 +206,29 @@ compiler resource and exactness evidence. Changes to tile shape can
 change reduction rounding versus the original host; exact same-history
 comparisons within and across the two invariant arms remain mandatory.
 Do not relax the existing strict gate.
+
+
+## Correction 16.10: numerical localization, not tolerance adjustment
+
+C16.6 reproduced large Qwen teacher-forced log-probability tails and
+Gemma batch-dependent deviations. Greedy token equality does not
+resolve either finding. Preserve the c16.4-v1 maximum, mean, outlier
+fraction, full-vocabulary top-10 overlap, argmax, state and invariant
+gates. Additional diagnostics include p99.9, counts above 1/2/4 nats,
+worst affected token IDs and vocabulary ranks, normalized vs raw
+logit differences and top-two margins. These are diagnostic evidence,
+not alternative acceptance thresholds. Exact comparisons additionally
+distinguish positive and negative zero.
+
+Sealed teacher-forced prefixes retain the original token position and
+affected token even if greedy generation chooses another. Compare only
+identical histories; after a generated-token divergence later logits
+and recurrent states are not aligned. For actual GDN state capture,
+preserve per-rank/layer logical histories, physical slot reuse, both
+recurrent and convolution states, and byte-identical untouched states.
+Compare each observed batch/repeat with the matching singleton as well
+as with the corresponding reference arm. Uninstrumented and
+synchronized diagnostic captures are separate evidence scopes.
+A first failed state or ablation is a localization lead, not proof
+of the responsible operation. No native arithmetic or tuned serving
+policy is changed by these diagnostics.

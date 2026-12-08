@@ -362,6 +362,7 @@ ALU_CI_ISOLATED_RUNNER=1 \
   --cell S01 --arm logits-disabled --arm gemm-disabled \
   --engine "$ENGINE_WHEEL" --engine-sha256 "$ENGINE_SHA256" \
   --addon "$ADDON_WHEEL" --addon-sha256 "$ADDON_SHA256" \
+  --host-wheel "$HOST_WHEEL" --host-wheel-sha256 "$HOST_SHA256" \
   --expected-gpus 4 --output-dir "$HOME/alu-c16-logits-$(date +%Y%m%d-%H%M%S)"
 ```
 
@@ -646,3 +647,166 @@ than masking the error. Once C16.10 memory-safe capture is available,
 repeat the full-logit invariant pair with matching explicit arms and
 the same host digest. Physical exactness and F06 graph evidence are
 required separately on UbuntuAI-01 W6800X and UbuntuAI-03 V620.
+
+
+## Correction 16.10: memory-bounded full logits and actual model-state evidence
+
+C16.6-F13 reported a 7.58 GiB allocation failure. The earlier runner
+already isolated each arm in a fresh process and checked KFD idleness;
+the report does not establish the exact failing allocator call. The
+revised diagnostic independently limits the profiling envelope and checks
+physical VRAM release. It does not alter production serving parameters.
+
+Use a trusted host wheel and digest as well as the engine and add-on
+wheel digests. The offline runner uses three distinct prefixes, two
+greedy generated tokens, and the complete raw vocabulary (at most
+300000 entries). Prefix and extensible KV caching are disabled. Its
+default `--capture-max-batched-tokens 512` may be explicitly changed
+within 32..2048, the sealed cell's limit, and the bounded context
+capacity. The combined exact prefixes must fit; none is silently
+truncated. The model context is reduced to the necessary bounded
+diagnostic length. Reserve at least 1 GiB plus 32 bytes per vocabulary
+entry per batched token outside the memory-utilization envelope. This
+is a conservative budgeting estimate, not a measured allocation peak
+or guarantee of successful startup. The runner verifies the resolved
+host dtype, model length, scheduler, cache, TP and memory settings.
+Use a new output directory for each attempt, not a retry within the
+same worker. Do not automatically reduce precision, change host
+variants or skip failed arms.
+
+The whole isolated VM must expose readable AMD DRM VRAM telemetry for
+exactly the reserved GPU inventory. KFD must be idle; each device must
+initially use at most 1 GiB. Before/after arms require three consecutive
+observations within 128 MiB of the original idle level, also at most
+1 GiB. The controller waits at most 150 seconds for drain; absent or
+inconsistent telemetry, a worker failure, or incomplete release
+blocks further work. Keep the receipts. Do not forcibly reset a GPU
+or kill unrelated processes to obtain a pass.
+
+### Independently captured arms
+
+The normal paired command still works, with the new host-wheel
+arguments. If one arm fails, successful earlier captures are retained.
+For independent captures, choose an explicit common `--capture-gmu`
+within the calculated bound (lowering it cannot guarantee capacity).
+Use exactly the same reviewed cell, host, wheels, token budget and
+prefixes for every arm. Repeat the following with ARM set to compat,
+active, or one explicitly approved control, and a fresh OUTPUT each time:
+
+```bash
+ALU_CI_ISOLATED_RUNNER=1 \
+"$VENV/bin/python" -I scripts/run_full_logit_qualification.py \
+  --commit "$APPROVED_COMMIT" --plan "$PRIVATE_PLAN" --plan-sha256 "$PLAN_SHA256" \
+  --cell S01 --capture-arm "$ARM" --capture-gmu "$COMMON_GMU" \
+  --capture-max-batched-tokens "$TOKEN_BUDGET" \
+  --engine "$ENGINE_WHEEL" --engine-sha256 "$ENGINE_SHA256" \
+  --addon "$ADDON_WHEEL" --addon-sha256 "$ADDON_SHA256" \
+  --host-wheel "$HOST_WHEEL" --host-wheel-sha256 "$HOST_SHA256" \
+  --expected-gpus 4 --output-dir "$OUTPUT"
+```
+
+Include the appropriate LDS/guard-host options if that exact host
+variant is under qualification. Keep the sealed per-arm capture.json,
+result.json, release.json, ipc.json, worker.log, and probe directory
+when present. A single capture is not a paired pass. CPU-only comparison
+accepts separately retained arms and rejects mismatched commit, plan,
+model, host identity, stack, wheel digests, masks, precision, envelope,
+prefixes or probe scope. Obtain both receipt hashes from trusted private
+evidence, not from an untrusted manifest alone.
+
+```bash
+"$VENV/bin/python" -I scripts/run_full_logit_qualification.py --compare-captures \
+  --reference "$REFERENCE_CAPTURE" --reference-sha256 "$REFERENCE_SHA256" \
+  --active "$ACTIVE_CAPTURE" --active-sha256 "$ACTIVE_SHA256" \
+  --report "$NEW_COMPARISON_REPORT"
+```
+
+Compare one pair at a time; a matched pair includes self-comparisons
+against singleton outputs, not merely active/compat agreement. For
+invariance compare invariant-compat only with invariant-active. Keep
+UbuntuAI-01 and UbuntuAI-03 results separate; do not use one host's
+capture as the other's reference. Hardware identity fingerprints,
+logits, prompt IDs, and model states are private qualification evidence.
+
+### Reproduce rare Qwen and Gemma numerical discrepancies
+
+Derive teacher-forced prefixes from the exact failing serving result,
+rather than re-tokenizing prompt text or replaying only the generated
+answer. The original serving plan, matrix summary and both arm result
+digests must be approved. For a prompt position p the diagnostic input
+is exactly the first p token IDs, and the target is the token at p.
+The tool records its original chosen-token log probabilities.
+
+```bash
+"$VENV/bin/python" -I scripts/make_logit_prefixes.py \
+  --matrix "$MATRIX_JSON" --matrix-sha256 "$MATRIX_SHA256" \
+  --plan "$SOURCE_PLAN" --plan-sha256 "$SOURCE_PLAN_SHA256" \
+  --cell "$SOURCE_CELL" --reference-arm "$REFERENCE_ARM" --active-arm "$CANDIDATE_ARM" \
+  --reference-sha256 "$REFERENCE_RESULT_SHA256" --active-sha256 "$CANDIDATE_RESULT_SHA256" \
+  --max-batched-tokens "$TOKEN_BUDGET" --output "$NEW_PREFIX_JSON"
+```
+
+The default selects three distinct exact prefixes with the largest
+observed differences. To choose a specific set, repeat
+`--position request@position` exactly three times. For Gemma's
+within-arm concurrency issue use the same reference/candidate arm
+and add `--self-concurrent`; it uses the original singleton/concurrent
+short, math and code requests. If the prefixes exceed the bounded
+budget, choose reviewed positions that fit or record the limitation.
+Pass the new JSON as `--prompt-file` with its trusted
+`--prompt-sha256` to the offline runner, using a compatible eager cell
+for the same exact model. The capture comparison reports the target
+token's raw logit, normalized log probability and vocabulary rank
+even if it is not the generated token. Compare the original and
+reproduced errors; a short eager reproduction is not proof of tuned
+graph equivalence.
+
+On both hosts run FP16 Qwen first, then the GPTQ Qwen model with the
+same precision and quantization convention as the source failure.
+Use approved component controls (LM-head logits, GEMM, GDN prefill
+and decode, attention, normalization, QR and other declared controls)
+without changing thresholds or combining multiple changes to hide a
+failure. For Gemma compare actual singleton/batch behavior within
+each arm as well as between arms. An ablation correlation is not a
+root-cause proof; record the earliest divergent stage and reproduce
+it independently before changing the kernel.
+
+### Separate scheduler and GDN state diagnostic
+
+Start with uninstrumented full-logit pairs. Repeat the exact capture
+with `--observe-schedule` in new output directories to verify actual
+co-scheduling on every TP rank. For Qwen additionally repeat
+`--gdn-layer INDEX` for one or two verified GDN layer indices
+(the option also enables scheduler observation). The pinned host
+worker extension installs instance-only hooks after engine warmup,
+without modifying installed files or production plugins. It checks
+actual request IDs, input token positions, prefill and decode history,
+actual rank scheduling, and GDN metadata/cache slot identities.
+Only eager non-speculative execution with full initial prefill,
+one subsequent decode, no padded or chunked batches, and supported
+host GDN cache layout is accepted by the probe. Missing hooks,
+unrecognized metadata, or missing rank evidence fail closed.
+Reverse submission is not proof of reverse execution: inspect the
+recorded actual order.
+
+For each selected layer and rank capture convolution and recurrent
+states using logical sequence and input history, not physical slot
+number. Record actual physical reuse and before/after snapshots
+of previously initialized untouched slots. Require observed reuse
+and untouched evidence for both state kinds on every selected
+rank/layer. Compare within arms against singleton and across arms
+against the matched reference. Reject unaligned histories and
+nonfinite states; require byte-exact untouched state. Capture files
+are finite little-endian float32 arrays (exact for FP16/BF16 source
+values), with original dtype and shape, bounded to 32 MiB per record,
+512 MiB total per arm, and hashed per-rank manifests bound into the
+capture receipt. No arbitrary file loading or executable payload.
+Existing externally supplied state-plan comparison remains available.
+
+The synchronized probe can perturb timing and mask a race; compare
+its results separately from the uninstrumented run and do not
+combine the two receipt scopes. This is bounded selected-layer
+eager state qualification, not a complete model-state, CUDA graph,
+concurrent serving, or performance proof. The pinned host API and
+GPU hooks still require physical validation. Retain the c16.4-v1
+thresholds unchanged, including exact invariant comparisons.
