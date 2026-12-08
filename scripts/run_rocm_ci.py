@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alu_deploy import (ROOT, check_target, digest, installed, require,
-                        sdk_env, source_versions)
+                        sdk_env, source_versions, require_isolated_runner)
 from run_ci_tests import bounded_run
 
 
@@ -25,6 +25,7 @@ def checked_checkout(expected):
 
 
 def qualification_env():
+    require_isolated_runner()
     env = sdk_env()
     # No secrets or GitHub credentials are needed by builds or GPU tests.
     for name in list(env):
@@ -32,7 +33,8 @@ def qualification_env():
                              "ALU_", "VLLM_", "TORCHINDUCTOR_", "TRITON_CACHE_DIR"))
                 or name == "GH_TOKEN"):
             env.pop(name)
-    env.update(PYTORCH_ROCM_ARCH="gfx1030", VLLM_TARGET_DEVICE="rocm", PIP_NO_INDEX="1",
+    env.update(ALU_CI_ISOLATED_RUNNER="1",
+               PYTORCH_ROCM_ARCH="gfx1030", VLLM_TARGET_DEVICE="rocm", PIP_NO_INDEX="1",
                HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                CARGO_NET_OFFLINE="true", VLLM_NO_USAGE_STATS="1")
     sdk = Path(env["ROCM_HOME"])
@@ -67,16 +69,17 @@ def main():
                         help="0: no distributed test; 2 or 4: qualified directly connected local GPU clique")
     parser.add_argument("--max-jobs", type=int, default=4)
     args = parser.parse_args()
+    require_isolated_runner()
     check_target()
+    # Resolve the prepared SDK before checkout inspection or output creation.
+    env = qualification_env()
     require(1 <= args.max_jobs <= 32, "MAX_JOBS must be in 1..32")
     require(installed("alu-attn") is None and installed("alu-qwen3827") is None,
             "provide a new disposable host venv with no ALU installed")
     commit = checked_checkout(args.commit)
-    require(os.environ.get("ALU_CI_ISOLATED_RUNNER") == "1", "explicit isolated-runner opt-in required")
     output = args.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT), "qualification outputs must be outside checkout")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    env = qualification_env()
     env["MAX_JOBS"] = str(args.max_jobs)
     report = {"commit": commit, "python": sys.version.split()[0],
               "stack": {name: installed(name) for name in ("torch", "triton", "rocm", "vllm")},

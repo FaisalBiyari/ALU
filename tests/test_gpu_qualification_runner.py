@@ -46,6 +46,14 @@ class QualificationRunnerTests(unittest.TestCase):
                      "HF_TOKEN", "VLLM_API_KEY", "LD_PRELOAD", "PYTHONPATH", "NCCL_DEBUG"):
             self.assertNotIn(name, result)
 
+    def test_validated_isolation_marker_is_propagated(self):
+        self.assertNotIn("ALU_CI_ISOLATED_RUNNER", runner.worker_environment({}, allow_override=False))
+        for value in ("0", "yes"):
+            self.assertNotIn("ALU_CI_ISOLATED_RUNNER", runner.worker_environment(
+                {"ALU_CI_ISOLATED_RUNNER": value}, allow_override=False))
+        self.assertEqual(runner.worker_environment({"ALU_CI_ISOLATED_RUNNER": "1",
+            "ALU_FORCE": "1"}, allow_override=False)["ALU_CI_ISOLATED_RUNNER"], "1")
+
     def test_override_explicit_and_target_limited(self):
         source = {"HSA_OVERRIDE_GFX_VERSION": "10.3.0", "HSA_OVERRIDE_GFX_VERSION_1": "10.3.0"}
         with self.assertRaisesRegex(ValueError, "explicit"):

@@ -16,7 +16,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from alu_deploy import ROOT, check_target, digest, require
+from alu_deploy import ROOT, check_target, digest, require, require_isolated_runner
 from run_rocm_ci import checked_checkout, qualification_env
 from run_gpu_qualification import worker_environment, MASKS
 from qualification_runtime import private_caches, require_idle, run_logged, save_json
@@ -222,9 +222,10 @@ def controller():
     p.add_argument("--output-dir",type=Path,required=True)
     p.add_argument("--timeout",type=int,default=1800)
     a = p.parse_args()
+    require_isolated_runner()
     check_target()
+    prepared_env = qualification_env()
     commit = checked_checkout(a.commit)
-    require(os.getenv("ALU_CI_ISOLATED_RUNNER") == "1","explicit isolated-worker opt-in required")
     require(1 <= a.expected_gpus <= 8 and 60 <= a.timeout <= 3600,"invalid bounded execution options")
     for sha in (a.plan_sha256,a.engine_sha256,a.addon_sha256):
         require(re.fullmatch(r"[0-9a-f]{64}",sha),"trusted lowercase SHA-256 required")
@@ -250,7 +251,7 @@ def controller():
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT),"outputs must be outside checkout")
     output.mkdir(mode=0o700,parents=True,exist_ok=False)
-    env = worker_environment(qualification_env(),allow_override=a.allow_hsa_override)
+    env = worker_environment(prepared_env,allow_override=a.allow_hsa_override)
     report = {"schema":1,"commit":commit,"plan_sha256":a.plan_sha256,
               "cell":cell,"model_fingerprint":model_fingerprint(model),"policy":POLICY,
               "lds_dtype":a.lds_dtype,"host_wheel_sha256":a.host_wheel_sha256,

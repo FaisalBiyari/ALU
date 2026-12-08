@@ -207,6 +207,20 @@ def main():
     p.add_argument("--module", help=argparse.SUPPRESS)
     p.add_argument("--report", type=Path, help=argparse.SUPPRESS)
     args = p.parse_args()
+    gpu_env = None
+    if args.mode == "gpu":
+        # No GPU import in this process until the verified loader environment
+        # was established at interpreter startup (internal child invocation).
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from alu_deploy import check_target, require_isolated_runner, sdk_env
+        require_isolated_runner()
+        check_target()
+        gpu_env = sdk_env()
+        if args.module or args.report:
+            if os.getenv("LD_LIBRARY_PATH") != gpu_env["LD_LIBRARY_PATH"]:
+                raise RuntimeError("GPU child requires the prepared TheRock loader environment "
+                                   "at Python startup; invoke run_ci_tests.py --mode gpu without "
+                                   "--module/--report to prepare it")
     if args.module or args.report:
         if not (args.module and args.report):
             p.error("child module and report must be supplied together")
@@ -218,7 +232,7 @@ def main():
         if torch.version.hip or torch.version.cuda or torch.cuda.is_available():
             raise RuntimeError("CPU CI requires the CPU-only PyTorch distribution")
         check_source_tree()
-    return run_modules(args.mode)
+    return run_modules(args.mode, env=gpu_env)
 
 
 if __name__ == "__main__":

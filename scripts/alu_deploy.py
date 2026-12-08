@@ -17,6 +17,9 @@ import sys
 import sysconfig
 import tempfile
 
+# -I/-P intentionally omit the script directory. Trust only this reviewed
+# checkout's sibling modules; never depend on CWD, PYTHONPATH or a .pth shim.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 ROOT = Path(__file__).resolve().parents[1]
 HOST_VERSION = re.compile(r"0\.34\.0(?:\+[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?")
 SHA256 = re.compile(r"[0-9a-fA-F]{64}")
@@ -29,6 +32,13 @@ MASKS = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES",
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def require_isolated_runner(source=None):
+    source = os.environ if source is None else source
+    require(source.get("ALU_CI_ISOLATED_RUNNER") == "1",
+            "qualification requires a reserved disposable GPU host/VM; "
+            "set ALU_CI_ISOLATED_RUNNER=1 only after stopping other workloads")
 
 
 def clean_env(source=None):
@@ -64,7 +74,9 @@ def sdk_env():
     site = Path(sysconfig.get_path("purelib")).resolve()
     require(site.is_relative_to(Path(sys.prefix).resolve()), "site-packages outside target venv")
     devel, core = site / "_rocm_sdk_devel", site / "_rocm_sdk_core"
-    require(devel.is_dir() and core.is_dir(), "matching TheRock SDK must be provisioned first")
+    require(devel.is_dir() and core.is_dir(),
+            "matching TheRock SDK must be provisioned in the target venv "
+            "(_rocm_sdk_devel and _rocm_sdk_core); use its python -I, not system Python")
     require(not env.get("ALU_W4A16_EXT"), "deployment requires the verified bundled W4A16 extension; unset ALU_W4A16_EXT")
     env.update(ROCM_HOME=str(devel), ROCM_PATH=str(devel), HIP_PATH=str(devel),
                LD_LIBRARY_PATH=":".join(str(p) for p in (

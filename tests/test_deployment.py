@@ -112,6 +112,20 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(tuned.count("--language-model-only"), 1)
         self.assertEqual(tuned.count("--skip-mm-profiling"), 1)
 
+    def test_real_isolated_deployment_entrypoints_from_foreign_cwd(self):
+        script = str(ROOT / "scripts/alu_deploy.py")
+        # A hostile CWD/PYTHONPATH must not be used for sibling imports.
+        (self.root / "lds_host.py").write_text("raise RuntimeError('wrong import')\n")
+        for command, expected in ((["--help"], "install"),
+                                  (["install", "--help"], "--engine-sha256"),
+                                  (["serve", "--help"], "--lds-fp16")):
+            result = subprocess.run([sys.executable, "-I", script, *command],
+                                    cwd=self.root, env=dict(os.environ, PYTHONPATH=str(self.root)),
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(expected, result.stdout)
+            self.assertNotIn("Traceback", result.stderr)
+
     def test_isolated_wheel_contract_cli(self):
         result = subprocess.run([sys.executable, "-I", str(ROOT / "alu_wheel_contract.py"), "--help"],
                                 cwd=self.root, capture_output=True, text=True, timeout=30)

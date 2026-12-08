@@ -18,7 +18,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from alu_deploy import ROOT, check_target, digest, require
+from alu_deploy import ROOT, check_target, digest, require, require_isolated_runner
 from run_rocm_ci import checked_checkout, qualification_env
 from qualification_runtime import (private_caches, recoverable_numerical_failure,
                                    require_idle, run_logged, save_json)
@@ -47,6 +47,8 @@ def worker_environment(source, *, allow_override):
         require(all(not v.strip() or v.strip() == "10.3.0" for v in overrides.values()),
                 "qualification permits only gfx1030 HSA compatibility overrides")
         result.update(overrides)
+    if source.get("ALU_CI_ISOLATED_RUNNER") == "1":
+        result["ALU_CI_ISOLATED_RUNNER"] = "1"
     result.update(ALU_C16_WORKER="1", ALU_ALLOW_BF16_FP16_ATTENTION="0",
                   OMP_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false",
                   VLLM_SERVER_DEV_MODE="0", VLLM_ALLOW_INSECURE_SERIALIZATION="0")
@@ -122,9 +124,10 @@ def main():
     p.add_argument("--keep-going", action="store_true",
                    help="continue only after recorded finite numerical mismatch and clean idle check")
     a = p.parse_args()
+    require_isolated_runner()
     check_target()
+    prepared_env = qualification_env()
     commit = checked_checkout(a.commit)
-    require(os.getenv("ALU_CI_ISOLATED_RUNNER") == "1", "explicit isolated-worker opt-in required")
     require(1 <= a.expected_gpus <= 8, "reserve 1..8 visible GPUs")
     require(60 <= a.case_timeout <= 1800, "case timeout must be in 60..1800 seconds")
     require(len(set(a.qr_tp)) == len(a.qr_tp) and all(tp <= a.expected_gpus for tp in a.qr_tp),
@@ -134,7 +137,7 @@ def main():
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    env = worker_environment(qualification_env(), allow_override=a.allow_hsa_override)
+    env = worker_environment(prepared_env, allow_override=a.allow_hsa_override)
     # Predeclare the entire requested inventory, including never-started steps.
     plan = ["pip-check", "preflight", "entrypoints", "master-disabled", "compat-only", "hardware-policy"]
     plan += [f"gpu{device}-{case}" for device in range(a.expected_gpus) for case in cases]

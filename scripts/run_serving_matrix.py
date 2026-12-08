@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from alu_deploy import ROOT, check_target, digest, require, serve_command, parser as deploy_parser
+from alu_deploy import ROOT, check_target, digest, require, require_isolated_runner, serve_command, parser as deploy_parser
 from run_rocm_ci import checked_checkout, qualification_env
 from run_gpu_qualification import worker_environment, MASKS
 from qualification_runtime import private_caches, require_idle, run_logged, save_json, stop_group
@@ -487,9 +487,10 @@ def main():
     p.add_argument("--bf16-arm", choices=("compat", "active"),
                    help="one BF16 cell/arm only, after independent reset; never a matched pass")
     a = p.parse_args()
+    require_isolated_runner()
     check_target()
+    prepared_env = qualification_env()
     commit = checked_checkout(a.commit)
-    require(os.getenv("ALU_CI_ISOLATED_RUNNER") == "1", "explicit isolated-worker opt-in required")
     require(1 <= a.expected_gpus <= 8 and 1024 <= a.port <= 65535
             and 30 <= a.startup_timeout <= 3600 and 10 <= a.request_timeout <= 600,
             "invalid bounded execution options")
@@ -515,7 +516,7 @@ def main():
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    env = worker_environment(qualification_env(), allow_override=a.allow_hsa_override)
+    env = worker_environment(prepared_env, allow_override=a.allow_hsa_override)
     report = {"schema": 1, "commit": commit, "plan_sha256": a.plan_sha256,
               "status": "running", "seed": SEED, "numerical_policy": POLICY,
               "selected_cells": sorted(selected), "selected_bf16_arm": a.bf16_arm,
