@@ -93,8 +93,7 @@ class DeploymentTests(unittest.TestCase):
                           ("--int4",)):
                 with self.assertRaises(ValueError):
                     self.command(*options,*extra,env={"ALU_CI_ISOLATED_RUNNER":"1"})
-            for bad in ({}, {"ALU_CI_ISOLATED_RUNNER":"1","ALU_DISABLE":"1"},
-                        {"ALU_CI_ISOLATED_RUNNER":"1","VLLM_BATCH_INVARIANT":"1"}):
+            for bad in ({}, {"ALU_CI_ISOLATED_RUNNER":"1","ALU_DISABLE":"1"}):
                 with self.assertRaises(ValueError):
                     self.command(*options,env=bad)
         for options in (("--lds-bf16",),("--dtype","bfloat16","--lds-fp16")):
@@ -102,6 +101,36 @@ class DeploymentTests(unittest.TestCase):
                 self.command(*options,env={"ALU_CI_ISOLATED_RUNNER":"1"})
         with self.assertRaises(SystemExit):
             self.command("--lds-bf16","--lds-fp16",env={"ALU_CI_ISOLATED_RUNNER":"1"})
+
+    def test_invariant_lds_preserves_host_mode_and_master_disable(self):
+        env = {"ALU_CI_ISOLATED_RUNNER":"1","VLLM_BATCH_INVARIANT":"1","ALU_FORCE":"1"}
+        cmd, local = self.command("--lds-fp16","--no-graphs",env=env)
+        self.assertEqual(local["VLLM_BATCH_INVARIANT"],"1")
+        self.assertEqual(local["ALU_LDS_DTYPE"],"float16")
+        self.assertEqual(local["ALU_DISABLE_BACKEND"],"1")
+        self.assertIn("--disable-custom-all-reduce",cmd)
+        self.assertIn("--enforce-eager",cmd)
+        for extra in (("--graphs",),("--dtype","bfloat16","--lds-bf16")):
+            opts = ("--lds-fp16",)+extra if extra == ("--graphs",) else extra
+            with self.assertRaises(ValueError):
+                self.command(*opts,env=env)
+        with self.assertRaises(ValueError):
+            self.command("--lds-fp16",env=dict(env,ALU_DISABLE="1"))
+
+    def test_guard_only_host_does_not_enable_alu_or_lds(self):
+        env = {"ALU_CI_ISOLATED_RUNNER":"1","ALU_DISABLE":"1","ALU_FORCE":"1",
+               "ALU_LDS_DTYPE":"float16"}
+        cmd, local = self.command("--rocm-host-compat","--graphs","--int4",env=env)
+        self.assertEqual(local["ALU_DISABLE"],"1")
+        self.assertNotIn("ALU_LDS_DTYPE",local)
+        self.assertNotIn("--attention-backend",cmd)
+        self.assertNotIn("--enforce-eager",cmd)
+        self.assertIn("--disable-custom-all-reduce",cmd)
+        for extra in (("--profile","tuned"),("--lds-fp16",)):
+            with self.assertRaises(ValueError):
+                self.command("--rocm-host-compat",*extra,env=env)
+        with self.assertRaises(ValueError):
+            self.command("--rocm-host-compat",env={})
 
     def test_qwen_qualification_text_only_flags(self):
         for options in ((), ("--int4",)):

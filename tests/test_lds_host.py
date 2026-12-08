@@ -21,6 +21,10 @@ FIXTURE = b'''# Fixture
 def unified_attention(
     q, k, v, out, kv_quant_mode=None, use_td=False, output_scale=None
 ):
+    tuned_large_head = (
+        head_size == 256
+        and current_platform.is_device_capability_family(100)
+    )
     grid: tuple[Any, ...]
     if not use_3d:
         grid = (1, 1)
@@ -111,6 +115,42 @@ class HostLDSTests(unittest.TestCase):
         fn,args,probe=self.policy(invariant=True)
         self.assertIsNone(fn(**args))
         probe.assert_not_called()
+
+    def test_invariant_fp16_fixed_tile_is_independent_of_host_tuning(self):
+        fn, args, _ = self.policy(invariant=True, dtype="float16")
+        for prefill, decode in ((8,32),(64,64),(16,8)):
+            self.assertEqual(fn(**dict(args,prefill_tile=prefill,decode_tile=decode)),(16,16,1))
+        self.assertIsNone(fn(**dict(args,head_size=256)))
+        self.assertIsNone(fn(**dict(args,use_td=True)))
+        fn, args, _ = self.policy(invariant=True,dtype="float16",env={
+            "ALU_LDS_DTYPE":"float16","ALU_CI_ISOLATED_RUNNER":"1",
+            "ALU_DISABLE":"1","ALU_FORCE":"1"})
+        self.assertIsNone(fn(**args))
+
+    def test_invariant_cell_and_evidence_are_strictly_scoped(self):
+        cell = {"model":"m","profile":"qualification","graphs":False,
+                "arms":["compat","active","invariant-compat","invariant-active"],
+                "lds_head_sizes":[128]}
+        models = {"m":{"int4":False}}
+        m.validate_lds_cells("float16",[cell],models)
+        for changed in (dict(cell,graphs=True),dict(cell,lds_head_sizes=[256]),
+                        dict(cell,arms=["compat","active","invariant-compat"])):
+            with self.assertRaises(ValueError):
+                m.validate_lds_cells("float16",[changed],models)
+        with self.assertRaises(ValueError):
+            m.validate_lds_cells("bfloat16",[dict(cell,dtype="bfloat16")],models)
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp)/"worker.log"
+            row = "ALU_LDS_ROUTE dtype=float16 rank=0 device=cuda:0 D=128 mode=2d tile=16 stages=1 invariant=1"
+            log.write_text(row+"\n")
+            self.assertTrue(m.route_evidence(log,"float16",invariant=True)[0]["invariant"])
+            with self.assertRaises(ValueError):
+                m.route_evidence(log,"float16")
+            for invalid in (row.replace("mode=2d","mode=3d"),row.replace("tile=16","tile=8"),
+                            row.replace("invariant=1","invariant=0")):
+                log.write_text(invalid+"\n")
+                with self.assertRaises(ValueError):
+                    m.route_evidence(log,"float16",invariant=True)
 
     def test_hardware_and_precision_boundaries(self):
         for overrides in ({"hip":None},{"rocm":False},{"arch":"gfx90a"},
@@ -218,14 +258,14 @@ class HostLDSTests(unittest.TestCase):
             log.write_text("no route\n")
             with self.assertRaises(ValueError):
                 m.route_evidence(log, "bfloat16")
-            log.write_text("ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=128 mode=2d tile=16 stages=1\n"
-                           "ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=512 mode=3d tile=16 stages=1\n")
+            log.write_text("ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=128 mode=2d tile=16 stages=1 invariant=0\n"
+                           "ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=512 mode=3d tile=16 stages=1 invariant=0\n")
             self.assertEqual(len(m.route_evidence(log, "bfloat16")),2)
             with self.assertRaises(ValueError):
                 m.route_evidence(log, "float16")
-            log.write_text("ALU_LDS_ROUTE dtype=float16 rank=0 device=cuda:0 D=512 mode=2d tile=16 stages=1\n")
+            log.write_text("ALU_LDS_ROUTE dtype=float16 rank=0 device=cuda:0 D=512 mode=2d tile=16 stages=1 invariant=0\n")
             self.assertEqual(m.route_evidence(log,"float16")[0]["dtype"],"float16")
-            log.write_text("ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=128 mode=2d tile=32 stages=1\n")
+            log.write_text("ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=128 mode=2d tile=32 stages=1 invariant=0\n")
             with self.assertRaises(ValueError):
                 m.route_evidence(log, "bfloat16")
 
@@ -234,7 +274,7 @@ class HostLDSTests(unittest.TestCase):
     def test_gemma_requires_both_head_sizes_on_every_rank(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "server.log"
-            rows = [f"ALU_LDS_ROUTE dtype=float16 rank={rank} device=cuda:0 D={head} mode=2d tile=16 stages=1"
+            rows = [f"ALU_LDS_ROUTE dtype=float16 rank={rank} device=cuda:0 D={head} mode=2d tile=16 stages=1 invariant=0"
                     for rank in range(4) for head in (256, 512)]
             log.write_text("\n".join(rows) + "\n")
             self.assertEqual(len(m.route_evidence(log, "float16", tp=4, heads=[256, 512])), 8)
