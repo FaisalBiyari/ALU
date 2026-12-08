@@ -46,14 +46,32 @@ def release(gather, world, quiesce, close_peers, destroy):
             raise CollectiveFailure(f"QuickReduce cleanup failed; restart group: {exc}") from exc
 
 
-def establish(gather, world, stage, bind, quiesce, close_peers, destroy):
-    """Stage/export, agree, bind, agree; roll back recoverable local failures."""
+def establish(gather, world, stage, bind, quiesce, close_peers, destroy, probe=None):
+    """Stage/export, bind and optionally probe; roll back only safe rejection."""
     try:
         handles = phase(gather, world, "stage/export", stage)
         phase(gather, world, "bind imports", lambda: bind(handles))
+        if probe is not None:
+            for round_no in range(1, 5):
+                try:
+                    results = phase(gather, world, f"peer probe {round_no}",
+                                    lambda: probe(round_no))
+                except StageRejected as exc:
+                    # A device/launch exception after probe submission may
+                    # leave a peer or queue unsafe. Restart, never fall back.
+                    raise CollectiveFailure("QuickReduce peer probe execution failed; restart group") from exc
+                if any(result is not True for result in results):
+                    raise StageRejected(f"peer probe {round_no}: data/ordering check rejected")
     except StageRejected:
         release(gather, world, quiesce, close_peers, destroy)
         raise
+
+
+def select_peer_mode(votes):
+    """A single opt-in or ambiguous vote cannot change the collective route."""
+    if not votes or any(type(v) is not bool for v in votes) or len(set(votes)) != 1:
+        raise ValueError("ranks must agree on experimental peer-link policy")
+    return votes[0]
 
 
 def validate_members(members, boundary):
@@ -68,8 +86,8 @@ def validate_members(members, boundary):
             any(not isinstance(p, str) or not p for p in pci) or
             len(set(pci)) != len(members)):
         raise ValueError("distinct physical GPU identities required")
-    if any(a != 3 for a in abi):
-        raise ValueError("matching lifecycle ABI 3 required")
+    if any(type(a) is not int or a != 4 for a in abi):
+        raise ValueError("matching lifecycle ABI 4 required")
     if any(type(c) is not int or c < boundary for c in capacities):
         raise ValueError("native capacity is below routing boundary")
     if any(type(t) is not int or t < 0 or t > min(capacities) // 2

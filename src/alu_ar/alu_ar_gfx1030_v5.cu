@@ -2,6 +2,8 @@
 // ============================================================================
 // ALU_AR v5 — from-scratch All-Reduce / Quick-Reduce for AMD gfx1030 (RDNA2)
 // over Infinity Fabric Link Bridge (IFLB / xGMI). ALU Platform kernel.
+// C16.11: separate explicitly experimental peer-link specialization with
+// per-producer system fences and startup IPC probe; physical qualification pending.
 //
 // Design (v4 line + the two reference-stack-recon findings that actually moved the needle):
 //   1) PARITY PING-PONG (the reference stack's cross-call scheme, made race-free):
@@ -22,7 +24,7 @@
 //      -> 2 blocks run on 2 CUs in parallel, each with a shorter serialized
 //      critical path. The decode band (10..123KB) is exactly where this
 //      parallelism matters.
-//   3) FENCE-FREE (v4nf finding): zero __threadfence_system — the uncached
+//   3) DEFAULT XGMI PATH (v4nf finding): zero __threadfence_system — the uncached
 //      buffer + RELEASE/RELAXED atomics carry ordering (measured: identical
 //      latency to fenced; matches the reference stack's proven pattern).
 //   4) v_pk_add_f16 packed reduce (gfx1030-native, 2 fp16 adds/lane).
@@ -77,7 +79,14 @@ static constexpr size_t OFF_P1   = OFF_P0 + P0_BYTES;
 static constexpr size_t OFF_PF0  = OFF_P1 + P0_BYTES;
 static constexpr size_t OFF_PF1  = OFF_PF0 + sizeof(uint32_t)*(size_t)KPAR*MAX_BLK*kMaxWorld;
 static constexpr size_t OFF_SEQ  = OFF_PF1 + sizeof(uint32_t)*(size_t)KPAR*MAX_BLK*kMaxWorld;
-static constexpr size_t TOTAL_BUF= OFF_SEQ + MAX_BLK*sizeof(uint32_t);
+static constexpr size_t BASE_BUF= OFF_SEQ + MAX_BLK*sizeof(uint32_t);
+// Disjoint startup-only scratch; never overlaps production flags or payloads.
+static constexpr int PROBE_ROUNDS=4;
+static constexpr size_t OFF_PROBE_SEED=(BASE_BUF+15)&~size_t(15);
+static constexpr size_t PROBE_BYTES=KTHREADS*4*sizeof(uint32_t);
+static constexpr size_t OFF_PROBE_DATA=OFF_PROBE_SEED+PROBE_BYTES;
+static constexpr size_t OFF_PROBE_FLAGS=OFF_PROBE_DATA+kMaxWorld*PROBE_BYTES;
+static constexpr size_t PEER_BUF_BYTES=OFF_PROBE_FLAGS+kMaxWorld*sizeof(uint32_t);
 
 static constexpr uint32_t K_AUX =
 #if defined(__gfx1030__)
@@ -115,7 +124,56 @@ __device__ __forceinline__ static int32x4_t pk_add_f16(int32x4_t acc, int32x4_t 
     return acc;
 }
 
-template <typename T>
+// Each round reads a distinct peer seed and writes a rank/destination/round
+// pattern through the same uncached IPC mappings and raw vector stores as
+// production. Publish only after every writer's system fence; use bounded
+// acquire polling, not an unbounded wait or a fatal trap for a logical miss.
+__host__ __device__ static uint32_t probe_seed(int rank, int lane) {
+    return 0x51a00000u | (uint32_t(rank)<<12) | uint32_t(lane);
+}
+__device__ static uint32_t probe_value(int round, int src, int dst, int lane, int word) {
+    return 0x5a000000u | (uint32_t(round)<<20) | (uint32_t(src)<<18) |
+           (uint32_t(dst)<<16) | (uint32_t(lane)<<2) | uint32_t(word);
+}
+__global__ void peer_probe(uint16_t** bases, uint32_t* diag, int rank, int world, int round) {
+    const int lane=threadIdx.x;
+    uint8_t* self=(uint8_t*)bases[rank];
+    __shared__ int timed_out;
+    if(lane==0) timed_out=0;
+    __syncthreads();
+    for(int peer=0;peer<world;peer++){
+        uint8_t* remote=(uint8_t*)bases[peer];
+        auto seed=BufferResource(remote+OFF_PROBE_SEED,(uint32_t)PROBE_BYTES).descriptor;
+        auto observed=buffer_load_dwordx4(seed,lane*16,0,0);
+        for(int k=0;k<4;k++)
+            if((uint32_t)observed[k]!=probe_seed(peer,lane*4+k)) atomicOr(diag,1u);
+        auto dst=BufferResource(remote+OFF_PROBE_DATA+rank*PROBE_BYTES,(uint32_t)PROBE_BYTES).descriptor;
+        auto data=mk4(probe_value(round,rank,peer,lane,0),probe_value(round,rank,peer,lane,1),
+                      probe_value(round,rank,peer,lane,2),probe_value(round,rank,peer,lane,3));
+        buffer_store_dwordx4(data,dst,lane*16,0,0);
+    }
+    __threadfence_system();
+    __syncthreads();
+    if(lane<world){
+        auto* remote_flags=(uint32_t*)((uint8_t*)bases[lane]+OFF_PROBE_FLAGS);
+        __atomic_store_n(remote_flags+rank,(uint32_t)round,__ATOMIC_RELEASE);
+        auto* mine=(uint32_t*)(self+OFF_PROBE_FLAGS)+lane;
+        int polls=0;
+        while(__atomic_load_n(mine,__ATOMIC_ACQUIRE)!=(uint32_t)round){
+            if(++polls>=20000000){ atomicExch(&timed_out,1); atomicOr(diag,2u); break; }
+        }
+    }
+    __syncthreads();
+    if(timed_out) return;
+    for(int peer=0;peer<world;peer++){
+        auto src=BufferResource(self+OFF_PROBE_DATA+peer*PROBE_BYTES,(uint32_t)PROBE_BYTES).descriptor;
+        auto data=buffer_load_dwordx4(src,lane*16,0,0);
+        for(int k=0;k<4;k++)
+            if((uint32_t)data[k]!=probe_value(round,peer,rank,lane,k)) atomicOr(diag,4u);
+    }
+}
+
+template <typename T, bool Fenced>
 __global__ void __launch_bounds__(KTHREADS)
 ALU_AR_run5(
     const uint16_t* __restrict__ in,
@@ -165,6 +223,8 @@ ALU_AR_run5(
                 buffer_store_dwordx4(d, r, voff, 0, 0);
             }
         }
+        // All producer lanes, not just the flag writer, order their remote writes.
+        if constexpr (Fenced) __threadfence_system();
         __syncthreads();
         if (threadIdx.x < W)
             __atomic_store_n((uint32_t*)((uint8_t*)d_base[threadIdx.x] + OFF_PF0 + (size_t)p*MAX_BLK*W*4) + (size_t)b*W + rank,
@@ -236,6 +296,8 @@ ALU_AR_run5(
             int32x4_t r = BufferResource(dst, (uint32_t)P0_BYTES).descriptor;
             buffer_store_dwordx4(d, r, wcoff*2, 0, 0);
         }
+        // All producer lanes, not just the flag writer, order their remote writes.
+        if constexpr (Fenced) __threadfence_system();
         __syncthreads();
         if (threadIdx.x < W)
             __atomic_store_n((uint32_t*)((uint8_t*)d_base[threadIdx.x] + OFF_PF0 + (size_t)p*MAX_BLK*W*4) + (size_t)b*W + rank,
@@ -283,6 +345,8 @@ ALU_AR_run5(
                 buffer_store_dwordx4(d, r, wcoff*2, 0, 0);
             }
         }
+        // All producer lanes, not just the flag writer, order their remote writes.
+        if constexpr (Fenced) __threadfence_system();
         __syncthreads();
         if (threadIdx.x < W)
             __atomic_store_n((uint32_t*)((uint8_t*)d_base[threadIdx.x] + OFF_PF1 + (size_t)p*MAX_BLK*W*4) + (size_t)b*W + rank,
@@ -327,11 +391,12 @@ struct AluArComms {
     uint16_t** d_base=nullptr;
     uint32_t* dbg_buf=nullptr;
     bool ready=false, quiesced=false;
-    bool serialized_graph=false, stream_bound=false;
+    bool serialized_graph=false, stream_bound=false, peer_mode=false;
+    int probe_round=0;
     hipStream_t owner_stream=nullptr;
     c10::Device owner() const { return c10::Device(c10::DeviceType::CUDA, device); }
 
-    void init(int64_t ws, int64_t rk, int64_t cap, int64_t dev, int64_t threshold, bool graph) {
+    void init(int64_t ws, int64_t rk, int64_t cap, int64_t dev, int64_t threshold, bool graph, bool experimental_peer) {
         TORCH_CHECK((ws==2 || ws==4) && rk>=0 && rk<ws, "ALU_AR: invalid group rank/size");
         TORCH_CHECK(cap>0 && cap<=MAX_N*2 && cap%16==0, "ALU_AR: invalid capacity");
         TORCH_CHECK(threshold>=0 && threshold<=MAX_N, "ALU_AR: invalid two-shot threshold");
@@ -340,12 +405,19 @@ struct AluArComms {
         TORCH_CHECK(dev>=0 && dev<count && dev<=std::numeric_limits<c10::DeviceIndex>::max(),
                     "ALU_AR: invalid visible device ordinal");
         world=(int)ws; rank=(int)rk; device=(int)dev; max_size=cap; twoshot_thresh=(int)threshold;
-        serialized_graph=graph;
+        serialized_graph=graph; peer_mode=experimental_peer;
         c10::DeviceGuard guard(owner());
         try {
-            ALU_AR_CHECK(hipExtMallocWithFlags((void**)&local_buf, TOTAL_BUF, hipDeviceMallocUncached),
+            const size_t bytes=peer_mode?PEER_BUF_BYTES:BASE_BUF;
+            ALU_AR_CHECK(hipExtMallocWithFlags((void**)&local_buf, bytes, hipDeviceMallocUncached),
                          "allocate uncached IPC buffer");
-            ALU_AR_CHECK(hipMemset(local_buf,0,TOTAL_BUF), "zero IPC buffer");
+            ALU_AR_CHECK(hipMemset(local_buf,0,bytes), "zero IPC buffer");
+            if(peer_mode){
+                std::vector<uint32_t> seed(PROBE_BYTES/sizeof(uint32_t));
+                for(size_t i=0;i<seed.size();i++) seed[i]=probe_seed(rank,(int)i);
+                ALU_AR_CHECK(hipMemcpy(local_buf+OFF_PROBE_SEED,seed.data(),PROBE_BYTES,
+                                       hipMemcpyHostToDevice),"initialize peer probe seed");
+            }
             ALU_AR_CHECK(hipDeviceSynchronize(), "initialize IPC buffer");
             quiesced=true;
         } catch (...) {
@@ -388,6 +460,26 @@ struct AluArComms {
         quiesced=true;
         ready=true;
     }
+    bool probe(int round) {
+        TORCH_CHECK(peer_mode && ready && !stream_bound && round==probe_round+1 &&
+                    round<=PROBE_ROUNDS,"ALU_AR: invalid peer probe state");
+        c10::DeviceGuard guard(owner());
+        auto s=(hipStream_t)c10::cuda::getCurrentCUDAStream(device).stream();
+        hipStreamCaptureStatus capture=hipStreamCaptureStatusNone;
+        ALU_AR_CHECK(hipStreamIsCapturing(s,&capture),"peer probe capture status");
+        TORCH_CHECK(capture==hipStreamCaptureStatusNone,"ALU_AR: peer probe requires eager startup");
+        quiesced=false;
+        ALU_AR_CHECK(hipMemsetAsync(dbg_buf,0,6*sizeof(uint32_t),s),"clear peer probe result");
+        peer_probe<<<1,KTHREADS,0,s>>>(d_base,dbg_buf,rank,world,round);
+        ALU_AR_CHECK(hipGetLastError(),"peer probe launch");
+        ALU_AR_CHECK(hipStreamSynchronize(s),"peer probe execution");
+        uint32_t status=0;
+        ALU_AR_CHECK(hipMemcpy(&status,dbg_buf,sizeof(status),hipMemcpyDeviceToHost),"peer probe result");
+        quiesced=true;
+        if(status!=0) return false;
+        probe_round=round;
+        return true;
+    }
     void quiesce() {
         c10::DeviceGuard guard(owner());
         ready=false;
@@ -419,6 +511,7 @@ struct AluArComms {
     }
     void allreduce(const void* in, void* out, int64_t numel, hipStream_t s) {
         TORCH_CHECK(ready && d_base && local_buf, "ALU_AR: communicator not ready");
+        TORCH_CHECK(!peer_mode || probe_round==PROBE_ROUNDS,"ALU_AR: peer probe incomplete");
         TORCH_CHECK(numel>0 && numel<=MAX_N && numel<=max_size/2 && numel%8==0,
                     "ALU_AR: payload exceeds capacity or 16-byte alignment");
         TORCH_CHECK((uintptr_t)in%16==0 && (uintptr_t)out%16==0,
@@ -439,8 +532,12 @@ struct AluArComms {
         int grid=(int)((numel+TILE_E-1)/TILE_E);
         int mode=numel>twoshot_thresh ? 1 : 0;
         quiesced=false;
-        ALU_AR_run5<__half><<<grid,KTHREADS,0,s>>>(
-            (const uint16_t*)in,(uint16_t*)out,d_base,dbg_buf,(int)numel,world,rank,mode);
+        if(peer_mode)
+            ALU_AR_run5<__half,true><<<grid,KTHREADS,0,s>>>(
+                (const uint16_t*)in,(uint16_t*)out,d_base,dbg_buf,(int)numel,world,rank,mode);
+        else
+            ALU_AR_run5<__half,false><<<grid,KTHREADS,0,s>>>(
+                (const uint16_t*)in,(uint16_t*)out,d_base,dbg_buf,(int)numel,world,rank,mode);
         ALU_AR_CHECK(hipGetLastError(),"kernel launch");
     }
 };
@@ -468,13 +565,38 @@ std::string qr_device_identity(int64_t device) {
     TORCH_CHECK(pci[0], "ALU_AR: empty PCI identity");
     return pci;
 }
-fptr_t init_custom_qr(int64_t rank,int64_t world,int64_t capacity,int64_t device,int64_t threshold,bool serialized_graph){
+// Resolve peers by HIP's visible PCI identity, not host-global ordinals.
+// No global peer-enable side effects; IPC import performs the mapping.
+bool qr_peer_access(int64_t device,const std::vector<std::string>& members){
+    int count=0;
+    ALU_AR_CHECK(hipGetDeviceCount(&count),"peer device count");
+    TORCH_CHECK(device>=0 && device<count && (members.size()==2 || members.size()==4),
+                "ALU_AR: invalid peer inventory");
+    const auto own=qr_device_identity(device);
+    int self=0;
+    for(const auto& bdf:members){
+        int match=-1;
+        for(int i=0;i<count;i++) if(qr_device_identity(i)==bdf){
+            TORCH_CHECK(match==-1,"ALU_AR: ambiguous visible peer identity");
+            match=i;
+        }
+        TORCH_CHECK(match>=0,"ALU_AR: peer not visible by PCI identity");
+        if(bdf==own){ ++self; continue; }
+        int access=0;
+        ALU_AR_CHECK(hipDeviceCanAccessPeer(&access,(int)device,match),"directional peer access");
+        if(access!=1) return false;
+    }
+    TORCH_CHECK(self==1,"ALU_AR: owning device absent or duplicated in peer inventory");
+    return true;
+}
+bool qr_peer_probe(fptr_t p,int round){ return fp(p)->probe(round); }
+fptr_t init_custom_qr(int64_t rank,int64_t world,int64_t capacity,int64_t device,int64_t threshold,bool serialized_graph,bool peer_mode){
     TORCH_CHECK(next_id<std::numeric_limits<fptr_t>::max(), "ALU_AR: ID range exhausted");
     auto c=std::make_unique<alu_ar::AluArComms>();
     // Reserve registry storage before allocating IPC resources.
     const auto id=next_id++;
     auto it=comms.emplace(id,std::move(c)).first;
-    try { it->second->init(world,rank,capacity,device,threshold,serialized_graph); }
+    try { it->second->init(world,rank,capacity,device,threshold,serialized_graph,peer_mode); }
     catch (...) { comms.erase(it); throw; }
     return id;
 }
@@ -531,13 +653,16 @@ std::vector<int64_t> qr_diag(fptr_t p){
     return {(int64_t)h[0],(int64_t)h[1],(int64_t)h[2],(int64_t)h[3],(int64_t)h[4],(int64_t)h[5]};
 }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME,m){
-    m.attr("QR_LIFECYCLE_ABI")=3;
-    m.def("init_custom_qr",&init_custom_qr); m.def("qr_destroy",&qr_destroy);
+    m.attr("QR_LIFECYCLE_ABI")=4;
+    m.def("init_custom_qr",&init_custom_qr,py::arg("rank"),py::arg("world"),py::arg("capacity"),
+          py::arg("device"),py::arg("threshold"),py::arg("serialized_graph"),py::arg("peer_mode")=false);
+    m.def("qr_destroy",&qr_destroy);
+    m.def("qr_peer_access",&qr_peer_access); m.def("qr_peer_probe",&qr_peer_probe);
     m.def("qr_quiesce",&qr_quiesce); m.def("qr_close_peers",&qr_close_peers);
     m.def("qr_get_handle",&qr_get_handle); m.def("qr_open_handles",&qr_open_handles);
     m.def("qr_device_identity",&qr_device_identity); m.def("qr_2shot_threshold",&qr_2shot_threshold);
     m.def("qr_all_reduce",&qr_all_reduce,py::arg("ptr"),py::arg("in"),py::arg("out"),py::arg("quant"),py::arg("cast"),py::arg("stream")=0);
     m.def("qr_max_size",&qr_max_size);
     m.def("qr_diag",&qr_diag); m.def("qr_bufview",&qr_bufview);
-    m.def("ALU_AR_VERSION",[]{return "0.9.12-v5-lifecycle3";});
+    m.def("ALU_AR_VERSION",[]{return "0.9.12-v5-lifecycle4";});
 }

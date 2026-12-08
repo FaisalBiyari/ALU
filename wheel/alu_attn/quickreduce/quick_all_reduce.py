@@ -13,7 +13,7 @@ import torch.distributed as dist
 from alu_attn.hardware import disabled_by, eligible_device_index, env_set
 from alu_attn.quickreduce.protocol import (
     CollectiveFailure, StageRejected, establish, phase, release,
-    validate_members, wire_eligible,
+    validate_members, wire_eligible, select_peer_mode,
 )
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
@@ -25,11 +25,11 @@ _REGIME_FP = 0
 _WORLD_SIZES = (2, 4)
 _WIRE_DTYPES = (torch.float16,)
 _ALIGN_BYTES = 16
-_LIFECYCLE_ABI = 3
+_LIFECYCLE_ABI = 4
 _NATIVE_API = (
     "init_custom_qr", "qr_destroy", "qr_get_handle", "qr_open_handles",
     "qr_all_reduce", "qr_max_size", "qr_device_identity", "qr_2shot_threshold",
-    "qr_quiesce", "qr_close_peers",
+    "qr_quiesce", "qr_close_peers", "qr_peer_access", "qr_peer_probe",
 )
 
 
@@ -51,8 +51,9 @@ class _NativeQR:
         self.module = module
         self.path = str(path.resolve())
 
-    def stage(self, rank, world, capacity_bytes, device, threshold, serialized_graph):
-        return self.module.init_custom_qr(rank, world, capacity_bytes, device, threshold, serialized_graph)
+    def stage(self, rank, world, capacity_bytes, device, threshold, serialized_graph, peer_mode):
+        return self.module.init_custom_qr(rank, world, capacity_bytes, device, threshold,
+                                          serialized_graph, peer_mode)
 
     def my_handle(self, ptr):
         return self.module.qr_get_handle(ptr)
@@ -143,14 +144,27 @@ class QuickAllReduce:
 
         def topology(members):
             physical = validate_members(members, _BOUNDARY_BYTES)
-            if not current_platform.is_fully_connected(physical):
-                raise RuntimeError("group lacks a fully connected P2P clique")
+            if self._peer_mode:
+                # Each rank checks its own outgoing edges by visible BDF;
+                # unanimous success proves all ordered pairs were checked.
+                if self._native.module.qr_peer_access(
+                        self.device.index, [m[2] for m in members]) is not True:
+                    raise RuntimeError("experimental peer route lacks directional HIP access")
+            elif not current_platform.is_fully_connected(physical):
+                raise RuntimeError("group lacks a host-qualified P2P clique")
 
         try:
             members = phase(self._gather, self.world, "prepare", prepare)
+            votes = phase(self._gather, self.world, "peer-link policy",
+                          lambda: env_set("ALU_QR_ALLOW_PCIE"))
+            # Selection runs inside a vote so all ranks reject a disagreement.
+            def select():
+                self._peer_mode = select_peer_mode(votes)
+            phase(self._gather, self.world, "peer-link consensus", select)
             phase(self._gather, self.world, "topology", lambda: topology(members))
             establish(self._gather, self.world, self._stage, self._bind,
-                      self._quiesce, self._close_peers, self._discard)
+                      self._quiesce, self._close_peers, self._discard,
+                      probe=self._probe if self._peer_mode else None)
         except StageRejected as exc:
             logger.warning("ALU QuickReduce stays off on all ranks: %s", exc)
             return
@@ -160,7 +174,8 @@ class QuickAllReduce:
         self._gfx1030_experimental = True
         self.disabled = False
         logger.warning_once(
-            "ALU QuickReduce active (lifecycle ABI 3): %s, TP%d, FP16 <= %d bytes",
+            "ALU QuickReduce active (lifecycle ABI 4, %s): %s, TP%d, FP16 <= %d bytes",
+            "experimental-peer/fenced/probe-passed" if self._peer_mode else "host-clique",
             Path(self._native.path).name, self.world, _BOUNDARY_BYTES,
         )
 
@@ -172,13 +187,16 @@ class QuickAllReduce:
     def _stage(self):
         self._ipc_ptr = self._native.stage(
             self.rank, self.world, _BOUNDARY_BYTES, self.device.index, self._threshold,
-            self._serialized_graph)
+            self._serialized_graph, self._peer_mode)
         if not self._ipc_ptr:
             raise RuntimeError("native stage returned no handle")
         return self._native.my_handle(self._ipc_ptr)
 
     def _bind(self, handles):
         self._native.bind_peers(self._ipc_ptr, handles)
+
+    def _probe(self, round_no):
+        return self._native.module.qr_peer_probe(self._ipc_ptr, round_no)
 
     def _quiesce(self):
         if self._ipc_ptr:

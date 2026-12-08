@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wheel"))
 from alu_attn.quickreduce.protocol import (
     CollectiveFailure, StageRejected, establish, phase, release,
-    validate_members, wire_eligible,
+    validate_members, wire_eligible, select_peer_mode,
 )
 
 
@@ -127,15 +127,61 @@ class QuickReduceProtocolTests(unittest.TestCase):
             self.assertNotIn("destroy", [name for _, name in group.events])
 
     def test_member_identity_and_configuration_agreement(self):
-        a = ("boot", 4, "0000:01:00.0", 3, 400000, 16384, False)
-        b = ("boot", 2, "0000:02:00.0", 3, 400000, 16384, False)
+        a = ("boot", 4, "0000:01:00.0", 4, 400000, 16384, False)
+        b = ("boot", 2, "0000:02:00.0", 4, 400000, 16384, False)
         self.assertEqual(validate_members([a, b], 327680), [4, 2])
         for index, replacement in ((0, "remote"), (1, 4), (2, a[2]),
-                                   (3, 2), (4, 327664), (5, 8192), (6, True)):
+                                   (3, 3), (4, 327664), (5, 8192), (6, True)):
             bad = list(b)
             bad[index] = replacement
             with self.subTest(index=index), self.assertRaises(ValueError):
                 validate_members([a, tuple(bad)], 327680)
+
+    def test_peer_policy_requires_unanimous_explicit_opt_in(self):
+        for world in (2, 4):
+            self.assertFalse(select_peer_mode([False] * world))
+            self.assertTrue(select_peer_mode([True] * world))
+            for votes in ([False] * (world-1) + [True], [1] * world, []):
+                with self.assertRaises(ValueError):
+                    select_peer_mode(votes)
+
+    def test_probe_votes_before_activation_and_safe_rejection(self):
+        for failure, expected in ((None, None), ("mismatch", StageRejected),
+                                  ("launch", CollectiveFailure)):
+            group = RankGroup(4)
+            def worker(rank, gather):
+                def event(name):
+                    group.record(rank, name)
+                    return name
+                def probe(round_no):
+                    event(f"probe{round_no}")
+                    if rank == 1 and round_no == 2:
+                        if failure == "launch":
+                            raise RuntimeError("injected device error")
+                        if failure == "mismatch":
+                            return False
+                    return True
+                establish(gather, 4, lambda: event("stage"), lambda _: event("bind"),
+                          lambda: event("quiesce"), lambda: event("close"),
+                          lambda: event("destroy"), probe=probe)
+                event("activate")
+            self.assertEqual(group.run(worker), [expected] * 4)
+            self.assert_order(group, "bind", "probe1")
+            self.assert_order(group, "probe1", "probe2")
+            names = [name for _, name in group.events]
+            if failure is None:
+                self.assert_order(group, "probe4", "activate")
+                self.assertNotIn("destroy", names)
+            else:
+                self.assertNotIn("activate", names)
+                self.assertNotIn("probe3", names)
+                if failure == "mismatch":
+                    self.assert_order(group, "probe2", "quiesce")
+                    self.assert_order(group, "quiesce", "close")
+                    self.assert_order(group, "close", "destroy")
+                else:
+                    self.assertNotIn("destroy", names)
+                    self.assertNotIn("close", names)
 
     def test_wire_boundary_and_precision(self):
         for n in (8, 16384, 163840):

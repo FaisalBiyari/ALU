@@ -32,10 +32,10 @@ BINDINGS = {
     "alu_attn.gdn_fwd_h_ext": ({"GDN_PREFILL_VALIDATION_ABI": 1}, ("gdn_fwd_h",)),
     "alu_attn.midsm_ext": ({}, ("midsm_mm",)),
     "alu_attn.quickreduce.qr_gfx1030_vllm034": (
-        {"QR_LIFECYCLE_ABI": 3}, ("init_custom_qr", "qr_destroy", "qr_quiesce",
+        {"QR_LIFECYCLE_ABI": 4}, ("init_custom_qr", "qr_destroy", "qr_quiesce",
          "qr_close_peers", "qr_get_handle", "qr_open_handles", "qr_device_identity",
          "qr_2shot_threshold", "qr_all_reduce", "qr_max_size", "qr_diag",
-         "qr_bufview", "ALU_AR_VERSION")),
+         "qr_bufview", "qr_peer_access", "qr_peer_probe", "ALU_AR_VERSION")),
     "alu_attn.siluact_ext": ({"ACT_VALIDATION_ABI": 1}, ("silu_and_mul",)),
     "alu_attn.skinny": ({"SKINNY_TUNING_ABI": 1}, ("skinny_mm", "skinny_mm16", "skinny_tune")),
     "alu_attn.smallm_ext": ({"SMALLM_VALIDATION_ABI": 1}, ("smallm_mm",)),
