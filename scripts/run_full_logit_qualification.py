@@ -141,8 +141,10 @@ def worker(config_path, result_path):
                   enable_prefix_caching=False, seed=SEED,
                   disable_custom_all_reduce=(bool(lds_dtype) or dtype == "bfloat16" or arm in ("compat", "custom-ar-disabled",
                                                       "invariant-compat", "invariant-active")),
-                  logprobs_mode="raw_logits", max_logprobs=-1,
-                  worker_extension_cls="capture_probe.QualificationCaptureExtension")
+                  logprobs_mode="raw_logits", max_logprobs=-1)
+    observe=cfg["context"]["observe_schedule"]
+    if observe:
+        kwargs["worker_extension_cls"]="capture_probe.QualificationCaptureExtension"
     if lds_dtype:
         kwargs["attention_backend"] = "TRITON_ATTN"
     if model["int4"]:
@@ -186,24 +188,26 @@ def worker(config_path, result_path):
             "tp": actual_config.parallel_config.tensor_parallel_size}
         params = SamplingParams(temperature=0, seed=SEED, max_tokens=DECODE_STEPS,
                                 ignore_eos=True, detokenize=False, logprobs=-1)
-        capture_root=Path(result_path).parent/"probe"
-        capture_root.mkdir(mode=0o700)
-        source_sha=digest(ROOT/"scripts/capture_probe.py")
-        require(source_sha==cfg["context"]["probe_sha256"],"diagnostic probe source drift")
-        layers=cfg["context"]["gdn_layers"]
-        installed=llm.collective_rpc("alu_capture_install",timeout=120,
-                                     args=(str(capture_root),source_sha,cell["tp"],layers))
-        require(len(installed)==cell["tp"] and
-                {r["rank"] for r in installed}==set(range(cell["tp"]))
-                and all(r["source_sha256"]==source_sha and r["layers"]==layers for r in installed),
-                "capture extension not installed on every rank")
-        report["probe_install"]=installed
+        if observe:
+            capture_root=Path(result_path).parent/"probe"
+            capture_root.mkdir(mode=0o700)
+            source_sha=digest(ROOT/"scripts/capture_probe.py")
+            require(source_sha==cfg["context"]["probe_sha256"],"diagnostic probe source drift")
+            layers=cfg["context"]["gdn_layers"]
+            installed=llm.collective_rpc("alu_capture_install",timeout=120,
+                                         args=(str(capture_root),source_sha,cell["tp"],layers))
+            require(len(installed)==cell["tp"] and
+                    {r["rank"] for r in installed}==set(range(cell["tp"]))
+                    and all(r["source_sha256"]==source_sha and r["layers"]==layers for r in installed),
+                    "capture extension not installed on every rank")
+            report["probe_install"]=installed
         def run(names, prefix):
             label=prefix+names[0] if len(names)==1 else prefix.rstrip("/")
             selected={n:prompts[n] for n in names}
-            ranks=llm.collective_rpc("alu_capture_begin",timeout=120,args=(label,selected))
-            require(len(ranks)==cell["tp"] and set(ranks)==set(range(cell["tp"])),
-                    "capture begin did not reach every rank")
+            if observe:
+                ranks=llm.collective_rpc("alu_capture_begin",timeout=120,args=(label,selected))
+                require(len(ranks)==cell["tp"] and set(ranks)==set(range(cell["tp"])),
+                        "capture begin did not reach every rank")
             results = llm.generate([TokensPrompt(prompt_token_ids=prompts[n]) for n in names],
                                    params, use_tqdm=False)
             require(len(results) == len(names), "offline request count mismatch")
@@ -211,8 +215,9 @@ def worker(config_path, result_path):
             for name, output in zip(names,results,strict=True):
                 rows[name]=extract_output(output,prompts[name],vocab)
                 report["requests"][prefix+name]=rows[name]
-            evidence=llm.collective_rpc("alu_capture_finish",timeout=120)
-            report["schedule"][label]=validate_schedule(evidence,label,selected,rows,cell["tp"])
+            if observe:
+                evidence=llm.collective_rpc("alu_capture_finish",timeout=120)
+                report["schedule"][label]=validate_schedule(evidence,label,selected,rows,cell["tp"])
             save_json(result_path,report)
         names = sorted(prompts)
         for name in names:
@@ -220,7 +225,8 @@ def worker(config_path, result_path):
         run(names, "batch/")
         run(list(reversed(names)), "reverse/")
         run([names[0]], "repeat/")
-        report["probe_manifests"]=llm.collective_rpc("alu_capture_close",timeout=120)
+        if observe:
+            report["probe_manifests"]=llm.collective_rpc("alu_capture_close",timeout=120)
         # Exit the process normally; the controller requires all descendants
         # and GPU clients to disappear before another arm may start.
         report["status"] = "captured"
@@ -273,6 +279,11 @@ def validate_capture(value, arm, prompts, fingerprint, *, context=None):
 
 
 def validate_probe_schedule(value,context,requests):
+    if not context["observe_schedule"]:
+        require(not value.get("schedule") and "probe_install" not in value
+                and "probe_manifests" not in value and not context["gdn_layers"],
+                "unexpected probe in uninstrumented capture")
+        return {"actual_batching":"manual-review-required","reverse_submission_changed_actual_order":None}
     prompts, tp = context["prompts"],context["cell"]["tp"]
     names=sorted(prompts)
     expected={**{"singleton/"+n:[n] for n in names},"batch":names,"reverse":list(reversed(names)),
@@ -337,9 +348,16 @@ def load_receipt(path, sha256):
     value=bounded_json(path.parent/"result.json",MAX_CAPTURE_BYTES)
     requests=validate_capture(value,receipt["arm"],context["prompts"],
                               context["model_fingerprint"],context=context)
-    from captured_state import load_inventory
-    inventory=load_inventory(path.parent/"probe",value,context)
+    inventory=state_inventory(path.parent,value,context)
     return receipt,requests,inventory,validate_probe_schedule(value,context,requests)
+
+
+def state_inventory(folder,value,context):
+    if not context["observe_schedule"]:
+        require(not (folder/"probe").exists(),"unexpected probe directory")
+        return {"captures":{},"coverage":{},"bytes":0,"layers":[]}
+    from captured_state import load_inventory
+    return load_inventory(folder/"probe",value,context)
 
 
 def targeted_metrics(reference, active, targets):
@@ -418,6 +436,7 @@ def controller():
                    help="capture exactly one approved arm; compare sealed receipts independently")
     p.add_argument("--capture-max-batched-tokens",type=int,default=DEFAULT_BATCHED_TOKENS)
     p.add_argument("--capture-gmu",type=float,help="explicit diagnostic GPU utilization, no greater than computed cap")
+    p.add_argument("--observe-schedule",action="store_true",help="separate eager scheduler probe; not a production baseline")
     p.add_argument("--gdn-layer",type=int,action="append",default=[],
                    help="capture actual GDN cache states for one or two layer indices")
     p.add_argument("--prompt-file",type=Path,help="private JSON with model_fingerprint and three prompt ID lists")
@@ -516,6 +535,8 @@ def controller():
                 and all(hardware["peer_access"][i][j] for i in range(cell["tp"])
                         for j in range(cell["tp"])),"incomplete preflight or peer clique")
         report["verified_host"] = hardware.get("verified_host")
+        require(report["verified_host"] and report["verified_host"]["wheel_sha256"]==a.host_wheel_sha256,
+                "missing or mismatched host wheel evidence")
         if a.lds_dtype:
             from lds_host import VARIANT
             require(report["verified_host"] and report["verified_host"]["variant"]==VARIANT
@@ -584,6 +605,7 @@ def controller():
                  "hsa_overrides":report["hsa_overrides"],
                  "host_fingerprint":host_fingerprint(hardware,baseline),"envelope":effective,
                  "probe_sha256":digest(ROOT/"scripts/capture_probe.py"),
+                 "observe_schedule":bool(a.observe_schedule or a.gdn_layer),
                  "gdn_layers":sorted(a.gdn_layer),"targets":targets,"prefix_source":source}
         context_sha=fingerprint(context)
         report["capture_context_sha256"]=context_sha
@@ -627,12 +649,12 @@ def controller():
                         step["invariant_gemm_evidence"] = invariant_gemm_evidence(folder/"worker.log",cell["tp"])
                 value=bounded_json(result,MAX_CAPTURE_BYTES)
                 requests=validate_capture(value,arm,prompts,report["model_fingerprint"],context=context)
-                from captured_state import load_inventory
-                inventory=load_inventory(folder/"probe",value,context)
+                inventory=state_inventory(folder,value,context)
                 step["actual_schedule"]=validate_probe_schedule(value,context,requests)
                 step["state_coverage"]=inventory["coverage"]
                 comparisons=self_compare(requests,prompts,arm)
                 del requests,value,inventory
+                checked_checkout(commit)
                 receipt=folder/"capture.json"
                 save_json(receipt,{"schema":2,"arm":arm,"context":context,"context_sha256":context_sha,
                     "files":{name:digest(folder/name) for name in ("result.json","release.json","worker.log","ipc.json")}})

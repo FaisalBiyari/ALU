@@ -294,7 +294,6 @@ class QualificationCaptureExtension:
                 "capture extension requires reviewed isolated diagnostic source")
         from vllm.distributed import get_tensor_model_parallel_rank,get_tensor_model_parallel_world_size
         from vllm.v1.worker.gpu.model_runner import GPUModelRunner
-        from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import QwenGatedDeltaNetAttention
         rank=get_tensor_model_parallel_rank()
         require(get_tensor_model_parallel_world_size()==tp
                 and self.vllm_config.model_config.enforce_eager
@@ -309,10 +308,12 @@ class QualificationCaptureExtension:
         selected={}
         require(isinstance(layers,list) and len(layers)<=2 and len(set(layers))==len(layers)
                 and all(type(x) is int and x>=0 for x in layers),"invalid GDN layer selection")
-        for _,module in self.get_model().named_modules():
-            if isinstance(module,QwenGatedDeltaNetAttention) and module.layer_idx in layers:
-                require(module.layer_idx not in selected,"duplicate GDN layer identity")
-                selected[module.layer_idx]=module
+        if layers:
+            from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import QwenGatedDeltaNetAttention
+            for _,module in self.get_model().named_modules():
+                if isinstance(module,QwenGatedDeltaNetAttention) and module.layer_idx in layers:
+                    require(module.layer_idx not in selected,"duplicate GDN layer identity")
+                    selected[module.layer_idx]=module
         require(set(selected)==set(layers),"requested GDN layers not found")
         directory=root/f"rank-{rank}"
         directory.mkdir(mode=0o700)
