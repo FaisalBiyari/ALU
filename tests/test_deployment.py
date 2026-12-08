@@ -87,6 +87,7 @@ class DeploymentTests(unittest.TestCase):
             eager, active = self.command(*options, "--no-graphs",
                 env={"ALU_CI_ISOLATED_RUNNER": "1"})
             self.assertIn("--enforce-eager", eager)
+            self.assertIn("--disable-custom-all-reduce", eager)
             self.assertEqual(active["ALU_DISABLE_BACKEND"], "1")
             for extra in (("--reuse-cache",), ("--host","0.0.0.0"), ("--profile","tuned"),
                           ("--int4",)):

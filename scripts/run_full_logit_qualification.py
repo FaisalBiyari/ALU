@@ -126,7 +126,7 @@ def worker(config_path, result_path):
                   max_model_len=cell["max_len"], max_num_seqs=3,
                   max_num_batched_tokens=cell["mbt"], enforce_eager=True,
                   enable_prefix_caching=False, seed=SEED,
-                  disable_custom_all_reduce=(dtype == "bfloat16" or arm in ("compat", "custom-ar-disabled",
+                  disable_custom_all_reduce=(bool(lds_dtype) or dtype == "bfloat16" or arm in ("compat", "custom-ar-disabled",
                                                       "invariant-compat", "invariant-active")),
                   logprobs_mode="raw_logits", max_logprobs=-1)
     if lds_dtype:
@@ -294,7 +294,9 @@ def controller():
         if a.lds_dtype:
             from lds_host import VARIANT
             require(report["verified_host"] and report["verified_host"]["variant"]==VARIANT
-                    and report["verified_host"]["lds_dtype"]==a.lds_dtype,
+                    and report["verified_host"]["lds_dtype"]==a.lds_dtype
+                    and report["verified_host"]["wheel_sha256"]==a.host_wheel_sha256
+                    and report["verified_host"].get("import_origin_verified") is True,
                     "missing or mismatched LDS host evidence")
         save_json(summary,report)
         root = verify_model(model)

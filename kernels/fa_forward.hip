@@ -1188,7 +1188,7 @@ enum FaDtype { FA_F16=0, FA_BF16=1, FA_F32=2 };
 
 // gfx1030 config (fp16 AND bf16 share the LDS layout; bf16 converts inline on load):
 //   HD<=128 -> BR=128, BC=64 (champion structure: maximum K/V reuse, memory ceiling).
-//   HD=256  -> BR=64,  BC=32.
+//   HD=256  -> BR=32,  BC=32 (generic path; 48 KiB static LDS).
 // CAUSAL and FEAT (softcap/alibi/window/dropout) are compile-time branches so the dense path has no overhead.
 template<class DT,int HD,int BR,int BC>
 static void launch_cfg(FwdParams& p, hipStream_t st){

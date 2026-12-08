@@ -195,7 +195,8 @@ def verify_host_wheel_identity(wheel):
         entries = [n for n in names if n.endswith(".dist-info/METADATA")]
         require(len(entries) == 1, "wrong host wheel metadata inventory")
         info = BytesParser().parsebytes(archive.read(entries[0]))
-        require(info["Name"] == "vllm" and info["Version"] == str(version),
+        require(len(info.get_all("Name", [])) == 1 and len(info.get_all("Version", [])) == 1
+                and info["Name"].lower() == "vllm" and info["Version"] == str(version),
                 "host wheel filename and METADATA identity differ")
     return str(version)
 

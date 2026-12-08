@@ -336,7 +336,7 @@ def serve_command(args, env):
     # host custom collective in every managed graph launch (all profiles).
     # Eager uses the host's default enable request, subject to ALU's
     # config/worker safety gate. Respect explicit operator disable controls.
-    if bf16 or graphs or any(env.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
+    if args.lds_dtype or bf16 or graphs or any(env.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
                      for name in ("ALU_DISABLE_CUSTOM_AR", "ALU_PLATFORM_COMPAT_ONLY", "VLLM_BATCH_INVARIANT")):
         argv.append("--disable-custom-all-reduce")
     # Qwen launchers explicitly opt into text-only operation in both profiles.
