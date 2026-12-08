@@ -120,8 +120,65 @@ def bounded_run(argv, env, cwd, timeout):
             raise
 
 
+def validate_gpu_summary(path):
+    data = json.loads(Path(path).read_text())
+    if (data.get("ok") is not True or type(data.get("run")) is not int or data["run"] <= 0
+            or data.get("passed") != data["run"] or data.get("skipped") != 0
+            or data.get("failures") != 0 or data.get("errors") != 0):
+        raise RuntimeError("incomplete installed-wheel GPU smoke result")
+    return data
+
+
+def run_gpu_modules(env, output):
+    """Retain GPU evidence and stop on the first failure; no orphan sweeps."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from qualification_runtime import run_qualified_worker, save_json, log_evidence
+    report = {"status": "running", "modules": {m: {"status": "not-tested"} for m in sorted(GPU_CLASSES)}}
+    save_json(output / "qualification.json", report)
+    print(f"Private GPU smoke evidence: {output}", flush=True)
+    try:
+        for module, row in report["modules"].items():
+            folder = output / module
+            folder.mkdir(mode=0o700)
+            result = folder / "result.json"
+            log = folder / "worker.log"
+            local = dict(env)
+            for flag in GPU_FLAGS.values():
+                local.pop(flag, None)
+            local[GPU_FLAGS[module]] = "1"
+            row.update(status="running", exit_code=None)
+            save_json(output / "qualification.json", report)
+            try:
+                row["exit_code"] = run_qualified_worker(
+                    [sys.executable, "-I", str(Path(__file__).resolve()), "--mode", "gpu",
+                     "--module", module, "--report", str(result)],
+                    env=local, directory=folder, log=log, timeout=600)
+                if row["exit_code"]:
+                    raise RuntimeError(f"{module} exited {row['exit_code']}")
+                row["summary"] = validate_gpu_summary(result)
+                row["status"] = "passed"
+            except BaseException as exc:
+                row.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
+                raise
+            finally:
+                row["log"] = log_evidence(log, sealed=row["exit_code"] is not None)
+                save_json(output / "qualification.json", report)
+        report["status"] = "gpu-smoke-passed"
+        return 0
+    except BaseException as exc:
+        report.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
+        for row in report["modules"].values():
+            if row["status"] == "not-tested":
+                row["reason"] = "previous GPU module failed; reset/review before reuse"
+        raise
+    finally:
+        save_json(output / "qualification.json", report)
+
+
 def run_modules(mode, env=None):
-    env = cpu_environment() if mode == "cpu" else dict(os.environ if env is None else env)
+    if mode != "cpu":
+        raise ValueError("GPU modules require the persistent isolated smoke runner")
+    env = cpu_environment()
     for flag in GPU_FLAGS.values():
         env.pop(flag, None)
     modules = sorted(p.stem for p in TESTS.glob("test_*.py")) if mode == "cpu" else sorted(GPU_CLASSES)
@@ -206,7 +263,10 @@ def main():
     p.add_argument("--mode", choices=("cpu", "gpu"), default="cpu")
     p.add_argument("--module", help=argparse.SUPPRESS)
     p.add_argument("--report", type=Path, help=argparse.SUPPRESS)
+    p.add_argument("--output-dir", type=Path, help="new private GPU smoke evidence directory")
     args = p.parse_args()
+    if args.output_dir is not None and (args.mode != "gpu" or args.module or args.report):
+        p.error("--output-dir is for the standalone GPU smoke runner")
     gpu_env = None
     if args.mode == "gpu":
         # No GPU import in this process until the verified loader environment
@@ -225,6 +285,16 @@ def main():
         if not (args.module and args.report):
             p.error("child module and report must be supplied together")
         return child(args.module, args.mode, args.report)
+    if args.mode == "gpu":
+        os.umask(0o077)
+        if args.output_dir is None:
+            output = Path(tempfile.mkdtemp(prefix="alu-gpu-smoke-", dir="/tmp"))
+        else:
+            output = args.output_dir.expanduser().resolve()
+            if output.is_relative_to(ROOT):
+                p.error("GPU evidence must be outside the source checkout")
+            output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        return run_gpu_modules(gpu_env, output)
     if args.mode == "cpu":
         if not shutil.which("c++") or not shutil.which("git") or not shutil.which("bash"):
             raise RuntimeError("CPU CI requires Git, Bash and a host C++ compiler")
@@ -232,7 +302,7 @@ def main():
         if torch.version.hip or torch.version.cuda or torch.cuda.is_available():
             raise RuntimeError("CPU CI requires the CPU-only PyTorch distribution")
         check_source_tree()
-    return run_modules(args.mode, env=gpu_env)
+    return run_modules(args.mode)
 
 
 if __name__ == "__main__":

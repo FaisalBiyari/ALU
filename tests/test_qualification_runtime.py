@@ -141,7 +141,27 @@ class QualificationRuntimeTests(unittest.TestCase):
             self.assertEqual(rc, 7)
             self.assertEqual(idle.call_count, 2)
         self.assertIn("error",log.read_text())
-        self.assertTrue((self.root/"ipc.json").is_file())
+        receipt = json.loads((self.root/"ipc.json").read_text())
+        self.addCleanup(shutil.rmtree, receipt["path"], True)
+        self.assertEqual(receipt["worker_exit_code"], 7)
+        self.assertEqual(receipt["idle_after"], "passed")
+        self.assertIn("retained-on-failure", receipt["status"])
+        self.assertEqual(receipt["log"]["sha256"], hashlib.sha256(log.read_bytes()).hexdigest())
+
+    def test_worker_cleanup_failure_keeps_original_exit_and_log(self):
+        log = self.root/"worker.log"
+        with patch("qualification_runtime.require_idle", side_effect=[
+                None, RuntimeError("GPU clients remain")]):
+            with self.assertRaisesRegex(RuntimeError, "GPU clients remain"):
+                run_qualified_worker([sys.executable, "-I", "-c", "print('worker'); raise SystemExit(7)"],
+                                     env=dict(os.environ), directory=self.root, log=log, timeout=5)
+        receipt = json.loads((self.root/"ipc.json").read_text())
+        self.addCleanup(shutil.rmtree, receipt["path"], True)
+        self.assertEqual(receipt["worker_exit_code"],7)
+        self.assertEqual(receipt["idle_after"],"failed")
+        self.assertIn("GPU clients remain",receipt["idle_error"])
+        self.assertEqual(receipt["log"]["status"],"retained-unsealed")
+        self.assertIn("worker",log.read_text())
 
     def test_real_subprocess_success_failure_and_timeout(self):
         for rc in (0, 7):

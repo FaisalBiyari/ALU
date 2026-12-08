@@ -36,7 +36,7 @@ def private_caches(env, directory):
 
 
 @contextmanager
-def short_ipc(env, directory):
+def short_ipc(env, directory, *, outcome=None):
     """Use a real short, private Linux IPC root, independent of evidence depth.
 
     vLLM 0.34's VLLM_RPC_BASE_PATH appends a UUID; other rendezvous use
@@ -65,9 +65,8 @@ def short_ipc(env, directory):
     else:
         # A worker may report nonzero normally so its caller can classify the
         # original exit code. Retain its scratch exactly as for exceptions.
-        existing = json.loads(record.read_text())
-        if existing.get("worker_exit_code"):
-            info.update(existing, status="retained-on-failure; inspect after verified worker reset")
+        if outcome is not None and outcome.get("worker_exit_code"):
+            info["status"] = "retained-on-failure; inspect after verified worker reset"
             return
         try:
             root.rmdir()
@@ -80,6 +79,8 @@ def short_ipc(env, directory):
         else:
             info["status"] = "removed-empty-after-clean-exit"
     finally:
+        if outcome is not None:
+            info.update(outcome)
         save_json(record, info)
 
 
@@ -194,19 +195,27 @@ def require_idle(*, timeout=30, root=Path("/sys/class/kfd/kfd/proc")):
 def run_qualified_worker(argv, *, env, directory, log, timeout):
     """Short IPC, exclusive GPU worker and retained logs, even on failure."""
     require_idle()
-    with short_ipc(env, directory) as local:
+    outcome = {"worker_exit_code": None, "idle_after": "not-checked"}
+    with short_ipc(env, directory, outcome=outcome) as local:
         try:
             status = run_logged(argv, env=local, log=log, timeout=timeout)
+            outcome["worker_exit_code"] = status
+        except BaseException as exc:
+            outcome["worker_error"] = type(exc).__name__ + ": " + str(exc)
+            raise
         finally:
-            # A failure does not waive the idle gate or permit another arm.
-            require_idle()
-        if status:
-            # Preserve failed-worker scratch without changing the exit-code
-            # contract (including the native keep-going numeric classifier).
-            marker = Path(directory) / "ipc.json"
-            info = json.loads(marker.read_text())
-            info["worker_exit_code"] = status
-            save_json(marker, info)
+            # Preserve both failure axes even if post-run idleness also fails.
+            try:
+                require_idle()
+                outcome["idle_after"] = "passed"
+            except BaseException as exc:
+                outcome["idle_after"] = "failed"
+                outcome["idle_error"] = type(exc).__name__ + ": " + str(exc)
+                raise
+            finally:
+                outcome["log"] = log_evidence(log,
+                    sealed=outcome["worker_exit_code"] is not None
+                    and outcome["idle_after"] == "passed")
         return status
 
 
