@@ -40,7 +40,7 @@ def hardware_memory(root=Path("/sys/class/drm")):
         if not re.fullmatch(r"card\d+", card.name):
             continue
         device = card / "device"
-        if not device.is_dir() or (device/"vendor").read_text().strip() != "0x1002":
+        if not device.is_dir() or not (device/"vendor").is_file() or (device/"vendor").read_text().strip() != "0x1002":
             continue
         path = device.resolve(strict=True)
         require(BDF.fullmatch(path.name) is not None, "AMD DRM device has no PCI identity")
@@ -112,6 +112,9 @@ def memory_envelope(cell, prompts, vocab, baseline, *, batched_tokens=DEFAULT_BA
     longest=max(map(len,prompts.values()))
     max_len=min(cell["max_len"],max(256,longest+2))
     require(max_len >= longest+2 and max_len <= 8192, "diagnostic context outside sealed plan")
+    # Some host versions reject a token budget larger than max_num_seqs * context.
+    max_len=min(cell["max_len"],max(max_len,math.ceil(batched_tokens/3)))
+    require(batched_tokens<=3*max_len,"diagnostic batched-token cap exceeds bounded context capacity")
     reserve=MIN_HEADROOM + BYTES_PER_VOCAB_ELEMENT*vocab*batched_tokens
     # Account for the largest reported idle usage, not only nominal capacity.
     cap=min((r["total_bytes"]-r["used_bytes"]-reserve)/r["total_bytes"]

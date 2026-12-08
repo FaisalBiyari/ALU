@@ -137,7 +137,8 @@ def state_metrics(reference, active, kind, *, exact=False):
         total+=diff
         max_abs=max(max_abs,diff)
         max_rel=max(max_rel,diff/max(abs(a),1e-12))
-        outside+=diff>atol+rtol*abs(a)
+        outside+=(diff>atol+rtol*abs(a)
+                  or (exact and a==b==0 and math.copysign(1.,a)!=math.copysign(1.,b)))
     return {"status":"failed" if outside else "passed","count":len(reference),
             "atol":atol,"rtol":rtol,"max_abs":max_abs,"mean_abs":total/len(reference),
             "max_rel_floor_1e-12":max_rel,"outside_tolerance":outside,"exact":exact}

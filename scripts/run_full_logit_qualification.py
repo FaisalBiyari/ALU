@@ -23,7 +23,7 @@ from qualification_runtime import (private_caches, require_idle, run_qualified_w
                                    save_json, log_evidence)
 from run_serving_matrix import (ARMS, CORPUS, SEED, exact_ids, model_fingerprint,
                                 read_plan, verify_model, tokenize_corpus)
-from model_numerics import POLICY, full_logit_metrics
+from model_numerics import POLICY, full_logit_metrics, log_softmax
 from capture_probe import validate_schedule
 from logit_memory import (DEFAULT_BATCHED_TOKENS, memory_envelope, idle_baseline,
                           wait_memory_release, host_fingerprint, fingerprint)
@@ -175,6 +175,7 @@ def worker(config_path, result_path):
                 and scheduler.max_num_batched_tokens == envelope["max_num_batched_tokens"]
                 and not cache.enable_prefix_caching and not cache.enable_extensible_kv_cache
                 and cache.cache_dtype == kwargs["kv_cache_dtype"]
+                and cache.resolved_gpu_memory_utilization == envelope["gpu_memory_utilization"]
                 and actual_config.parallel_config.tensor_parallel_size == cell["tp"],
                 "host changed bounded diagnostic scheduler/cache/TP contract")
         report["resolved_envelope"] = {
@@ -341,6 +342,26 @@ def load_receipt(path, sha256):
     return receipt,requests,inventory,validate_probe_schedule(value,context,requests)
 
 
+def targeted_metrics(reference, active, targets):
+    rows={}
+    for name,target in targets.items():
+        token=target["token_id"]
+        for prefix in ("singleton/","batch/","reverse/","repeat/"):
+            key=prefix+name
+            if key not in reference:
+                continue
+            r,a=reference[key]["raw_logits"][0],active[key]["raw_logits"][0]
+            require(0<=token<len(r)==len(a),"target token outside captured vocabulary")
+            rp,ap=log_softmax(r)[token],log_softmax(a)[token]
+            rank=lambda row:1+sum(x>row[token] or (x==row[token] and i<token)
+                                  for i,x in enumerate(row))
+            rows[key]={"source":target,"token_id":token,"reference_logprob":rp,
+                       "active_logprob":ap,"abs_delta_nats":abs(rp-ap),
+                       "reference_raw_logit":r[token],"active_raw_logit":a[token],
+                       "reference_rank":rank(r),"active_rank":rank(a)}
+    return rows
+
+
 def compare_receipts(reference,reference_sha,active,active_sha):
     r,rr,rs,r_schedule=load_receipt(reference,reference_sha)
     a,ar,astate,a_schedule=load_receipt(active,active_sha)
@@ -362,6 +383,7 @@ def compare_receipts(reference,reference_sha,active,active_sha):
             "receipts":{"reference":reference_sha,"active":active_sha},
             "arms":[r["arm"],a["arm"]],"pair":comparisons,"self_comparisons":self_results,
             "state":state,"actual_schedule":{"reference":r_schedule,"active":a_schedule},
+            "targeted_token_diagnostics":targeted_metrics(rr,ar,r["context"].get("targets",{})),
             "scope":"one sealed eager pair; actual scheduled histories, selected GDN states if requested; no graph or performance qualification"}
 
 
@@ -510,15 +532,31 @@ def controller():
         save_json(summary,report)
         root = verify_model(model)
         require(bool(a.prompt_file)==bool(a.prompt_sha256),"provide both prompt file and digest")
+        targets={}
+        source=None
         if a.prompt_file:
             import hashlib
-            raw = a.prompt_file.read_bytes()
+            with a.prompt_file.open("rb") as stream:
+                raw=stream.read(MAX_CONTROL_BYTES+1)
+            require(len(raw)<=MAX_CONTROL_BYTES,"private prefix file exceeds bound")
             require(re.fullmatch(r"[0-9a-f]{64}",a.prompt_sha256)
                     and hashlib.sha256(raw).hexdigest()==a.prompt_sha256,"prompt digest mismatch")
             data = json.loads(raw)
-            require(set(data)=={"model_fingerprint","prompts"}
+            require(set(data) in ({"model_fingerprint","prompts"},
+                                  {"model_fingerprint","prompts","targets","source"})
                     and data["model_fingerprint"]==report["model_fingerprint"],"prompt model mismatch")
-            prompts = data["prompts"]
+            prompts=data["prompts"]
+            targets=data.get("targets",{})
+            source=data.get("source")
+            if source is not None:
+                require(isinstance(source,dict) and set(targets)==set(prompts),
+                        "missing targeted prefix provenance")
+                for name,target in targets.items():
+                    require(type(target["token_id"]) is int and target["token_id"]>=0
+                            and type(target["position"]) is int and target["position"]==len(prompts[name])
+                            and all(type(target[k]) in (int,float) and math.isfinite(target[k])
+                                    for k in ("reference_logprob","candidate_logprob","abs_delta_nats")),
+                            "invalid targeted prefix metadata")
             report["prompt_sha256"] = a.prompt_sha256
         else:
             prompts = tokenize_corpus(root, {name: CORPUS[name] for name in NAMES},
@@ -530,6 +568,7 @@ def controller():
         wait_memory_release(baseline,output/"baseline.json")
         raw_config=bounded_json((root/"config.json").resolve(strict=True),MAX_CONTROL_BYTES)
         vocab=raw_config.get("text_config",raw_config).get("vocab_size")
+        require(all(target["token_id"]<vocab for target in targets.values()),"target token outside vocabulary")
         envelope=memory_envelope(cell,prompts,vocab,baseline,
                     batched_tokens=a.capture_max_batched_tokens,requested_gmu=a.capture_gmu)
         report["memory_envelope"]=envelope
@@ -545,7 +584,7 @@ def controller():
                  "hsa_overrides":report["hsa_overrides"],
                  "host_fingerprint":host_fingerprint(hardware,baseline),"envelope":effective,
                  "probe_sha256":digest(ROOT/"scripts/capture_probe.py"),
-                 "gdn_layers":sorted(a.gdn_layer)}
+                 "gdn_layers":sorted(a.gdn_layer),"targets":targets,"prefix_source":source}
         context_sha=fingerprint(context)
         report["capture_context_sha256"]=context_sha
         save_json(summary,report)

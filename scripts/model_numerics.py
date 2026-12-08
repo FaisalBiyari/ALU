@@ -47,6 +47,11 @@ def delta_metrics(a, b):
     ordered = sorted(diff)
     return {"count": len(diff), "mean_abs": math.fsum(diff)/len(diff),
             "max_abs": max(diff), "p99_abs": ordered[math.ceil(.99*len(diff))-1],
+            "p99_9_abs": ordered[math.ceil(.999*len(diff))-1],
+            "above_1": sum(x > 1. for x in diff), "above_2": sum(x > 2. for x in diff),
+            "above_4": sum(x > 4. for x in diff),
+            "signed_zero_mismatches": sum(x==y==0 and math.copysign(1.,x)!=math.copysign(1.,y)
+                                          for x,y in zip(a,b,strict=True)),
             "above_0_1": sum(x > .1 for x in diff),
             "above_0_5": sum(x > .5 for x in diff),
             "fraction_above_0_1": sum(x > .1 for x in diff)/len(diff)}
@@ -60,6 +65,8 @@ def logprob_gate(prompt, generated, divergences, *, strict=False):
         if not summary["count"]:
             reasons.append("no aligned " + name + " evidence")
             continue
+        if strict and summary.get("signed_zero_mismatches",0):
+            reasons.append(name + "/signed-zero mismatch")
         for metric in ("mean_abs", "max_abs", "fraction_above_0_1"):
             value = summary[metric]
             key = f"{name}_{metric}" + ("_nats" if metric != "fraction_above_0_1" else "")
@@ -85,9 +92,18 @@ def top_indices(row, k):
 
 def full_logit_metrics(reference, active, *, strict=False):
     raw = delta_metrics(reference, active)
-    probabilities = delta_metrics(log_softmax(reference), log_softmax(active))
+    rp, ap = log_softmax(reference), log_softmax(active)
+    probabilities = delta_metrics(rp, ap)
     k = min(10, len(reference))
-    rt, at = top_indices(reference, k), top_indices(active, k)
+    ranked_r, ranked_a = top_indices(reference,len(reference)), top_indices(active,len(active))
+    rt, at = ranked_r[:k], ranked_a[:k]
+    rank_r, rank_a = [0]*len(reference), [0]*len(active)
+    for i,(r,a) in enumerate(zip(ranked_r,ranked_a,strict=True),1):
+        rank_r[r],rank_a[a]=i,i
+    worst = sorted(range(len(reference)),key=lambda i:(-abs(rp[i]-ap[i]),i))[:min(10,len(reference))]
+    tails = [{"token_id":i,"reference_logprob":rp[i],"active_logprob":ap[i],
+              "abs_delta_nats":abs(rp[i]-ap[i]),"raw_delta":active[i]-reference[i],
+              "reference_rank":rank_r[i],"active_rank":rank_a[i]} for i in worst]
     overlap = len(set(rt) & set(at))/k
     reasons = []
     for name, metrics in (("raw_logit", raw), ("logprob", probabilities)):
@@ -95,6 +111,8 @@ def full_logit_metrics(reference, active, *, strict=False):
             limit = 0 if strict else POLICY[f"{name}_{metric}"]
             if metrics[metric] > limit:
                 reasons.append(f"{name}/{metric} exceeds {limit}")
+    if strict and raw["signed_zero_mismatches"]:
+        reasons.append("raw_logit/signed-zero mismatch")
     if rt[0] != at[0]:
         reasons.append("argmax divergence")
     if overlap < (1 if strict else POLICY["top10_min_overlap"]):
@@ -102,7 +120,10 @@ def full_logit_metrics(reference, active, *, strict=False):
     return {"policy": POLICY["id"], "status": "failed" if reasons else "passed",
             "reasons": reasons, "strict": strict, "raw_logits": raw,
             "normalized_logprobs": probabilities, "top_k": k, "top_k_overlap": overlap,
-            "argmax_reference": rt[0], "argmax_active": at[0]}
+            "argmax_reference": rt[0], "argmax_active": at[0],
+            "top_gap_reference": reference[rt[0]]-reference[rt[1]] if k>1 else None,
+            "top_gap_active": active[at[0]]-active[at[1]] if k>1 else None,
+            "worst_normalized_token_deltas":tails}
 
 
 def ranked_tail(reference, active, prompt_ids, name, *, limit=20):

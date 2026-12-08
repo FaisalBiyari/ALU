@@ -68,6 +68,7 @@ def load_inventory(root,result,context):
         rank_bytes=0
         found=set()
         slots_by_event={}
+        last_owner={}
         for row in manifest["records"]:
             name=row["name"]
             require(isinstance(name,str) and NAME.fullmatch(name) and name not in by_name
@@ -93,7 +94,15 @@ def load_inventory(root,result,context):
                 found.add(key)
                 captures[key]=(folder,row)
                 event=(row["layer"],row["identity"]["run"],row["identity"]["phase"],row["kind"])
-                slots_by_event.setdefault(event,[]).append(row["physical_slot"])
+                slots=slots_by_event.setdefault(event,[])
+                require(row["physical_slot"] not in slots,"aliased captured state slots")
+                slots.append(row["physical_slot"])
+                slot_key=(row["layer"],row["kind"],row["physical_slot"])
+                prior=last_owner.get(slot_key)
+                owner=(row["identity"]["run"],row["identity"]["sequence"])
+                require(row["reused"] is (prior is not None and prior!=owner),
+                        "incorrect physical slot reuse declaration")
+                last_owner[slot_key]=owner
         require(found==expected,"incomplete actual GDN state coverage")
         require(rank_bytes==manifest["bytes"] and
                 {p.name for p in folder.iterdir()}=={"manifest.json",*(n+".f32le" for n in by_name)},
@@ -137,24 +146,50 @@ def compare_inventories(reference,active,*,strict=False):
     require(reference["layers"]==active["layers"],"state layer scope differs")
     if not reference["layers"]:
         return {"status":"not-requested"}
-    require(set(reference["captures"])==set(active["captures"]),"logical GDN history inventory differs")
-    rows=[]
-    for key,(folder,r) in sorted(reference["captures"].items()):
-        other,a=active["captures"][key]
+    def compare_record(key,left,right):
+        folder,r=left
+        other,a=right
+        if r["identity"]["prefix_sha256"]!=a["identity"]["prefix_sha256"]:
+            return {"logical":list(key),"status":"not-aligned","reason":"different actual input history"}
         require(r["shape"]==a["shape"] and r["dtype"]==a["dtype"],"state shape or dtype differs")
         av=read_vector(folder,r["name"],r,r["sha256"])
         bv=read_vector(other,a["name"],a,a["sha256"])
         metrics=state_metrics(av,bv,r["kind"],exact=strict)
-        if strict and r["sha256"]!=a["sha256"]:
-            metrics["status"]="failed"
-            metrics["byte_exact"]=False
-        rows.append({"logical":list(key),**metrics})
+        if strict:
+            metrics["byte_exact"]=r["sha256"]==a["sha256"]
+            if not metrics["byte_exact"]:
+                metrics["status"]="failed"
+        return {"logical":list(key),**metrics}
+    def without_prefix(inv):
+        return {key[:-1]:row for key,row in inv["captures"].items()}
+    ref,act=without_prefix(reference),without_prefix(active)
+    require(len(ref)==len(reference["captures"]) and len(act)==len(active["captures"])
+            and set(ref)==set(act),"logical GDN request inventory differs")
+    def order(key):
+        rank,layer,run,sequence,phase,kind=key
+        group=run.split("/")[0]
+        return (("singleton","batch","reverse","repeat").index(group),run,
+                ("prefill","decode").index(phase),layer,rank,sequence,kind)
+    rows=[compare_record(key,ref[key],act[key]) for key in sorted(ref,key=order)]
+    self_rows={}
+    for arm, inv in (("reference",ref),("active",act)):
+        comparisons=[]
+        for key in sorted(inv,key=order):
+            rank,layer,run,sequence,phase,kind=key
+            if run.startswith("singleton/"):
+                continue
+            base=(rank,layer,"singleton/"+sequence,sequence,phase,kind)
+            require(base in inv,"missing singleton model-state reference")
+            comparisons.append(compare_record(key,inv[base],inv[key]))
+        self_rows[arm]=comparisons
     coverage={"reference":reference["coverage"],"active":active["coverage"]}
     complete=all(x["reused_prefills"]>0 and x["untouched_pairs"]>0
                  and x["untouched_failures"]==0 for arm in coverage.values() for x in arm.values())
     failures=[row for row in rows if row["status"]!="passed"]
-    return {"status":"bounded-state-gates-passed" if complete and not failures else "failed",
+    self_ok=all(row["status"]=="passed" for group in self_rows.values() for row in group)
+    return {"status":"bounded-state-gates-passed" if complete and not failures and self_ok else "failed",
             "policy":POLICY["id"],"layers":reference["layers"],"coverage":coverage,
             "bytes":{"reference":reference["bytes"],"active":active["bytes"]},
-            "records":rows,"first_failed_logical_record":failures[0] if failures else None,
+            "records":rows,"self_comparisons":self_rows,
+            "first_failed_logical_record":failures[0] if failures else None,
             "scope":"selected GDN layers and actual scheduled histories; no full-model or timing equivalence claim"}
