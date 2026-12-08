@@ -32,13 +32,14 @@ def main():
     path = str(Path(package.__file__).parent / "qr_gfx1030_vllm034.so")
     group = dist.group.WORLD
     expected_peer = os.environ.get("ALU_QR_TEST_PEER", "0") == "1"
+    extended = os.environ.get("ALU_QR_TEST_EXTENDED", "0") == "1"
     if expected_peer != env_set("ALU_QR_ALLOW_PCIE"):
         raise RuntimeError("requested smoke route and explicit peer-link policy differ")
     if expected_peer and os.environ.get("ALU_CI_ISOLATED_RUNNER") != "1":
         raise RuntimeError("experimental peer-link smoke requires isolated qualification")
 
-    def new_qr():
-        return QuickAllReduce(group, device, force_gfx1030=True,
+    def new_qr(cls=QuickAllReduce):
+        return cls(group, device, force_gfx1030=True,
                               gfx1030_so_path=path)
 
     def gather(vote):
@@ -152,11 +153,47 @@ def main():
         pairs = phase(gather, world, "latency sample", lambda: (native_us, rccl_us))
         timings.append({"elements": n, "rank_samples_us": [list(pair) for pair in pairs]})
 
+    stress_checks = 0
+    wrong_current_device_checked = False
+    if extended:
+        # Queue distinct inputs/outputs on the same owning stream with no
+        # inter-call synchronization. Check every result at the burst boundary.
+        # Exercise short/partial/max tiles and alternating parity/modes.
+        sizes = (8, 8192, 8200, 16384, 16392, 163840, 8, 65544)
+        for burst in range(32):
+            pending = []
+            for j,n in enumerate(sizes):
+                bias = ((burst*len(sizes)+j) % 17)-8
+                x = (torch.arange(n, device=device) % 13 - 6 + bias + rank).half()
+                pending.append((x, qr.quick_all_reduce(x), n, bias))
+            def check_burst():
+                torch.cuda.synchronize(device)
+                for _,actual,n,bias in pending:
+                    expected = ((torch.arange(n, device=device) % 13 - 6 + bias)*world
+                                + world*(world-1)//2).half()
+                    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+            phase(gather,world,"queued changing-payload stress",check_burst)
+            stress_checks += len(pending)
+        # The owning visible GPU must be used even when the calling thread's
+        # current device differs. No wrong-device tensor enters a collective.
+        x = torch.full((8192,),rank+1,device=device,dtype=torch.float16)
+        try:
+            torch.cuda.set_device((ordinal+1)%world)
+            result = qr.quick_all_reduce(x)
+        finally:
+            torch.cuda.set_device(device)
+        def check_current_device():
+            torch.cuda.synchronize(device)
+            torch.testing.assert_close(result,torch.full_like(result,world*(world+1)//2),atol=0,rtol=0)
+        phase(gather,world,"explicit owning device despite current device",check_current_device)
+        wrong_current_device_checked = True
+
     assert not qr.should_quick_allreduce(torch.empty(8, device=device, dtype=torch.bfloat16))
     assert not qr.should_quick_allreduce(torch.empty(163848, device=device, dtype=torch.float16))
     qr.close()
     graph_checks = 0
     graph_probe_rounds = 0
+    graph_stress_checks = 0
 
     # Serialized graph qualification is separate from the default eager
     # smoke. A fresh group binds to its capture stream on the first launch.
@@ -199,6 +236,27 @@ def main():
                     torch.testing.assert_close(out, expected, atol=0, rtol=0)
             phase(gather, world, "serialized graph replay result", check_graph)
             graph_checks += len(sizes)
+        if extended:
+            # Queue multiple serialized replays with changed inputs and
+            # independent output snapshots, without a CPU barrier per replay.
+            for burst in range(8):
+                pending = []
+                with torch.cuda.stream(stream):
+                    for j in range(8):
+                        bias = ((burst*8+j)%17)-8
+                        for k,tensor in enumerate(inputs):
+                            tensor.copy_((torch.arange(sizes[k],device=device)%13-6+bias+rank+k).half())
+                        graph.replay()
+                        pending.append((bias,[out.clone() for out in outputs]))
+                def check_replays():
+                    stream.synchronize()
+                    for bias,actuals in pending:
+                        for k,out in enumerate(actuals):
+                            expected=((torch.arange(sizes[k],device=device)%13-6+bias+k)*world
+                                      +world*(world-1)//2).half()
+                            torch.testing.assert_close(out,expected,atol=0,rtol=0)
+                phase(gather,world,"queued serialized graph replay stress",check_replays)
+                graph_stress_checks += len(pending)*len(sizes)
         # All replays finished; destroy the graph before collective teardown.
         del graph, outputs, inputs
         dist.barrier()
@@ -257,6 +315,62 @@ def main():
             else:
                 os.environ[policy] = original
 
+    rollback_checks = []
+    wrong_tensor_device_rejected = False
+    recovery_checked = False
+    if extended:
+        # Deliberate, bounded exceptions at Python lifecycle boundaries after
+        # REAL native allocation/export or binding. Do not pass corrupted IPC
+        # handles to the driver. This is not a mid-import HIP fault injection.
+        class StageFault(QuickAllReduce):
+            def _stage(self):
+                handle = super()._stage()
+                if self.rank == 1:
+                    raise RuntimeError("C16.12 injected post-export rejection")
+                return handle
+
+        class BindFault(QuickAllReduce):
+            def _bind(self,handles):
+                super()._bind(handles)
+                if self.rank == 1:
+                    raise RuntimeError("C16.12 injected post-bind rejection")
+
+        for cls,label in ((StageFault,"post-export"),(BindFault,"post-bind")):
+            rejected = new_qr(cls)
+            def check_rollback():
+                if not rejected.disabled or rejected._ipc_ptr != 0:
+                    raise AssertionError("native rollback did not release communicator")
+            phase(gather,world,"physical lifecycle rollback "+label,check_rollback)
+            rollback_checks.append(label)
+
+        wrong = new_qr()
+        if wrong.disabled:
+            raise RuntimeError("fresh wrong-device negative-control communicator disabled")
+        # Every rank intentionally rejects locally BEFORE any native launch.
+        bad = torch.zeros(8,device=torch.device(f"cuda:{(ordinal+1)%world}"),dtype=torch.float16)
+        def check_wrong_tensor():
+            try:
+                wrong.quick_all_reduce(bad)
+            except RuntimeError as exc:
+                if "selected GPU" not in str(exc) or not wrong._poisoned:
+                    raise
+                return
+            raise AssertionError("wrong-device tensor was accepted")
+        phase(gather,world,"wrong tensor device rejection",check_wrong_tensor)
+        wrong.close()
+        wrong_tensor_device_rejected = True
+        recovered = new_qr()
+        if recovered.disabled:
+            raise RuntimeError("fresh communicator after clean rollback is disabled")
+        x=torch.full((16392,),rank+1,device=device,dtype=torch.float16)
+        y=recovered.quick_all_reduce(x)
+        def check_recovery():
+            torch.cuda.synchronize(device)
+            torch.testing.assert_close(y,torch.full_like(y,world*(world+1)//2),atol=0,rtol=0)
+        phase(gather,world,"fresh group after clean rollback",check_recovery)
+        recovered.close()
+        recovery_checked = True
+
     dist.destroy_process_group(rccl)
     rank_receipts = phase(gather, world, "final smoke receipt", lambda: {
         "rank": rank, "visible_ordinal": ordinal, "pci_identity": pci_identity,
@@ -265,10 +379,13 @@ def main():
         "exact_cases": exact_cases, "fractional_cases": len(fractional),
         "graph_checks": graph_checks, "disable_rejected": True,
         "mixed_policy_rejected": True, "default_route": default_route,
+        "stress_checks": stress_checks, "graph_stress_checks": graph_stress_checks,
+        "rollback_checks": rollback_checks, "wrong_current_device_checked": wrong_current_device_checked,
+        "wrong_tensor_device_rejected": wrong_tensor_device_rejected, "recovery_checked": recovery_checked,
     })
     dist.destroy_process_group()
     if rank == 0:
-        report = {"schema": 1, "status": "passed", "world": world,
+        report = {"schema": 1, "status": "passed", "world": world, "extended": extended,
                   "seed": 160034, "rank_receipts": rank_receipts,
                   "fractional": fractional, "latency_observations": timings,
                   "rounding_unit": unit, "forward_error_gamma": gamma}

@@ -146,6 +146,19 @@ class QualificationRunnerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.validate_qr_evidence(self.report, 2, True, True, True)
             item[key] = old
+        data["extended"] = True
+        self.write(data)
+        with self.assertRaises(ValueError):
+            runner.validate_qr_evidence(self.report, 2, True, True, True, True)
+        for item in data["rank_receipts"]:
+            item.update(stress_checks=256, graph_stress_checks=128,
+                        rollback_checks=["post-export","post-bind"], wrong_current_device_checked=True,
+                        wrong_tensor_device_rejected=True, recovery_checked=True)
+        self.write(data)
+        self.assertEqual(runner.validate_qr_evidence(self.report, 2, True, True, True, True)["stress_checks"],256)
+        with self.assertRaises(ValueError):
+            runner.validate_qr_evidence(self.report, 2, True, True, True)
+        data["extended"] = False
         data["fractional"][0]["native_max_abs"] = 1.
         self.write(data)
         with self.assertRaises(ValueError):

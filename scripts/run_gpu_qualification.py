@@ -107,7 +107,7 @@ def validate_policy(path):
     return {"evidence": Path(path).name, "checks": len(data["checks"])}
 
 
-def validate_qr_evidence(path, tp, reverse, graph, peer):
+def validate_qr_evidence(path, tp, reverse, graph, peer, extended=False):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     require(data.get("schema") == 1 and data.get("status") == "passed"
             and data.get("world") == tp and data.get("seed") == 160034,
@@ -127,6 +127,15 @@ def validate_qr_evidence(path, tp, reverse, graph, peer):
                 and (item.get("default_route") in ("host-clique", "rejected") if peer
                      else item.get("default_route") is None),
                 "unexpected QuickReduce rank route or incomplete test inventory")
+    require(data.get("extended", False) is extended, "QR extended qualification scope differs")
+    if extended:
+        for item in ranks:
+            require(item.get("stress_checks") == 256 and
+                    item.get("graph_stress_checks") == (128 if graph else 0) and
+                    item.get("rollback_checks") == ["post-export", "post-bind"] and
+                    all(item.get(k) is True for k in ("wrong_current_device_checked",
+                        "wrong_tensor_device_rejected", "recovery_checked")),
+                    "incomplete extended QR stress/rollback/device evidence")
     require(len({item["pci_identity"] for item in ranks}) == tp, "duplicate physical GPU receipts")
     require(len({item["default_route"] for item in ranks}) == 1, "default route disagreement")
     unit = 2.0 ** -11
@@ -153,6 +162,8 @@ def validate_qr_evidence(path, tp, reverse, graph, peer):
             for pair in pairs), "invalid per-rank latency observations")
     return {"route": ranks[0]["route"], "ranks": tp, "exact_cases": 24,
             "fractional_cases": 6, "graph_checks": 10 if graph else 0,
+            "extended": extended, "stress_checks": 256 if extended else 0,
+            "graph_stress_checks": 128 if extended and graph else 0,
             "evidence": Path(path).name}
 
 
@@ -174,6 +185,8 @@ def main():
     p.add_argument("--qr-tp", type=int, choices=(2, 4), action="append", default=[])
     p.add_argument("--qr-peer-link", action="store_true",
                    help="explicit experimental PCIe/peer-link route; isolated qualification only")
+    p.add_argument("--qr-extended", action="store_true",
+                   help="add queued payload/replay stress and real lifecycle rollback controls")
     p.add_argument("--qr-serialized-graph", action="store_true",
                    help="also qualify explicitly serialized QuickReduce graph replay")
     p.add_argument("--case-timeout", type=int, default=600,
@@ -189,7 +202,7 @@ def main():
     require(60 <= a.case_timeout <= 1800, "case timeout must be in 60..1800 seconds")
     require(len(set(a.qr_tp)) == len(a.qr_tp) and all(tp <= a.expected_gpus for tp in a.qr_tp),
             "invalid requested QuickReduce clique sizes")
-    require(not (a.qr_serialized_graph or a.qr_peer_link) or bool(a.qr_tp), "QR opt-in requires --qr-tp")
+    require(not (a.qr_serialized_graph or a.qr_peer_link or a.qr_extended) or bool(a.qr_tp), "QR opt-in requires --qr-tp")
     require(bool(a.host_wheel) == bool(a.host_wheel_sha256) and (not (a.qr_peer_link or a.rocm_host_compat) or a.host_wheel),
             "experimental peer-link qualification requires approved host wheel and SHA-256")
     cases = read_cases(ROOT / "tests/gpu_correctness.py")
@@ -208,7 +221,7 @@ def main():
               "expected_gpus": a.expected_gpus, "qr_tp": sorted(a.qr_tp),
               "case_timeout_seconds": a.case_timeout,
               "qr_serialized_graph_requested": a.qr_serialized_graph,
-              "qr_peer_link_requested": a.qr_peer_link,
+              "qr_peer_link_requested": a.qr_peer_link, "qr_extended_requested": a.qr_extended,
               "rocm_host_compat": a.rocm_host_compat,
               "python": sys.version.split()[0],
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
@@ -226,6 +239,9 @@ def main():
         report["unqualified"].append("standalone distributed QuickReduce")
     if not a.qr_peer_link:
         report["unqualified"].append("experimental peer-link QuickReduce")
+    if not a.qr_extended:
+        report["unqualified"].append("extended QuickReduce queued stress and lifecycle rollback")
+    report["unqualified"].append("actual mid-import HIP fault/lost-rank and restricted-visibility qualification")
     def save():
         save_json(output / "qualification.json", report)
 
@@ -354,9 +370,10 @@ def main():
                              local=dict(env, ALU_TEST_QR_GPU="1", ALU_QR_TEST_REVERSE=reverse,
                                         ALU_QR_SERIALIZED_GRAPH=graph, ALU_QR_TEST_GRAPH=graph,
                                         ALU_QR_ALLOW_PCIE=peer, ALU_QR_TEST_PEER=peer,
+                                        ALU_QR_TEST_EXTENDED="1" if a.qr_extended else "0",
                                         ALU_QR_REPORT=str(evidence), VLLM_BATCH_INVARIANT="0"),
                              validator=lambda: validate_qr_evidence(evidence, tp, reverse == "1",
-                                                                   graph == "1", a.qr_peer_link),
+                                                                   graph == "1", a.qr_peer_link, a.qr_extended),
                              timeout=a.case_timeout)
         require(all(step["status"] == "passed" for step in report["steps"].values()),
                 "one or more planned qualification steps failed or did not run")
