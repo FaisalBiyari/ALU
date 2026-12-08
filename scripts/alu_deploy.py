@@ -264,6 +264,7 @@ def serve_command(args, env):
         env["ALU_LDS_DTYPE"] = args.lds_dtype
         # This option deliberately selects the host unified-attention path;
         # native ALU attention is not reconfigured by a host tile setting.
+        env["ALU_DISABLE_BACKEND"] = "1"
         env["ALU_DISABLE_TRITON_PIN"] = "1"
         env["VLLM_TRITON_FORCE_FIRST_CONFIG"] = "0"
     if bf16:

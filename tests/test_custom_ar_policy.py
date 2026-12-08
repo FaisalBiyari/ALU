@@ -130,11 +130,13 @@ class HostBoundaryTests(unittest.TestCase):
         self.ps.set_custom_all_reduce = Mock(side_effect=setter)
         self.votes = None
         self.events = []
+        self.backend_requests = []
         owner = self
 
         class HostPlatform:
             @classmethod
             def get_attn_backend_cls(cls, selected_backend, config, num_heads=None):
+                owner.backend_requests.append((selected_backend, config, num_heads))
                 return "host-attention"
 
             @classmethod
@@ -214,7 +216,59 @@ class HostBoundaryTests(unittest.TestCase):
             for dtype, cache in (("torch.bfloat16", "auto"), ("torch.float16", "bfloat16")):
                 selector = NS(dtype=dtype, kv_cache_dtype=cache, head_size=128)
                 self.assertEqual(cls.get_attn_backend_cls(None, selector), "host-attention")
-                self.assertEqual(cls.get_attn_backend_cls(NS(name="CUSTOM"), selector), "host-attention")
+                slot = NS(name="CUSTOM", get_path=lambda: self.platform._ALU_BACKEND_QUALNAME)
+                self.assertEqual(cls.get_attn_backend_cls(slot, selector), "host-attention")
+                self.assertIsNone(self.backend_requests[-1][0])
+
+    def test_disabled_or_ineligible_custom_slot_delegates_to_auto_host(self):
+        cls = self.platform.ALUPlatform
+        self.torch.float16 = "torch.float16"
+        self.torch.float32 = "torch.float32"
+        register = Mock(side_effect=AssertionError("disabled ALU backend imported"))
+        slot = NS(name="CUSTOM", get_path=lambda: self.platform._ALU_BACKEND_QUALNAME)
+        empty = NS(name="CUSTOM", value=None, is_overridden=lambda: False,
+                   get_path=Mock(side_effect=ValueError("unregistered")))
+        with patch.dict(sys.modules, {"alu_attn.vllm_backend": NS(ensure_backend_registered=register)}):
+            for enabled, mm in ((False, False), (True, True)):
+                self.cap["BACKEND"] = {"enabled": enabled}
+                selector = NS(dtype=self.torch.float16, head_size=512, kv_cache_dtype="auto",
+                              use_mm_prefix=mm)
+                for requested in (None, slot, empty):
+                    self.assertEqual(cls.get_attn_backend_cls(requested, selector, 8), "host-attention")
+                    self.assertEqual(self.backend_requests[-1], (None, selector, 8))
+            register.assert_not_called()
+
+    def test_foreign_custom_and_explicit_triton_ownership_preserved(self):
+        cls = self.platform.ALUPlatform
+        self.cap["BACKEND"] = {"enabled": True}
+        selector = NS(dtype="float16", head_size=256)
+        register = Mock(side_effect=AssertionError("foreign backend intercepted"))
+        foreign = NS(name="CUSTOM", get_path=lambda: "other.backend.Attention")
+        triton = NS(name="TRITON_ATTN")
+        broken = NS(name="CUSTOM", value=None, is_overridden=lambda: True,
+                    get_path=Mock(side_effect=ValueError("invalid foreign override")))
+        with patch.dict(sys.modules, {"alu_attn.vllm_backend": NS(ensure_backend_registered=register)}):
+            for slot in (foreign, triton):
+                self.assertEqual(cls.get_attn_backend_cls(slot, selector), "host-attention")
+                self.assertIs(self.backend_requests[-1][0], slot)
+            with self.assertRaisesRegex(ValueError, "invalid foreign override"):
+                cls.get_attn_backend_cls(broken, selector)
+            register.assert_not_called()
+
+    def test_native_custom_selection_and_registration_failure(self):
+        cls = self.platform.ALUPlatform
+        self.cap["BACKEND"] = {"enabled": True}
+        self.torch.float16 = "torch.float16"
+        self.torch.float32 = "torch.float32"
+        slot = NS(name="CUSTOM", get_path=lambda: self.platform._ALU_BACKEND_QUALNAME)
+        selector = NS(dtype=self.torch.float16, head_size=512, kv_cache_dtype="auto")
+        register = Mock(return_value=True)
+        with patch.dict(sys.modules, {"alu_attn.vllm_backend": NS(ensure_backend_registered=register)}):
+            self.assertEqual(cls.get_attn_backend_cls(slot, selector), self.platform._ALU_BACKEND_QUALNAME)
+            self.assertFalse(self.backend_requests)
+            register.return_value = False
+            self.assertEqual(cls.get_attn_backend_cls(slot, selector), "host-attention")
+            self.assertIsNone(self.backend_requests[-1][0])
 
     def test_bf16_host_config_does_not_set_first_config_tuning(self):
         self.cap["TRITON_PIN"]["enabled"] = True

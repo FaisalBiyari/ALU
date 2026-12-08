@@ -67,10 +67,23 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
         attn_selector_config,
         num_heads=None,
     ):
-        # Explicit non-CUSTOM host backends always win.
-        is_custom = getattr(selected_backend, "name", None) == "CUSTOM"
-        if selected_backend is not None and not is_custom:
-            return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
+        # Explicit non-CUSTOM backends and foreign CUSTOM owners always win.
+        # Resolve registry ownership without importing the selected backend.
+        # Delegating an ALU-owned or unclaimed CUSTOM slot to stock selection
+        # would make the host import that disabled/unavailable implementation.
+        fallback = selected_backend
+        if selected_backend is not None:
+            if getattr(selected_backend, "name", None) != "CUSTOM":
+                return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
+            try:
+                owner = selected_backend.get_path()
+            except ValueError:
+                if getattr(selected_backend, "value", None) or selected_backend.is_overridden():
+                    raise  # malformed foreign registry entry, not our slot
+                owner = None
+            if owner not in (None, _ALU_BACKEND_QUALNAME):
+                return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
+            fallback = None
 
         import torch
         from alu_attn.concurrency import SUPPORTED_HEAD_DIMS
@@ -94,7 +107,7 @@ class ALUPlatform(_RocmPlatformBase):  # type: ignore[misc, valid-type]
                     return _ALU_BACKEND_QUALNAME
             except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
                 _logger.warning("ALU backend unavailable before selection: %s", exc)
-        return super().get_attn_backend_cls(selected_backend, attn_selector_config, num_heads)
+        return super().get_attn_backend_cls(fallback, attn_selector_config, num_heads)
 
     @classmethod
     def get_device_communicator_cls(cls):

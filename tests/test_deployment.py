@@ -69,6 +69,7 @@ class DeploymentTests(unittest.TestCase):
         key = "ALU_LDS_DTYPE"
         default_cmd, default_env = self.command(env={key: "bfloat16", "ALU_CI_ISOLATED_RUNNER": "1"})
         self.assertNotIn(key, default_env)
+        self.assertNotIn("ALU_DISABLE_BACKEND", default_env)
         self.assertNotIn("--attention-backend", default_cmd)
         self.assertEqual(default_cmd[default_cmd.index("--dtype")+1], "float16")
         for dtype, flag, cache in (("bfloat16","--lds-bf16","auto"),
@@ -81,7 +82,12 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--kv-cache-dtype")+1], cache)
             self.assertEqual(cmd[cmd.index("--attention-backend")+1], "TRITON_ATTN")
             self.assertEqual(env["VLLM_TRITON_FORCE_FIRST_CONFIG"],"0")
+            self.assertEqual(env["ALU_DISABLE_BACKEND"], "1")
             self.assertIn("--disable-custom-all-reduce", cmd)
+            eager, active = self.command(*options, "--no-graphs",
+                env={"ALU_CI_ISOLATED_RUNNER": "1"})
+            self.assertIn("--enforce-eager", eager)
+            self.assertEqual(active["ALU_DISABLE_BACKEND"], "1")
             for extra in (("--reuse-cache",), ("--host","0.0.0.0"), ("--profile","tuned"),
                           ("--int4",)):
                 with self.assertRaises(ValueError):

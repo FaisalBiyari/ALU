@@ -116,7 +116,8 @@ def worker(config_path, result_path):
     if lds_dtype:
         require(lds_dtype == dtype and os.getenv("ALU_CI_ISOLATED_RUNNER") == "1",
                 "LDS precision or isolation mismatch")
-        os.environ.update(ALU_DISABLE_TRITON_PIN="1", VLLM_TRITON_FORCE_FIRST_CONFIG="0")
+        os.environ.update(ALU_DISABLE_BACKEND="1", ALU_DISABLE_TRITON_PIN="1",
+                          VLLM_TRITON_FORCE_FIRST_CONFIG="0")
     from vllm import LLM, SamplingParams
     from vllm.inputs import TokensPrompt
     kwargs = dict(model=model["path"], load_format="safetensors",
