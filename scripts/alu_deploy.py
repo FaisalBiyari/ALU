@@ -291,6 +291,15 @@ def serve_command(args, env):
     gmu = args.gmu if args.gmu is not None else (0.92 if tuned else 0.85)
     max_len = args.max_len if args.max_len is not None else (262144 if tuned else 8192)
     graphs = args.graphs if args.graphs is not None else tuned
+    # Never let experimental peer-link diagnostics escape the isolated,
+    # local managed qualification profile. Explicit opt-in remains possible.
+    if any(env.get(k, "").strip().lower() not in ("", "0", "false", "no", "off")
+           for k in ("ALU_QR_ALLOW_PCIE", "ALU_QR_QUALIFICATION_EVIDENCE")):
+        require(not tuned and not bf16 and args.tp in (2, 4)
+                and not args.reuse_cache and not args.allow_download and not args.trust_local_code
+                and not args.allow_network and ipaddress.ip_address(args.host).is_loopback
+                and env.get("ALU_CI_ISOLATED_RUNNER") == "1",
+                "experimental QR requires isolated local FP16 TP2/TP4 qualification")
     # Preserve original tuning defaults without overriding operator choices.
     if tuned:
         for name, value in {

@@ -6,6 +6,9 @@ capability is a vote, never a reason to skip a supported group's handshake.
 """
 from __future__ import annotations
 
+import json
+import os
+
 import torch
 from vllm.distributed.device_communicators.cuda_communicator import (
     CudaCommunicator as _HostCudaCommunicator,
@@ -29,6 +32,11 @@ class AluCommunicator(_HostCudaCommunicator):
         self._alu_qr_comm = None
         self._alu_use_pynccl = False
         self._alu_host_custom_ar = False
+        self._alu_qr_observe = (unique_name.split(":")[0] == "tp"
+                                and os.getenv("ALU_QR_QUALIFICATION_EVIDENCE") == "1"
+                                and os.getenv("ALU_CI_ISOLATED_RUNNER") == "1")
+        self._alu_qr_group_name = unique_name
+        self._alu_qr_events = set()
         # The host reads its process-wide custom-AR flag during super().__init__
         # and can initiate IPC collectives immediately. Decide collectively
         # BEFORE that point, on the existing TP CPU group, not in all_reduce.
@@ -65,6 +73,24 @@ class AluCommunicator(_HostCudaCommunicator):
                 return pynccl is not None and not pynccl.disabled
             votes = phase(qr._gather, qr.world, "host complement", has_pynccl)
             self._alu_use_pynccl = all(vote is True for vote in votes)
+        if self._alu_qr_observe:
+            self._alu_qr_route = ("host" if qr.disabled else
+                                  "peer-link" if qr._peer_mode else "host-clique")
+            self._alu_qr_probes = 0 if qr.disabled else qr._peer_probe_rounds
+            self._alu_qr_evidence("init")
+
+    def _alu_qr_evidence(self, event, dtype=None):
+        # Once per event per TP rank, only in explicit isolated diagnostics.
+        # Launch/capture submission is not GPU completion or graph replay.
+        if event in self._alu_qr_events:
+            return
+        self._alu_qr_events.add(event)
+        print("ALU_C16_QR_EVIDENCE " + json.dumps({
+            "group": self._alu_qr_group_name,
+            "rank": torch.distributed.get_rank(group=self.cpu_group),
+            "world": self.world_size, "route": self._alu_qr_route,
+            "probes": self._alu_qr_probes, "host_custom_ar": self._alu_host_custom_ar,
+            "event": event, "dtype": dtype}, sort_keys=True), flush=True)
 
     @staticmethod
     def _agree_host_custom_ar(group):
@@ -125,7 +151,12 @@ class AluCommunicator(_HostCudaCommunicator):
         qr = self._alu_qr_comm
         if qr is not None and not qr.disabled:
             if qr.should_quick_allreduce(input_):
-                return qr.quick_all_reduce(input_)
+                out = qr.quick_all_reduce(input_)
+                if self._alu_qr_observe:
+                    event = ("native-capture" if torch.cuda.is_current_stream_capturing()
+                             else "native-eager")
+                    self._alu_qr_evidence(event, str(input_.dtype))
+                return out
             # Preserve the measured complement for an active ALU QR group.
             if self._alu_use_pynccl:
                 pynccl = getattr(self, "pynccl_comm", None)
@@ -138,7 +169,10 @@ class AluCommunicator(_HostCudaCommunicator):
             out = input_.clone()
             torch.distributed.all_reduce(out, group=self.device_group)
             return out
-        return super().all_reduce(input_)
+        out = super().all_reduce(input_)
+        if self._alu_qr_observe and self.world_size in (2, 4):
+            self._alu_qr_evidence("host", str(input_.dtype))
+        return out
 
     def destroy(self):
         # vLLM must call this collectively before CPU group destruction, with
@@ -146,5 +180,7 @@ class AluCommunicator(_HostCudaCommunicator):
         qr = self._alu_qr_comm
         if qr is not None:
             qr.close()
+            if self._alu_qr_observe:
+                self._alu_qr_evidence("close")
             self._alu_qr_comm = None
         return super().destroy()

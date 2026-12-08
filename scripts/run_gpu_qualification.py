@@ -49,7 +49,9 @@ def worker_environment(source, *, allow_override):
         result.update(overrides)
     if source.get("ALU_CI_ISOLATED_RUNNER") == "1":
         result["ALU_CI_ISOLATED_RUNNER"] = "1"
-    result.update(ALU_C16_WORKER="1", ALU_ALLOW_BF16_FP16_ATTENTION="0",
+    from qualification_policy import PRECISION_CONTROLS
+    result.update(PRECISION_CONTROLS)
+    result.update(ALU_C16_WORKER="1",
                   OMP_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false",
                   VLLM_SERVER_DEV_MODE="0", VLLM_ALLOW_INSECURE_SERIALIZATION="0")
     return result

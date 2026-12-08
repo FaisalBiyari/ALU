@@ -22,7 +22,8 @@ from run_gpu_qualification import worker_environment, MASKS
 from qualification_runtime import (private_caches, require_idle, run_qualified_worker,
                                    save_json, log_evidence)
 from run_serving_matrix import (ARMS, CORPUS, SEED, exact_ids, model_fingerprint,
-                                read_plan, verify_model, tokenize_corpus)
+                                read_plan, verify_model, tokenize_corpus, arm_controls)
+from qualification_policy import QR_ROUTES, QR_CANDIDATES, qr_route_evidence
 from model_numerics import POLICY, full_logit_metrics, log_softmax
 from capture_probe import validate_schedule
 from logit_memory import (DEFAULT_BATCHED_TOKENS, memory_envelope, idle_baseline,
@@ -111,6 +112,8 @@ def worker(config_path, result_path):
     prompts = validate_prompts(cfg["prompts"], cfg["cell"]["max_len"])
     model, cell, arm = cfg["model"], cfg["cell"], cfg["arm"]
     envelope = cfg["envelope"]
+    require(arm in cell["arms"] and all(os.getenv(k) == v for k,v in arm_controls(cell, arm).items()),
+            "worker environment differs from sealed arm")
     require(fingerprint(cfg["context"]) == cfg["context_sha256"]
             and cfg["context"]["prompts"] == prompts
             and cfg["context"]["cell"] == cell
@@ -142,6 +145,8 @@ def worker(config_path, result_path):
                   disable_custom_all_reduce=(bool(lds_dtype) or dtype == "bfloat16" or arm in ("compat", "custom-ar-disabled",
                                                       "invariant-compat", "invariant-active")),
                   logprobs_mode="raw_logits", max_logprobs=-1)
+    if arm in QR_ROUTES:
+        kwargs["disable_custom_all_reduce"] = True
     observe=cfg["context"]["observe_schedule"]
     if observe:
         kwargs["worker_extension_cls"]="capture_probe.QualificationCaptureExtension"
@@ -352,7 +357,10 @@ def load_receipt(path, sha256):
     requests=validate_capture(value,receipt["arm"],context["prompts"],
                               context["model_fingerprint"],context=context)
     inventory=state_inventory(path.parent,value,context)
-    return receipt,requests,inventory,validate_probe_schedule(value,context,requests)
+    schedule=validate_probe_schedule(value,context,requests)
+    if receipt["arm"] in QR_ROUTES:
+        schedule["qr_route_evidence"]=qr_route_evidence(path.parent/"worker.log",context["cell"],receipt["arm"])
+    return receipt,requests,inventory,schedule
 
 
 def state_inventory(folder,value,context):
@@ -389,7 +397,8 @@ def compare_receipts(reference,reference_sha,active,active_sha):
     require(r["context"]==a["context"],"capture contexts differ: host/stack/model/plan/precision/budget/prompts")
     strict=r["arm"]=="invariant-compat"
     require((strict and a["arm"]=="invariant-active")
-            or (r["arm"]=="compat" and a["arm"] not in ("compat","invariant-compat","invariant-active")),
+            or (r["arm"]=="compat" and a["arm"] not in ("compat","invariant-compat","invariant-active"))
+            or (r["arm"]=="qr-reference" and a["arm"] in QR_CANDIDATES),
             "not an approved reference/candidate pair")
     comparisons=compare_inventory(rr,ar,strict=strict)
     self_results={name:self_compare(rows,r["context"]["prompts"],name)
@@ -489,6 +498,8 @@ def controller():
     require(len(arms)==len(set(arms)) and set(arms)<=set(cell["arms"])
             and (a.capture_arm or ("invariant-active" in arms)==("invariant-compat" in arms)),
             "arms must be unique, approved in cell, and invariant comparisons paired")
+    require(a.capture_arm or not QR_CANDIDATES.intersection(arms) or "qr-reference" in arms,
+            "multi-arm QR capture requires its matched qr-reference")
     model = plan["models"][cell["model"]]
     require(len(a.gdn_layer)<=2 and len(a.gdn_layer)==len(set(a.gdn_layer))
             and all(n>=0 for n in a.gdn_layer),"choose at most two distinct nonnegative GDN layer indices")
@@ -623,11 +634,11 @@ def controller():
             save_json(cfg,{"arm":arm,"cell":cell,"model":model,"prompts":prompts,
                            "envelope":effective,"context":context,"context_sha256":context_sha})
             step = report["arms"][arm]
-            step.update(status="running",evidence=f"{arm}/result.json",route_request=ARMS[arm])
+            step.update(status="running",evidence=f"{arm}/result.json",route_request=arm_controls(cell,arm))
             save_json(summary,report)
             begin = time.monotonic()
             try:
-                local = private_caches(dict(env,**ARMS[arm],ALU_C16_LOGITS_WORKER="1"),folder)
+                local = private_caches(dict(env,**arm_controls(cell,arm),ALU_C16_LOGITS_WORKER="1"),folder)
                 if a.lds_dtype:
                     local.update(ALU_LDS_DTYPE=a.lds_dtype,ALU_CI_ISOLATED_RUNNER="1")
                 wait_memory_release(baseline,folder/"before.json")
@@ -655,6 +666,8 @@ def controller():
                 inventory=state_inventory(folder,value,context)
                 step["actual_schedule"]=validate_probe_schedule(value,context,requests)
                 step["state_coverage"]=inventory["coverage"]
+                if arm in QR_ROUTES:
+                    step["qr_route_evidence"]=qr_route_evidence(folder/"worker.log",cell,arm)
                 comparisons=self_compare(requests,prompts,arm)
                 del requests,value,inventory
                 checked_checkout(commit)
@@ -686,6 +699,8 @@ def controller():
                 continue
             reference="invariant-compat" if arm=="invariant-active" else "compat"
             report["comparisons"][arm]=compare_receipts(*captured[reference],*pair)
+            if arm in QR_CANDIDATES:
+                report["comparisons"][arm+"-vs-qr-reference"]=compare_receipts(*captured["qr-reference"],*pair)
         for step in report["arms"].values():
             step["status"]="passed" if all(x["status"]=="passed" for x in step["self_comparisons"].values()) else "failed"
         checked_checkout(commit)

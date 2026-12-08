@@ -28,6 +28,7 @@ from run_gpu_qualification import worker_environment, MASKS
 from qualification_runtime import (private_caches, require_idle, run_qualified_worker,
                                    save_json, stop_group, short_ipc, port_available, log_evidence)
 from model_numerics import POLICY, delta_metrics, logprob_gate, ranked_tail
+from qualification_policy import QR_ROUTES, QR_CANDIDATES, qr_controls, validate_qr_cell, qr_route_evidence
 
 SEED = 160034
 # Text is tokenized once with the local model's tokenizer, then identical token
@@ -59,7 +60,12 @@ ARMS = {
     "invariant-compat": {"ALU_PLATFORM_COMPAT_ONLY": "1", "VLLM_BATCH_INVARIANT": "1"},
     "invariant-active": {"VLLM_BATCH_INVARIANT": "1", "ALU_FORCE": "1"},
     "gdn-disabled": {"ALU_DISABLE_GDN_DECODE": "1", "ALU_DISABLE_GDN_PREFILL": "1"},
+    **{name: {} for name in QR_ROUTES},
 }
+
+
+def arm_controls(cell, arm):
+    return dict(ARMS[arm], **qr_controls(cell, arm))
 # Comparisons are against a matched compatibility arm; master-disable is a
 # separate requested stock route, not automatically proof that host is stock.
 # Numerical limits are frozen by model_numerics.POLICY before execution.
@@ -128,6 +134,7 @@ def read_plan(path, expected_gpus, expected_sha256=None):
                 "require ordered matched compat/active arms, then distinct controls")
         require(("invariant-compat" in arms) == ("invariant-active" in arms),
                 "batch-invariant comparison requires both arms")
+        validate_qr_cell(cell)
     return data
 
 
@@ -354,7 +361,7 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
             *, lds_dtype=None, rocm_host_compat=False):
     directory.mkdir(mode=0o700)
     result_file = directory / "result.json"
-    report = {"status": "running", "route_request": ARMS[arm],
+    report = {"status": "running", "route_request": arm_controls(cell, arm),
               "lds_dtype": lds_dtype, "rocm_host_compat": rocm_host_compat,
               "requested_model_dtype": cell.get("dtype", "float16"),
               "requested_cache_dtype": "auto" if cell.get("dtype") == "bfloat16" else "float16",
@@ -364,7 +371,7 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
     save_json(result_file, report)
     started = time.monotonic()
     try:
-        local = private_caches(dict(env, **ARMS[arm]), directory)
+        local = private_caches(dict(env, **arm_controls(cell, arm)), directory)
         outcome = {}
         with short_ipc(local, directory, outcome=outcome) as local:
             result = _run_arm(cell, model, arm, prompts, local, directory, port,
@@ -529,6 +536,14 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
                 sealed=report.get("process_group_and_idle") == "passed")
             report["elapsed_seconds"] = round(time.monotonic() - started, 3)
             save_json(result_file, report)
+    if arm in QR_ROUTES:
+        try:
+            report["qr_route_evidence"] = qr_route_evidence(directory / "server.log", cell, arm)
+        except Exception as exc:
+            report.update(status="failed", error=str(exc))
+            save_json(result_file, report)
+            raise
+        save_json(result_file, report)
     return report
 
 
@@ -599,6 +614,9 @@ def main():
     require(bool(a.host_wheel) == bool(a.host_wheel_sha256), "provide host wheel and SHA-256 together")
     if a.host_wheel:
         require(re.fullmatch(r"[0-9a-f]{64}", a.host_wheel_sha256), "trusted host SHA-256 required")
+    require(a.host_wheel or not any(set(c["arms"]).intersection(QR_ROUTES)
+            for c in plan["cells"] if c["id"] in selected),
+            "explicit QR qualification requires approved host wheel and SHA-256")
     if a.rocm_host_compat:
         require(not a.lds_dtype and a.host_wheel and a.cell
                 and all(c["profile"] == "qualification" for c in plan["cells"] if c["id"] in selected),
@@ -738,6 +756,8 @@ def main():
                     step["self_token_divergences"] = outcome["self_token_divergences"]
                     step["server_log"] = outcome["server_log"]
                     step["ipc"] = f"{cell['id']}/{arm}/ipc.json"
+                    if arm in QR_ROUTES:
+                        step["qr_route_evidence"] = outcome["qr_route_evidence"]
                     if a.lds_dtype:
                         step["lds_launch_policy_evidence"] = outcome["lds_launch_policy_evidence"]
                         if arm in ("invariant-compat", "invariant-active"):
@@ -778,6 +798,9 @@ def main():
             cell_report["comparisons"] = {arm: compare_pair(arms["compat"], value)
                 for arm, value in arms.items() if arm not in
                 ("compat", "invariant-compat", "invariant-active")}
+            for candidate in sorted(QR_CANDIDATES.intersection(arms)):
+                cell_report["comparisons"][candidate + "-vs-qr-reference"] = compare_pair(
+                    arms["qr-reference"], arms[candidate])
             if "invariant-active" in arms:
                 cell_report["comparisons"]["invariant-active"] = compare_pair(
                     arms["invariant-compat"], arms["invariant-active"], strict=True)
