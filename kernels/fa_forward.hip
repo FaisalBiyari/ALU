@@ -92,6 +92,10 @@ void fa_forward_k(FwdParams p)
     constexpr int KS_B = HH*BC*4;
     constexpr int VS_B = BCH*HD*4;
     constexpr int PS_B = (BR<=HD)?0:(BC*BR*2);      // Ps aliases Ks when BR<=HD
+    // Generic D256 must leave room for compiler-added LDS (C16.8).
+    // The separately gated phase80 path has its own allocation contract.
+    static_assert(HD != 256 || QS_B+KS_B+VS_B+PS_B <= 48*1024,
+                  "generic D256 LDS pool must leave 16 KiB headroom");
     __shared__ char pool[QS_B+KS_B+VS_B+PS_B];
     half2_t* Qs=(half2_t*)pool;
     half2_t* Ks=(half2_t*)(pool+QS_B);
@@ -1243,7 +1247,10 @@ extern "C" void fa_forward_launch(FwdParams p, int dtype, hipStream_t st){
     }
     // Tile is selected by LDS size: at BR=128,BC=64 the pool uses HD*512 bytes (+16KB for Ps if
     // BR>HD) — fits in 64 KB through HD=128, but not beyond. For HD>=112 use BR=64,BC=32:
-    // pool HD*256, Ps aliases Ks (BR<=HD), fitting through HD=256.
+    // pool HD*256, Ps aliases Ks (BR<=HD), fitting through HD=224.
+    // D256 uses BR=32, BC=32: 48 KiB explicit LDS instead of 64 KiB.
+    // Preserve BC=32 for the existing key swizzle and packed probability layout.
+    // This is source-level headroom, not a measured compiled resource result.
     #define BYHD(DTt) do{ switch(p.HD){ \
         case 16: launch_cfg<DTt, 16,128,64>(p,st);break; case 32: launch_cfg<DTt, 32,128,64>(p,st);break; \
         case 48: launch_cfg<DTt, 48,128,64>(p,st);break; case 64: launch_cfg<DTt, 64,128,64>(p,st);break; \
@@ -1251,7 +1258,7 @@ extern "C" void fa_forward_launch(FwdParams p, int dtype, hipStream_t st){
         case 128:launch_cfg<DTt,128,128,64>(p,st);break; \
         case 112:launch_cfg<DTt,112, 64,32>(p,st);break; case 160:launch_cfg<DTt,160, 64,32>(p,st);break; \
         case 192:launch_cfg<DTt,192, 64,32>(p,st);break; case 224:launch_cfg<DTt,224, 64,32>(p,st);break; \
-        case 256:launch_cfg<DTt,256, 64,32>(p,st);break; \
+        case 256:launch_cfg<DTt,256, 32,32>(p,st);break; \
         /* D512 (Gemma4 full-attention): dedicated D-split kernel (fa_forward_d512_k):
            Q resident (full 512), K/V streamed in 256-dim chunks, score accumulated across
            chunks, one full softmax, output accumulated. BR=32, BC=32, LDS 50KB. */ \

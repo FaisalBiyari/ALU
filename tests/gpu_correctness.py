@@ -108,6 +108,17 @@ def dense(e):
                               causal=causal, window=(left, -1), softcap=cap)
         e.tensor(tag + "/out", out, ref, dtype=q.dtype, **ATTN)
         e.lse(tag + "/lse", lse, rlse)
+    # Gemma-style full and sliding-window attention: explicit unit scale,
+    # query tile boundaries, and GQA. No change to numerical tolerances.
+    for d, sq, left in ((256, 31, 15), (256, 32, 31), (256, 33, 31),
+                        (256, 65, -1), (512, 33, -1)):
+        q, k, v = rand((1, 8, sq, d)), rand((1, 2, 97, d)), rand((1, 2, 97, d))
+        tag = f"gemma-d{d}/q{sq}/left{left}/scale1"
+        out, lse = _C.fwd(q, k, v, 1.0, True, left, 0, 0., None, 0., SEED)
+        ref, rlse = attention(cpu64(q), cpu64(k), cpu64(v), scale=1.,
+                              causal=True, window=(left, -1))
+        e.tensor(tag + "/out", out, ref, dtype=q.dtype, **ATTN)
+        e.lse(tag + "/lse", lse, rlse)
     q, k, v = (rand((1, 2, 17, 64), torch.float32) for _ in range(3))
     out, lse = _C.fwd(q, k, v, .125, False, -1, -1, 0., None, 0., SEED)
     ref, rlse = attention(cpu64(q), cpu64(k), cpu64(v), scale=.125)
@@ -192,24 +203,28 @@ def backward(e):
 
 def varlen(e):
     from alu_attn import _C
-    for d in (64, 128, 256):
-        q_lengths, k_lengths = (3, 33, 7), (17, 65, 4)
+    for d, left, scale, q_lengths, k_lengths in (
+        (64, -1, 64**-.5, (3, 33, 7), (17, 65, 4)),
+        (128, -1, 128**-.5, (3, 33, 7), (17, 65, 4)),
+        (256, -1, 256**-.5, (3, 33, 7), (17, 65, 4)),
+        (256, 31, 1., (31, 33, 65), (65, 97, 129)),
+        (512, -1, 1., (31, 33, 65), (65, 97, 129)),
+    ):
         q, k, v = (rand((sum(q_lengths), 4, d)),
                    rand((sum(k_lengths), 2, d)), rand((sum(k_lengths), 2, d)))
         qoff, koff = [0], [0]
         for qn, kn in zip(q_lengths, k_lengths):
             qoff.append(qoff[-1] + qn)
             koff.append(koff[-1] + kn)
-        scale = d ** -0.5
         out = _C.fwd_varlen(q, k, v, idx(qoff), idx(koff), max(q_lengths),
-                            max(k_lengths), scale, True, -1, 0, 0., None, 0., SEED)
+                            max(k_lengths), scale, True, left, 0, 0., None, 0., SEED)
         refs = []
         for i in range(3):
             tensors = [cpu64(x).transpose(0, 1)[None] for x in
                        (q[qoff[i]:qoff[i+1]], k[koff[i]:koff[i+1]], v[koff[i]:koff[i+1]])]
-            ref, _ = attention(*tensors, scale=scale, causal=True)
+            ref, _ = attention(*tensors, scale=scale, causal=True, window=(left, -1))
             refs.append(ref[0].transpose(0, 1))
-        e.tensor(f"d{d}/ragged", out, torch.cat(refs), dtype=q.dtype, **ATTN)
+        e.tensor(f"d{d}/ragged/left{left}/scale{scale}", out, torch.cat(refs), dtype=q.dtype, **ATTN)
 
 
 def paged_reference(q, k, v, tables, lengths, offsets, window):
@@ -252,6 +267,22 @@ def paged(e):
         e.tensor(tag + "/out", out, ref, dtype=q.dtype, **ATTN)
         e.lse(tag + "/lse", lse, rlse)
 
+
+    # Mixed-length Gemma-style requests with a shared prefix block.
+    # Reading a shared cache must never mutate either physical K/V tensor.
+    for d, window in ((256, (31, -1)), (512, (-1, -1))):
+        k, v = rand((5, 32, 2, d)), rand((5, 32, 2, d))
+        q = rand((5, 8, d))
+        tables, lengths, offsets = [[0, 2, 4], [0, 1, 3]], [65, 63], [0, 2, 5]
+        rk, rv = k.cpu().clone(), v.cpu().clone()
+        out, lse = paged_attention(q, k, v, idx(tables), idx(lengths), idx(offsets),
+                                   window_size=window, num_splits=4, return_lse=True)
+        ref, rlse = paged_reference(q, rk, rv, tables, lengths, offsets, window)
+        tag = f"gemma-d{d}/shared-prefix"
+        e.tensor(tag + "/out", out, ref, dtype=q.dtype, **ATTN)
+        e.lse(tag + "/lse", lse, rlse)
+        e.tensor(tag + "/unchanged_k", k, rk, dtype=k.dtype, atol=0., rtol=0.)
+        e.tensor(tag + "/unchanged_v", v, rv, dtype=v.dtype, atol=0., rtol=0.)
 
     # Append across page boundaries using nonsequential physical blocks.
     # The caller owns logical sequence lengths; the primitive must not change them.
