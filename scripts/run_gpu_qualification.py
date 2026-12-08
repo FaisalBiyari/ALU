@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alu_deploy import ROOT, check_target, digest, require, require_isolated_runner
 from run_rocm_ci import checked_checkout, qualification_env
 from qualification_runtime import (private_caches, recoverable_numerical_failure,
-                                   require_idle, run_logged, save_json)
+                                   require_idle, run_qualified_worker, save_json)
 
 CASES = ("dense", "backward", "varlen", "paged", "paged_graph", "bf16_policy",
          "gdn_decode", "gdn_prefill", "gemm", "w4a16", "norm_act")
@@ -179,12 +179,9 @@ def main():
             cache_dir = output / (name + "-cache")
             cache_dir.mkdir(mode=0o700)
             worker = private_caches(env if local is None else local, cache_dir)
-            if a.keep_going:
-                require_idle()
-            status = run_logged(argv, env=worker, log=log, timeout=timeout)
+            status = run_qualified_worker(argv, env=worker, directory=cache_dir,
+                                          log=log, timeout=timeout)
             step["exit_code"] = status
-            if a.keep_going:
-                require_idle()
             if status and a.keep_going and numeric_case and recoverable_numerical_failure(
                     *numeric_case, status):
                 step.update(status="failed", error="finite numerical mismatch; clean group and KFD idle",

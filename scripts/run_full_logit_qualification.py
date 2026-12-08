@@ -19,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alu_deploy import ROOT, check_target, digest, require, require_isolated_runner
 from run_rocm_ci import checked_checkout, qualification_env
 from run_gpu_qualification import worker_environment, MASKS
-from qualification_runtime import private_caches, require_idle, run_logged, save_json
+from qualification_runtime import (private_caches, require_idle, run_qualified_worker,
+                                   save_json, log_evidence)
 from run_serving_matrix import ARMS, CORPUS, SEED, exact_ids, model_fingerprint, read_plan, verify_model
 from model_numerics import POLICY, full_logit_metrics
 
@@ -278,7 +279,8 @@ def controller():
         if a.lds_dtype:
             from lds_host import lds_flag
             argv.append(lds_flag(a.lds_dtype))
-        require(run_logged(argv,env=private_caches(env,pre),log=pre/"preflight.log",timeout=900)==0,
+        require(run_qualified_worker(argv,env=private_caches(env,pre),directory=pre,
+                                     log=pre/"preflight.log",timeout=900)==0,
                 "offline preflight failed")
         require_idle()
         hardware = json.loads((pre/"result.json").read_text())
@@ -328,9 +330,9 @@ def controller():
                 local = private_caches(dict(env,**ARMS[arm],ALU_C16_LOGITS_WORKER="1"),folder)
                 if a.lds_dtype:
                     local.update(ALU_LDS_DTYPE=a.lds_dtype,ALU_CI_ISOLATED_RUNNER="1")
-                require(run_logged([sys.executable,"-I",str(Path(__file__).resolve()),
+                require(run_qualified_worker([sys.executable,"-I",str(Path(__file__).resolve()),
                                     "--internal-worker",str(cfg),str(result)],
-                                   env=local,log=folder/"worker.log",timeout=a.timeout)==0,
+                                   env=local,directory=folder,log=folder/"worker.log",timeout=a.timeout)==0,
                         "offline full-logit worker failed")
                 require_idle()
                 verify_model(model)
@@ -352,6 +354,8 @@ def controller():
                 step.update(status="failed",error=type(exc).__name__+": "+str(exc))
                 raise
             finally:
+                step["worker_log"]=log_evidence(folder/"worker.log",
+                    sealed=step["status"]=="captured")
                 step["elapsed_seconds"]=round(time.monotonic()-begin,3)
                 save_json(summary,report)
         report["comparisons"]={arm:compare_inventory(captured["compat"],value)

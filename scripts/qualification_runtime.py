@@ -63,6 +63,12 @@ def short_ipc(env, directory):
         info["status"] = "retained-on-failure; inspect after verified worker reset"
         raise
     else:
+        # A worker may report nonzero normally so its caller can classify the
+        # original exit code. Retain its scratch exactly as for exceptions.
+        existing = json.loads(record.read_text())
+        if existing.get("worker_exit_code"):
+            info.update(existing, status="retained-on-failure; inspect after verified worker reset")
+            return
         try:
             root.rmdir()
         except FileNotFoundError:
@@ -190,10 +196,18 @@ def run_qualified_worker(argv, *, env, directory, log, timeout):
     require_idle()
     with short_ipc(env, directory) as local:
         try:
-            return run_logged(argv, env=local, log=log, timeout=timeout)
+            status = run_logged(argv, env=local, log=log, timeout=timeout)
         finally:
             # A failure does not waive the idle gate or permit another arm.
             require_idle()
+        if status:
+            # Preserve failed-worker scratch without changing the exit-code
+            # contract (including the native keep-going numeric classifier).
+            marker = Path(directory) / "ipc.json"
+            info = json.loads(marker.read_text())
+            info["worker_exit_code"] = status
+            save_json(marker, info)
+        return status
 
 
 def recoverable_numerical_failure(path, case, device, status):

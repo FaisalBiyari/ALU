@@ -15,7 +15,6 @@ from pathlib import Path
 import re
 import secrets
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -26,7 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alu_deploy import ROOT, check_target, digest, require, require_isolated_runner, serve_command, parser as deploy_parser
 from run_rocm_ci import checked_checkout, qualification_env
 from run_gpu_qualification import worker_environment, MASKS
-from qualification_runtime import private_caches, require_idle, run_logged, save_json, stop_group
+from qualification_runtime import (private_caches, require_idle, run_qualified_worker,
+                                   save_json, stop_group, short_ipc, port_available, log_evidence)
 from model_numerics import POLICY, delta_metrics, logprob_gate, ranked_tail
 
 SEED = 160034
@@ -148,13 +148,6 @@ def model_fingerprint(model):
     # Canonical hash of the exact approved file digest inventory.
     return hashlib.sha256(json.dumps(model["files"], sort_keys=True,
                                     separators=(",", ":")).encode()).hexdigest()
-
-
-def port_available(port):
-    # An exclusive isolated VM is required: this test does not reserve the
-    # port across exec, so a foreign listener is never considered our server.
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", port))
 
 
 def request(port, path, *, key=None, payload=None, timeout=30):
@@ -323,36 +316,40 @@ def launcher_args(cell, model, directory, port):
 def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, request_timeout,
             *, lds_dtype=None):
     directory.mkdir(mode=0o700)
-    local = private_caches(dict(env, **ARMS[arm]), directory)
-    # The native qualification environment pins OMP to 1. Do not carry
-    # that test setting into the tuned managed launcher (default 8).
-    if cell["profile"] == "tuned":
-        local.pop("OMP_NUM_THREADS", None)
-    key = secrets.token_urlsafe(48)
-    key_file = directory / "api-key"
-    with key_file.open("x", encoding="ascii") as stream:
-        stream.write(key + "\n")
-    # Parent umask is 077; explicitly verify the credential's mode.
-    key_file.chmod(0o600)
-    args = launcher_args(cell, model, directory, port)
-    if lds_dtype:
-        from lds_host import lds_flag
-        args.append(lds_flag(lds_dtype))
-        local["ALU_CI_ISOLATED_RUNNER"] = "1"
-    argv = [sys.executable, "-I", str(ROOT / "scripts/alu_deploy.py"), *args]
-    report = {"status": "running", "argv": argv, "route_request": ARMS[arm],
+    result_file = directory / "result.json"
+    report = {"status": "running", "route_request": ARMS[arm],
               "lds_dtype": lds_dtype,
               "requested_model_dtype": cell.get("dtype", "float16"),
               "requested_cache_dtype": "auto" if cell.get("dtype") == "bfloat16" else "float16",
               "startup": "not-ready",
               "requests": {}, "authentication": {}, "route_evidence": "manual-review-required",
               "graph_replay": "manual-review-required" if cell["graphs"] else "not-requested"}
-    parsed = deploy_parser().parse_args(args)
-    # Record the exact managed argv and explicit effective non-secret settings.
-    # The deployment launcher independently verifies installed ABI and executes it.
+    save_json(result_file, report)
+    started = time.monotonic()
+    try:
+        local = private_caches(dict(env, **ARMS[arm]), directory)
+        with short_ipc(local, directory) as local:
+            return _run_arm(cell, model, arm, prompts, local, directory, port,
+                            startup_timeout, request_timeout, lds_dtype, report, started)
+    except BaseException as exc:
+        report["status"] = "failed"
+        report.setdefault("error", type(exc).__name__ + ": " + str(exc))
+        raise
+    finally:
+        report["elapsed_seconds"] = round(time.monotonic() - started, 3)
+        save_json(result_file, report)
+
+
+def _run_arm(cell, model, arm, prompts, local, directory, port,
+             startup_timeout, request_timeout, lds_dtype, report, started):
     result_file = directory / "result.json"
     proc = None
-    started = time.monotonic()
+    key = secrets.token_urlsafe(48)
+    key_file = directory / "api-key"
+    pool = None
+    # Preserve the tuned launcher's original OMP defaults.
+    if cell["profile"] == "tuned":
+        local.pop("OMP_NUM_THREADS", None)
     # SIGALRM is a whole-arm deadline in addition to per-operation timeouts.
     # Requests run on worker threads only for the three-way concurrency test;
     # their sockets have bounded timeouts and the server is killed on failure.
@@ -361,6 +358,19 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
     previous_handler = signal.signal(signal.SIGALRM, deadline_expired)
     signal.alarm(startup_timeout + (len(prompts) + 9) * request_timeout + 60)
     try:
+        # Create the secret only inside the cleanup boundary, owner-only from
+        # the first write. Never place it in argv, JSON or an environment dump.
+        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            stream.write(key + "\n")
+        args = launcher_args(cell, model, directory, port)
+        if lds_dtype:
+            from lds_host import lds_flag
+            args.append(lds_flag(lds_dtype))
+        argv = [sys.executable, "-I", str(ROOT / "scripts/alu_deploy.py"), *args]
+        report["argv"] = argv
+        report["ipc_path"] = local["VLLM_RPC_BASE_PATH"]
+        parsed = deploy_parser().parse_args(args)
         preview_env = dict(local)
         report["managed_argv"] = serve_command(parsed, preview_env)
         report["effective_controls"] = {k: v for k, v in preview_env.items()
@@ -418,8 +428,8 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
                     report["requests"]["concurrent-" + name] = future.result(timeout=request_timeout + 5)
                     save_json(result_file, report)
             finally:
-                # On error, kill the server in the outer finally before
-                # waiting on any outstanding sockets.
+                # Cancel work not yet started. Join outstanding requests only
+                # after stopping this server, so none can reach the next arm.
                 pool.shutdown(wait=False, cancel_futures=True)
             repeat_pairs = (("short", "warm-repeat"), ("short", "concurrent-short"),
                             ("math", "concurrent-math"), ("code", "concurrent-code"))
@@ -438,7 +448,7 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
                 for value in report["self_comparisons"].values()) else "api-regression-passed")
     except BaseException as exc:
         report["status"] = "failed"
-        report["error"] = type(exc).__name__ + ": " + str(exc)
+        report["error"] = (type(exc).__name__ + ": " + str(exc)).replace(key, "[REDACTED]")
         if isinstance(exc, StartupExit):
             report["startup_exit_code"] = exc.code
         raise
@@ -448,15 +458,22 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
         try:
             if proc is not None:
                 stop_group(proc)
-            require_idle()
-            port_available(port)
-            report["teardown"] = "passed"
-        except BaseException:
+                if pool is not None:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                require_idle()
+                port_available(port, timeout=150)
+                report["teardown"] = "passed"
+            else:
+                report["teardown"] = "not-started"
+        except BaseException as exc:
             report["status"] = "failed"
             report["teardown"] = "failed; reset isolated worker"
+            report["teardown_error"] = (type(exc).__name__ + ": " + str(exc)).replace(key, "[REDACTED]")
             raise
         finally:
             key_file.unlink(missing_ok=True)
+            report["server_log"] = log_evidence(directory / "server.log",
+                sealed=report.get("teardown") == "passed")
             report["elapsed_seconds"] = round(time.monotonic() - started, 3)
             save_json(result_file, report)
     return report
@@ -550,7 +567,8 @@ def main():
         if a.lds_dtype:
             from lds_host import lds_flag
             argv.append(lds_flag(a.lds_dtype))
-        require(run_logged(argv, env=local, log=preflight_dir / "preflight.log", timeout=900) == 0,
+        require(run_qualified_worker(argv, env=local, directory=preflight_dir,
+                    log=preflight_dir / "preflight.log", timeout=900) == 0,
                 "serving preflight failed")
         require_idle()
         hardware = json.loads((preflight_dir / "result.json").read_text())
