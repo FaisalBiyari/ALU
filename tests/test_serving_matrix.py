@@ -87,6 +87,29 @@ class ServingMatrixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read(plan)
 
+    def test_single_arm_diagnostic_boundaries(self):
+        plan = copy.deepcopy(self.plan)
+        self.assertIsNone(m.select_single_arm(plan, []))
+        cell = plan["cells"][0]
+        with self.assertRaises(ValueError):
+            m.select_single_arm(plan, ["S01"], "active")
+        plan["models"]["q"]["int4"] = False
+        cell.update(profile="qualification", arms=["compat", "active"])
+        self.assertEqual(m.select_single_arm(plan, ["S01"], "active"), "active")
+        self.assertEqual(m.select_single_arm(plan, ["S01"], "compat"), "compat")
+        for cells in ([], ["S01", "S01"], ["missing"]):
+            with self.assertRaises(ValueError):
+                m.select_single_arm(plan, cells, "active")
+        with self.assertRaises(ValueError):
+            m.select_single_arm(plan, ["S01"], bf16_arm="active")
+        cell["dtype"] = "bfloat16"
+        self.assertEqual(m.select_single_arm(plan, ["S01"], bf16_arm="active"), "active")
+        with self.assertRaises(ValueError):
+            m.select_single_arm(plan, ["S01"], "active", "compat")
+        cell["arms"].append("gemm-disabled")
+        with self.assertRaises(ValueError):
+            m.select_single_arm(plan, ["S01"], "active")
+
     def test_plan_hash_matches_exact_parsed_bytes(self):
         self.read(self.plan)
         self.assertEqual(m.read_plan(self.path, 4, m.digest(self.path)), self.plan)

@@ -526,6 +526,25 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
     return report
 
 
+def select_single_arm(plan, cells, single_arm=None, bf16_arm=None):
+    """Select one independently reset diagnostic, never a matched pass."""
+    require(not (single_arm and bf16_arm), "choose only one single-arm option")
+    arm = single_arm or bf16_arm
+    if arm is None:
+        return None
+    require(arm in ("compat", "active") and len(cells) == 1,
+            "single-arm diagnostic requires exactly one explicit cell")
+    matches = [c for c in plan["cells"] if c["id"] == cells[0]]
+    require(len(matches) == 1, "unknown diagnostic cell")
+    cell = matches[0]
+    require(cell["profile"] == "qualification" and not plan["models"][cell["model"]]["int4"]
+            and cell["arms"] == ["compat", "active"],
+            "single-arm diagnostic requires an unquantized qualification pair")
+    if bf16_arm:
+        require(cell.get("dtype") == "bfloat16", "--bf16-arm requires a BF16 cell")
+    return arm
+
+
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
@@ -548,8 +567,11 @@ def main():
     p.add_argument("--host-wheel-sha256")
     from lds_host import add_lds_options
     add_lds_options(p)
-    p.add_argument("--bf16-arm", choices=("compat", "active"),
-                   help="one BF16 cell/arm only, after independent reset; never a matched pass")
+    single = p.add_mutually_exclusive_group()
+    single.add_argument("--single-arm", choices=("compat", "active"),
+                        help="one unquantized qualification arm after independent reset; never a matched pass")
+    single.add_argument("--bf16-arm", choices=("compat", "active"),
+                        help="one BF16 cell/arm only, after independent reset; never a matched pass")
     a = p.parse_args()
     require_isolated_runner()
     check_target()
@@ -573,10 +595,7 @@ def main():
         from lds_host import validate_lds_cells
         require(a.host_wheel and a.cell, "LDS compatibility requires a verified host wheel and explicit cells")
         validate_lds_cells(a.lds_dtype, [c for c in plan["cells"] if c["id"] in selected], plan["models"])
-    if a.bf16_arm:
-        require(len(a.cell) == 1 and any(c["id"] == a.cell[0] and c.get("dtype") == "bfloat16"
-                                        for c in plan["cells"]),
-                "--bf16-arm requires exactly one explicitly selected BF16 cell")
+    selected_arm = select_single_arm(plan, a.cell, a.single_arm, a.bf16_arm)
     output = a.output_dir.expanduser().resolve()
     require(not output.is_relative_to(ROOT), "outputs must be outside source checkout")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -584,6 +603,7 @@ def main():
     report = {"schema": 1, "commit": commit, "plan_sha256": a.plan_sha256,
               "status": "running", "seed": SEED, "numerical_policy": POLICY,
               "selected_cells": sorted(selected), "selected_bf16_arm": a.bf16_arm,
+              "selected_single_arm": selected_arm,
               "lds_dtype": a.lds_dtype,
               "host_wheel_sha256": a.host_wheel_sha256,
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
@@ -678,7 +698,7 @@ def main():
             arms = {}
             for arm in cell["arms"]:
                 step = cell_report["arms"][arm]
-                if a.bf16_arm and arm != a.bf16_arm:
+                if selected_arm and arm != selected_arm:
                     step["reason"] = "single-arm diagnostic; independently reset before counterpart"
                     continue
                 step.update(status="running", evidence=f"{cell['id']}/{arm}/result.json")
@@ -723,9 +743,9 @@ def main():
                     raise
                 finally:
                     save_json(result_file, report)
-            if a.bf16_arm:
+            if selected_arm:
                 cell_report["status"] = ("single-arm-api-passed; matched-not-tested"
-                    if cell_report["arms"][a.bf16_arm]["status"] == "api-regression-passed"
+                    if cell_report["arms"][selected_arm]["status"] == "api-regression-passed"
                     else "failed")
                 save_json(result_file, report)
                 continue
@@ -743,10 +763,11 @@ def main():
                 else "api-regression-passed")
             save_json(result_file, report)
         checked_checkout(commit)
-        if a.bf16_arm:
+        if selected_arm:
             require(report["cells"][a.cell[0]]["status"] == "single-arm-api-passed; matched-not-tested",
-                    "single BF16 arm did not pass")
-            report["status"] = "single-bf16-arm-api-passed; matched-and-dtype-review-required"
+                    "single diagnostic arm did not pass")
+            report["status"] = ("single-bf16-arm-api-passed; matched-and-dtype-review-required"
+                                if a.bf16_arm else "single-arm-api-passed; matched-not-tested")
         else:
             require(all(report["cells"][name]["status"] == "api-regression-passed" for name in selected),
                     "selected matrix contains failed, blocked or untested cells")
