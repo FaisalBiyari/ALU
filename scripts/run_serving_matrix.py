@@ -351,11 +351,11 @@ def launcher_args(cell, model, directory, port):
 
 
 def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, request_timeout,
-            *, lds_dtype=None):
+            *, lds_dtype=None, rocm_host_compat=False):
     directory.mkdir(mode=0o700)
     result_file = directory / "result.json"
     report = {"status": "running", "route_request": ARMS[arm],
-              "lds_dtype": lds_dtype,
+              "lds_dtype": lds_dtype, "rocm_host_compat": rocm_host_compat,
               "requested_model_dtype": cell.get("dtype", "float16"),
               "requested_cache_dtype": "auto" if cell.get("dtype") == "bfloat16" else "float16",
               "startup": "not-ready",
@@ -368,7 +368,8 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
         outcome = {}
         with short_ipc(local, directory, outcome=outcome) as local:
             result = _run_arm(cell, model, arm, prompts, local, directory, port,
-                              startup_timeout, request_timeout, lds_dtype, report, started)
+                              startup_timeout, request_timeout, lds_dtype, report, started,
+                              rocm_host_compat=rocm_host_compat)
             if result["status"] != "api-regression-passed":
                 outcome["qualification_failed"] = True
             return result
@@ -382,7 +383,7 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
 
 
 def _run_arm(cell, model, arm, prompts, local, directory, port,
-             startup_timeout, request_timeout, lds_dtype, report, started):
+             startup_timeout, request_timeout, lds_dtype, report, started, *, rocm_host_compat=False):
     result_file = directory / "result.json"
     proc = None
     key = secrets.token_urlsafe(48)
@@ -410,6 +411,8 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
         if lds_dtype:
             from lds_host import lds_flag
             args.append(lds_flag(lds_dtype))
+        if rocm_host_compat:
+            args.append("--rocm-host-compat")
         argv = [sys.executable, "-I", str(ROOT / "scripts/alu_deploy.py"), *args]
         report["argv"] = argv
         report["ipc_path"] = local["VLLM_RPC_BASE_PATH"]
@@ -488,7 +491,10 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
                 from lds_host import route_evidence
                 report["lds_launch_policy_evidence"] = route_evidence(
                     directory / "server.log", lds_dtype, tp=cell["tp"],
-                    heads=cell.get("lds_head_sizes"))
+                    heads=cell.get("lds_head_sizes"), invariant=strict)
+                if strict:
+                    from rocm_host import invariant_gemm_evidence
+                    report["invariant_gemm_evidence"] = invariant_gemm_evidence(directory / "server.log", cell["tp"])
             report["status"] = ("failed" if any(value["gate"]["status"] != "passed"
                 for value in report["self_comparisons"].values()) else "api-regression-passed")
     except BaseException as exc:
@@ -567,6 +573,8 @@ def main():
     p.add_argument("--host-wheel-sha256")
     from lds_host import add_lds_options
     add_lds_options(p)
+    p.add_argument("--rocm-host-compat", action="store_true",
+                   help="verify the guard-only host wheel; no LDS tiling")
     single = p.add_mutually_exclusive_group()
     single.add_argument("--single-arm", choices=("compat", "active"),
                         help="one unquantized qualification arm after independent reset; never a matched pass")
@@ -591,6 +599,10 @@ def main():
     require(bool(a.host_wheel) == bool(a.host_wheel_sha256), "provide host wheel and SHA-256 together")
     if a.host_wheel:
         require(re.fullmatch(r"[0-9a-f]{64}", a.host_wheel_sha256), "trusted host SHA-256 required")
+    if a.rocm_host_compat:
+        require(not a.lds_dtype and a.host_wheel and a.cell
+                and all(c["profile"] == "qualification" for c in plan["cells"] if c["id"] in selected),
+                "guard-only host requires verified wheel and explicit qualification cells")
     if a.lds_dtype:
         from lds_host import validate_lds_cells
         require(a.host_wheel and a.cell, "LDS compatibility requires a verified host wheel and explicit cells")
@@ -604,7 +616,7 @@ def main():
               "status": "running", "seed": SEED, "numerical_policy": POLICY,
               "selected_cells": sorted(selected), "selected_bf16_arm": a.bf16_arm,
               "selected_single_arm": selected_arm,
-              "lds_dtype": a.lds_dtype,
+              "lds_dtype": a.lds_dtype, "rocm_host_compat": a.rocm_host_compat,
               "host_wheel_sha256": a.host_wheel_sha256,
               "gpu_masks": {k: env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides": {k: v for k, v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
@@ -634,6 +646,8 @@ def main():
         if a.lds_dtype:
             from lds_host import lds_flag
             argv.append(lds_flag(a.lds_dtype))
+        if a.rocm_host_compat:
+            argv.append("--rocm-host-compat")
         require(run_qualified_worker(argv, env=local, directory=preflight_dir,
                     log=preflight_dir / "preflight.log", timeout=900) == 0,
                 "serving preflight failed")
@@ -649,6 +663,12 @@ def main():
                     and report["verified_host"]["wheel_sha256"] == a.host_wheel_sha256
                     and report["verified_host"].get("import_origin_verified") is True,
                     "missing or mismatched LDS host evidence")
+        if a.rocm_host_compat:
+            from rocm_host import GUARD_VARIANT
+            require(report["verified_host"] and report["verified_host"]["variant"] == GUARD_VARIANT
+                    and report["verified_host"]["wheel_sha256"] == a.host_wheel_sha256
+                    and report["verified_host"].get("import_origin_verified") is True,
+                    "missing verified guard-only host evidence")
         save_json(result_file, report)
         # Tokenize in isolated SDK-prepared children after preflight.
         # Use generated directory names, not model labels or user paths.
@@ -711,7 +731,7 @@ def main():
                     verify_model(model)
                     outcome = run_arm(cell, model, arm, prompts, env, cell_dir / arm,
                                       a.port, a.startup_timeout, a.request_timeout,
-                                      lds_dtype=a.lds_dtype)
+                                      lds_dtype=a.lds_dtype, rocm_host_compat=a.rocm_host_compat)
                     arms[arm] = outcome["requests"]
                     verify_model(model)
                     step["status"] = outcome["status"]
@@ -720,6 +740,8 @@ def main():
                     step["ipc"] = f"{cell['id']}/{arm}/ipc.json"
                     if a.lds_dtype:
                         step["lds_launch_policy_evidence"] = outcome["lds_launch_policy_evidence"]
+                        if arm in ("invariant-compat", "invariant-active"):
+                            step["invariant_gemm_evidence"] = outcome["invariant_gemm_evidence"]
                 except BaseException as exc:
                     step.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
                     cell_report["status"] = "failed"

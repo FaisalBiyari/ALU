@@ -221,6 +221,7 @@ def controller():
     p.add_argument("--host-wheel-sha256")
     from lds_host import add_lds_options
     add_lds_options(p)
+    p.add_argument("--rocm-host-compat", action="store_true")
     p.add_argument("--allow-hsa-override",action="store_true")
     p.add_argument("--output-dir",type=Path,required=True)
     p.add_argument("--timeout",type=int,default=1800)
@@ -242,6 +243,8 @@ def controller():
     require(bool(a.host_wheel)==bool(a.host_wheel_sha256),"provide host wheel and SHA-256 together")
     if a.host_wheel:
         require(re.fullmatch(r"[0-9a-f]{64}",a.host_wheel_sha256),"trusted host SHA-256 required")
+    if a.rocm_host_compat:
+        require(a.host_wheel and not a.lds_dtype, "guard-only host requires its approved wheel")
     if a.lds_dtype:
         from lds_host import validate_lds_cells
         require(a.host_wheel, "LDS compatibility requires verified host wheel")
@@ -257,7 +260,8 @@ def controller():
     env = worker_environment(prepared_env,allow_override=a.allow_hsa_override)
     report = {"schema":1,"commit":commit,"plan_sha256":a.plan_sha256,
               "cell":cell,"model_fingerprint":model_fingerprint(model),"policy":POLICY,
-              "lds_dtype":a.lds_dtype,"host_wheel_sha256":a.host_wheel_sha256,
+              "lds_dtype":a.lds_dtype,"rocm_host_compat":a.rocm_host_compat,
+              "host_wheel_sha256":a.host_wheel_sha256,
               "wheels":{"engine":a.engine_sha256,"addon":a.addon_sha256},
               "gpu_masks":{k:env[k] for k in sorted(MASKS) if k in env},
               "hsa_overrides":{k:v for k,v in env.items() if k.startswith("HSA_OVERRIDE_GFX_VERSION")},
@@ -281,6 +285,8 @@ def controller():
         if a.lds_dtype:
             from lds_host import lds_flag
             argv.append(lds_flag(a.lds_dtype))
+        if a.rocm_host_compat:
+            argv.append("--rocm-host-compat")
         require(run_qualified_worker(argv,env=private_caches(env,pre),directory=pre,
                                      log=pre/"preflight.log",timeout=900)==0,
                 "offline preflight failed")
@@ -298,6 +304,12 @@ def controller():
                     and report["verified_host"]["wheel_sha256"]==a.host_wheel_sha256
                     and report["verified_host"].get("import_origin_verified") is True,
                     "missing or mismatched LDS host evidence")
+        if a.rocm_host_compat:
+            from rocm_host import GUARD_VARIANT
+            require(report["verified_host"] and report["verified_host"]["variant"] == GUARD_VARIANT
+                    and report["verified_host"]["wheel_sha256"] == a.host_wheel_sha256
+                    and report["verified_host"].get("import_origin_verified") is True,
+                    "missing verified guard-only host evidence")
         save_json(summary,report)
         root = verify_model(model)
         require(bool(a.prompt_file)==bool(a.prompt_sha256),"provide both prompt file and digest")
@@ -343,7 +355,11 @@ def controller():
                     from lds_host import route_evidence
                     step["lds_launch_policy_evidence"] = route_evidence(
                         folder / "worker.log", a.lds_dtype, tp=cell["tp"],
-                        heads=cell.get("lds_head_sizes"))
+                        heads=cell.get("lds_head_sizes"),
+                        invariant=arm in ("invariant-compat","invariant-active"))
+                    if arm in ("invariant-compat","invariant-active"):
+                        from rocm_host import invariant_gemm_evidence
+                        step["invariant_gemm_evidence"] = invariant_gemm_evidence(folder/"worker.log",cell["tp"])
                 requests = validate_capture(json.loads(result.read_text()),arm,prompts,report["model_fingerprint"])
                 captured[arm]=requests
                 strict = arm in ("invariant-active","invariant-compat")

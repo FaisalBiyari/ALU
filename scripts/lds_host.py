@@ -122,8 +122,9 @@ def validate_lds_cells(dtype, cells, models):
                 and cell["profile"] == "qualification"
                 and not models[cell["model"]]["int4"]
                 and (cell["arms"] == ["compat", "active"]
-                     or (dtype == "float16" and not cell["graphs"]
+                     or (dtype == "float16"
                          and cell["arms"] == ["compat", "active", "invariant-compat", "invariant-active"]
+                         and cell.get("graphs") is False
                          and cell.get("lds_head_sizes") == [128])),
                 "LDS qualification requires matching dtype, unquantized profile and matched arms; "
                 "invariant LDS requires eager FP16 D128 and both invariant arms")

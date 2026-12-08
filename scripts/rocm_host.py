@@ -157,6 +157,12 @@ def verify_installed(with_lds, *, expected_version=None, imports=False):
     lds.require(isinstance(dist.version, str) and lds.HOST_VERSION.fullmatch(dist.version)
                 and (expected_version is None or expected_version == dist.version),
                 "host distribution version mismatch")
+    if imports:
+        host = import_module("vllm")
+        package = Path(dist.locate_file("vllm/__init__.py"))
+        lds.require(getattr(host, "__version__", None) == dist.version
+                    and Path(host.__file__).resolve() == package.resolve(),
+                    "imported vLLM identity differs from distribution")
     result = {}
     for name in modules(with_lds):
         path = Path(dist.locate_file(name))
