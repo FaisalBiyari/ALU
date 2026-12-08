@@ -96,8 +96,8 @@ def main():
         host = {"wheel_sha256": a.host_wheel_sha256, "host_version": host_version,
                 "verified_files": verify_package_bytes(a.host_wheel, "vllm")}
         if a.lds_dtype or a.rocm_host_compat:
-            from rocm_host import verify_wheel, verify_installed
-            host.update(verify_wheel(a.host_wheel, bool(a.lds_dtype)))
+            from rocm_host import verify_wheel as verify_host_wheel, verify_installed
+            host.update(verify_host_wheel(a.host_wheel, bool(a.lds_dtype)))
             host["lds_dtype"] = a.lds_dtype
             installed_host = verify_installed(bool(a.lds_dtype), expected_version=host_version)
             require(installed_host["modules"] == host["modules"],
