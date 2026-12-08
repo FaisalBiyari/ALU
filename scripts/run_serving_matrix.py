@@ -645,7 +645,9 @@ def main():
         if a.lds_dtype:
             from lds_host import VARIANT
             require(report["verified_host"] and report["verified_host"]["variant"] == VARIANT
-                    and report["verified_host"]["lds_dtype"] == a.lds_dtype,
+                    and report["verified_host"]["lds_dtype"] == a.lds_dtype
+                    and report["verified_host"]["wheel_sha256"] == a.host_wheel_sha256
+                    and report["verified_host"].get("import_origin_verified") is True,
                     "missing or mismatched LDS host evidence")
         save_json(result_file, report)
         # Tokenize in isolated SDK-prepared children after preflight.

@@ -265,6 +265,22 @@ package version is unchanged. The previous BF16-only LDS host build is
 not accepted by the revised verification policy. No LDS host wheel is
 published by ALU.
 
+### Correction 16.8 integrity update
+
+The pinned upstream module is exactly 57487 bytes, SHA-256
+`4f376e7a028866d3bff3c28839d0f9ea2e09257d1bfb2e0e666e2fd623bc2ff7`.
+The Git blob, byte count and SHA-256 must all match. CPU CI downloads
+only this public pinned source file and verifies the exact reversible
+patch and Python compilation; it does not build vLLM. The revised host
+variant is `c16.8-lds-v3`. Rebuild it; older LDS variants and privately
+patched wheels do not establish this identity. Qualification requires
+an approved wheel SHA-256, matching filename/metadata, installed package
+bytes and RECORD, and an isolated SDK-prepared import-origin receipt.
+The normal 0.34.0 local version label remains supported, including
+`0.34.0+g62d4bc3c7.rocm100`. The exact prior version failure must still
+be reproduced from its traceback rather than weakening that contract.
+The native D256 source change also requires a fresh engine build.
+
 
 ## Correction 16.7: native qualification receipts
 

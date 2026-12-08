@@ -492,8 +492,8 @@ For the BF16 compatibility check use S05/S06 and --lds-bf16 instead.
 Both flags select the matching host TRITON_ATTN route; no implicit cast.
 Both arms use the same verified LDS host variant. Neither arm is an
 unmodified stock reference. The runner verifies installed host package
-bytes and requires a matching dtype/device/head-width/mode/tile/stage
-launch marker. Inspect every rank and actual dtype/cache/backend, graph
+bytes and requires a matching dtype/rank/device/head-width/mode/tile/stage
+launch marker on every TP rank. The C16.8 host build is required. Inspect every rank and actual dtype/cache/backend, graph
 replay and compiled LDS bytes. A marker is not measured LDS consumption.
 Use the original unmodified host in a separate baseline with --host-wheel
 and --host-wheel-sha256 and neither LDS flag. Preserve failed logs, reset
@@ -513,6 +513,33 @@ compiled LDS, numerical gates and dtype-specific decode speed. Do not
 loosen thresholds. Measure performance relative to each same-dtype
 baseline; BF16 compatibility is not a claim of native BF16 performance.
 
+
+## Correction 16.8: Gemma-specific matrix and resource evidence
+
+Use `tests/gemma_serving_matrix.example.json` as a template, replacing
+all placeholder paths and hashes with the complete sealed local model
+inventory. The six cells cover text-only Gemma 4 31B FP16 TP2/TP4 eager
+and graph, plus BF16 TP4 eager and graph. TP2 is a capacity/compatibility
+test, not a promise that the model fits. With an LDS flag, the declared
+`lds_head_sizes` requires D256 and D512 markers on each rank. No LDS flag
+means that this field is not an assertion that the host LDS path ran.
+A marker proves selection of a launch configuration, not successful
+kernel execution, graph replay or compiler-allocated LDS.
+
+Run the unmodified-host baseline and native FP16 separately from the
+LDS host wheel. If a compat arm cannot start, record its full traceback,
+reset the process group and run the same sealed cell independently with
+`--single-arm active` (or `--single-arm compat` for the reference).
+This is allowed only for one selected unquantized qualification cell;
+its result is not a matched comparison. The existing BF16-only option
+remains supported. For an LDS comparison, run both matched arms with
+`--lds-fp16` or `--lds-bf16` and the verified v3 host wheel. Record actual
+prefill/decode routes, compiled LDS, graph replay and all numerical
+receipts. Use both W6800X/Infinity Fabric and V620/PCIe hosts in the final
+physical campaign. Keep FP16 primary and BF16 secondary. A compatibility
+veto in QuickReduce's prepare vote is already recoverable on consensus;
+obtain the full failing Gemma traceback before attributing that message
+to a particular operation. Do not weaken collective or numeric gates.
 
 ## Correction 16.7: reliable isolated qualification
 

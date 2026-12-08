@@ -161,9 +161,23 @@ require reported gfx1030 with 64 KiB per-block shared memory,
 unquantized KV, D128/256/512, BLOCK_M=16, GQA<=16, no tensor descriptors
 or quantized output, no batch invariance and explicit isolated startup
 opt-in. Master disable wins. Compatibility-only can be the matched
-host reference. Force does not waive the gate. Normal FP16 production
-and native attention remain unchanged when the option is absent.
+host reference. Force does not waive the gate. Normal FP16 production selection remains unchanged when the option is absent.
+Correction 16.8 reduces the generic native D256 query tile to 32 (see below).
 Smaller tiles may reduce compiled LDS but do not establish actual
 resource usage. The exact F06 failing kernel is not yet identified.
 If it differs from unified_attention, this policy does not repair it.
 C16.5 native BF16 boundaries are unchanged.
+
+## Correction 16.8: native D256 resource headroom
+
+The generic native D256 forward kernel now uses BR=32, BC=32 rather
+than BR=64, BC=32. Its explicit G=1 LDS allocation falls from 64 KiB
+to 48 KiB (16 KiB nominal headroom). The compiler may allocate additional
+LDS. Only a fresh native build and measured code-object/launch resources
+can establish the actual footprint. The specialized phase80 path and
+D512 native implementation are unchanged. This source-level resource
+change is not a claim that the reported 66560-byte failure came from
+this exact kernel. Preserve FP16 routing and numerical limits; new
+unit-scale D256/D512 dense, ragged and shared-prefix paged cases compare
+against the independent FP64 reference, including immutable KV checks.
+Gemma concurrent numerical discrepancies remain open under C16.10.

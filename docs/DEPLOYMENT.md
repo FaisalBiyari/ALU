@@ -100,8 +100,13 @@ host wheel supports --lds-fp16 with --dtype float16 and --lds-bf16 with
 --dtype bfloat16. These are mutually exclusive, local qualification-only
 options; see BUILD.md and GPU_QUALIFICATION.md. Both explicitly select
 host TRITON_ATTN rather than native ALU attention, cap eligible KV tiles
-at 16, and use one pipeline stage. Neither changes dtype. Without either
-option, existing tuned and qualification command defaults remain unchanged.
+at 16, and use one pipeline stage. Neither changes dtype. C16.8 explicitly
+disables the native attention backend, host Triton first-config tuning
+and host custom all-reduce for either LDS flag, including eager mode.
+QuickReduce's own existing qualification and consensus gates are unchanged.
+Without either option, existing tuned and qualification command defaults
+remain unchanged; generic native D256 uses the revised smaller query tile.
+Use the freshly built `c16.8-lds-v3` host wheel (BUILD.md).
 
 
 ## Correction 16.7: isolated deployment entry point
