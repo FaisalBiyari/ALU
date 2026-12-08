@@ -114,9 +114,12 @@ class QualificationRunnerTests(unittest.TestCase):
                     runner.validate_evidence(self.report, "dense", 0)
 
     def test_qr_receipts_require_rank_routes_and_actual_inventory(self):
+        unit = 2.0 ** -11
         data = {"schema": 1, "status": "passed", "world": 2, "seed": 160034,
+                "rounding_unit": unit, "forward_error_gamma": unit/(1-unit),
                 "rank_receipts": [{"rank": rank, "visible_ordinal": 1-rank,
-                    "route": "experimental-peer", "peer_probe_rounds": 4,
+                    "pci_identity": f"0000:0{rank+1}:00.0",
+                    "route": "experimental-peer", "peer_probe_rounds": 4, "graph_probe_rounds": 4,
                     "exact_cases": 24, "fractional_cases": 6, "graph_checks": 10,
                     "disable_rejected": True, "mixed_policy_rejected": True,
                     "default_route": "rejected"} for rank in range(2)],
@@ -128,6 +131,7 @@ class QualificationRunnerTests(unittest.TestCase):
         self.write(data)
         self.assertEqual(runner.validate_qr_evidence(self.report, 2, True, True, True)["ranks"], 2)
         for key, invalid in (("peer_probe_rounds", 0), ("route", "host-clique"),
+                             ("graph_probe_rounds", 0), ("pci_identity", "0000:02:00.0"),
                              ("graph_checks", 0), ("visible_ordinal", 0),
                              ("mixed_policy_rejected", False)):
             item = data["rank_receipts"][0]

@@ -116,14 +116,21 @@ def validate_qr_evidence(path, tp, reverse, graph, peer):
         require(item.get("rank") == rank
                 and item.get("visible_ordinal") == (tp-1-rank if reverse else rank)
                 and item.get("route") == ("experimental-peer" if peer else "host-clique")
+                and isinstance(item.get("pci_identity"), str) and bool(item["pci_identity"])
                 and item.get("peer_probe_rounds") == (4 if peer else 0)
+                and item.get("graph_probe_rounds") == (4 if peer and graph else 0)
                 and item.get("exact_cases") == 24 and item.get("fractional_cases") == 6
                 and item.get("graph_checks") == (10 if graph else 0)
                 and item.get("disable_rejected") is True and item.get("mixed_policy_rejected") is True
                 and (item.get("default_route") in ("host-clique", "rejected") if peer
                      else item.get("default_route") is None),
                 "unexpected QuickReduce rank route or incomplete test inventory")
+    require(len({item["pci_identity"] for item in ranks}) == tp, "duplicate physical GPU receipts")
     require(len({item["default_route"] for item in ranks}) == 1, "default route disagreement")
+    unit = 2.0 ** -11
+    require(data.get("rounding_unit") == unit
+            and data.get("forward_error_gamma") == (tp-1)*unit/(1-(tp-1)*unit),
+            "unexpected FP16 reference error bound policy")
     fractional = data.get("fractional")
     require(isinstance(fractional, list) and [x.get("elements") for x in fractional]
             == [8, 8200, 16384, 16392, 65544, 163840], "missing fractional evidence")
@@ -335,7 +342,7 @@ def main():
                                         ALU_QR_REPORT=str(evidence), VLLM_BATCH_INVARIANT="0"),
                              validator=lambda: validate_qr_evidence(evidence, tp, reverse == "1",
                                                                    graph == "1", a.qr_peer_link),
-                             timeout=300)
+                             timeout=a.case_timeout)
         require(all(step["status"] == "passed" for step in report["steps"].values()),
                 "one or more planned qualification steps failed or did not run")
         checked_checkout(commit)

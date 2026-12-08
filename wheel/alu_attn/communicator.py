@@ -56,6 +56,7 @@ class AluCommunicator(_HostCudaCommunicator):
             group=self.cpu_group, device=self.device,
             force_gfx1030=force, gfx1030_so_path=path,
             require_eager_config=True,
+            allow_peer_link=unique_name.split(":")[0] == "tp",
         )
         qr = self._alu_qr_comm
         if not qr.disabled:

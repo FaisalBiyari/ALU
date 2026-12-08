@@ -30,7 +30,7 @@ _LIFECYCLE_ABI = 4
 _NATIVE_API = (
     "init_custom_qr", "qr_destroy", "qr_get_handle", "qr_open_handles",
     "qr_all_reduce", "qr_max_size", "qr_device_identity", "qr_2shot_threshold",
-    "qr_quiesce", "qr_close_peers", "qr_peer_access", "qr_peer_probe",
+    "qr_quiesce", "qr_close_peers", "qr_peer_access", "qr_peer_probe", "qr_diag",
 )
 
 
@@ -93,12 +93,14 @@ class QuickAllReduce:
     """
 
     def __init__(self, group, device=None, *, force_gfx1030=False,
-                 gfx1030_so_path=None, require_eager_config=False):
+                 gfx1030_so_path=None, require_eager_config=False, allow_peer_link=True):
         self.disabled = True
         self._gfx1030_experimental = False
         self._native = None
         self._ipc_ptr = 0
         self._poisoned = False
+        self._peer_mode = False
+        self._peer_probe_rounds = 0
         self._submission_lock = RLock()
         self.group = group
         self.rank = dist.get_rank(group=group)
@@ -157,7 +159,7 @@ class QuickAllReduce:
         try:
             members = phase(self._gather, self.world, "prepare", prepare)
             def peer_policy():
-                requested = env_set("ALU_QR_ALLOW_PCIE")
+                requested = allow_peer_link and env_set("ALU_QR_ALLOW_PCIE")
                 if requested and os.environ.get("ALU_CI_ISOLATED_RUNNER") != "1":
                     raise RuntimeError("experimental peer-link QuickReduce requires isolated qualification")
                 return requested
@@ -201,7 +203,15 @@ class QuickAllReduce:
         self._native.bind_peers(self._ipc_ptr, handles)
 
     def _probe(self, round_no):
-        return self._native.module.qr_peer_probe(self._ipc_ptr, round_no)
+        passed = self._native.module.qr_peer_probe(self._ipc_ptr, round_no)
+        if passed is True:
+            self._peer_probe_rounds = round_no
+        elif passed is False:
+            logger.warning("QuickReduce peer probe round %d rejected; diagnostic bits=%s",
+                           round_no, self._native.module.qr_diag(self._ipc_ptr)[0])
+        else:
+            raise RuntimeError("malformed native peer probe result")
+        return passed
 
     def _quiesce(self):
         if self._ipc_ptr:

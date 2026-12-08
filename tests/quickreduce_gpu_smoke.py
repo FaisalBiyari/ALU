@@ -11,8 +11,8 @@ import torch.distributed as dist
 
 
 def main():
-    if os.getenv("ALU_TEST_QR_GPU") != "1":
-        raise SystemExit("Set ALU_TEST_QR_GPU=1 on an isolated qualified GPU group")
+    if os.getenv("ALU_TEST_QR_GPU") != "1" or os.getenv("ALU_CI_ISOLATED_RUNNER") != "1":
+        raise SystemExit("Reserve an isolated qualified GPU group and set ALU_TEST_QR_GPU=1 and ALU_CI_ISOLATED_RUNNER=1")
     if not torch.version.hip:
         raise RuntimeError("ROCm PyTorch required")
     from alu_attn.quickreduce.quick_all_reduce import QuickAllReduce
@@ -49,8 +49,10 @@ def main():
     qr = new_qr()
     if qr.disabled:
         raise RuntimeError("QuickReduce unexpectedly disabled; inspect startup votes")
-    if qr._peer_mode is not expected_peer:
-        raise RuntimeError("unexpected selected QuickReduce topology route")
+    if qr._peer_mode is not expected_peer or qr._peer_probe_rounds != (4 if expected_peer else 0):
+        raise RuntimeError("unexpected selected QuickReduce topology route or probe count")
+    peer_probe_rounds = qr._peer_probe_rounds
+    pci_identity = qr._native.module.qr_device_identity(ordinal)
     # RCCL is a separate device group; do not use it as a rank-local fallback.
     rccl = dist.new_group(backend="nccl", timeout=timedelta(seconds=90))
     exact_cases = 0
@@ -154,6 +156,7 @@ def main():
     assert not qr.should_quick_allreduce(torch.empty(163848, device=device, dtype=torch.float16))
     qr.close()
     graph_checks = 0
+    graph_probe_rounds = 0
 
     # Serialized graph qualification is separate from the default eager
     # smoke. A fresh group binds to its capture stream on the first launch.
@@ -163,8 +166,10 @@ def main():
         stream = torch.cuda.Stream(device=device)
         stream.wait_stream(torch.cuda.current_stream(device))
         graph_qr = new_qr()
-        if graph_qr.disabled or graph_qr._peer_mode is not expected_peer:
-            raise RuntimeError("serialized graph QuickReduce route mismatch")
+        if (graph_qr.disabled or graph_qr._peer_mode is not expected_peer
+                or graph_qr._peer_probe_rounds != (4 if expected_peer else 0)):
+            raise RuntimeError("serialized graph QuickReduce route or probe mismatch")
+        graph_probe_rounds = graph_qr._peer_probe_rounds
         # Keep two shapes on the same capture stream, across the native
         # threshold. Inputs/outputs and graph remain alive through replay.
         sizes = (8192, 32768)
@@ -242,7 +247,7 @@ def main():
             os.environ[policy] = "0"
             default = new_qr()
             expected_default = all(host_votes)
-            if default.disabled == expected_default:
+            if default.disabled == expected_default or default._peer_mode:
                 raise AssertionError("default route differs from host predicate")
             default_route = "host-clique" if expected_default else "rejected"
             default.close()
@@ -254,9 +259,9 @@ def main():
 
     dist.destroy_process_group(rccl)
     rank_receipts = phase(gather, world, "final smoke receipt", lambda: {
-        "rank": rank, "visible_ordinal": ordinal,
+        "rank": rank, "visible_ordinal": ordinal, "pci_identity": pci_identity,
         "route": "experimental-peer" if expected_peer else "host-clique",
-        "peer_probe_rounds": 4 if expected_peer else 0,
+        "peer_probe_rounds": peer_probe_rounds, "graph_probe_rounds": graph_probe_rounds,
         "exact_cases": exact_cases, "fractional_cases": len(fractional),
         "graph_checks": graph_checks, "disable_rejected": True,
         "mixed_policy_rejected": True, "default_route": default_route,
