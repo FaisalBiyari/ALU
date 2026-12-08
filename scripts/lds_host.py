@@ -15,7 +15,9 @@ MODULE = "vllm/v1/attention/ops/triton_unified_attention.py"
 SOURCE_BLOB = "3cb96878b1246bdc94b9d8b2ed79b95804f83f4a"
 SOURCE_SHA256 = "4f376e7a028866d3bff3c28839d0f9ea2e09257d1bfb2e0e666e2fd623bc2ff7"
 SOURCE_SIZE = 57487
-VARIANT = "c16.8-lds-v3"
+VARIANT = "c16.9-lds-v4"
+ATTN_GUARD_OLD = "        and current_platform.is_device_capability_family(100)\n"
+ATTN_GUARD_NEW = "        and current_platform.is_cuda()\n" + ATTN_GUARD_OLD
 HOST_VERSION = re.compile(r"0\.34\.0(?:\+[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?")
 FLAG = "ALU_LDS_DTYPE"
 FLAGS = {"bfloat16": "--lds-bf16", "float16": "--lds-fp16"}
@@ -41,7 +43,11 @@ _ALU_LDS_MASTER_OFF = _alu_lds_os.environ.get("ALU_DISABLE", "").strip().lower()
 def _alu_lds_tiles(q, k, v, out, *, head_size, block_m, gqa,
                         kv_quant_mode, use_td, output_scale, prefill_tile,
                         decode_tile):
-    if not _ALU_LDS_REQUESTED or _ALU_LDS_MASTER_OFF or is_batch_invariant:
+    if not _ALU_LDS_REQUESTED or _ALU_LDS_MASTER_OFF:
+        return None
+    # The initial invariant scope is FP16 D128, matching the Mistral
+    # failure. No batch-dependent tuning, no BF16 or split-K substitution.
+    if is_batch_invariant and (_ALU_LDS_DTYPE != "float16" or head_size != 128):
         return None
     dtype = torch.bfloat16 if _ALU_LDS_DTYPE == "bfloat16" else torch.float16
     if (not torch.version.hip or not current_platform.is_rocm()
@@ -56,6 +62,8 @@ def _alu_lds_tiles(q, k, v, out, *, head_size, block_m, gqa,
     lds = getattr(props, "shared_memory_per_block", None)
     if arch != "gfx1030" or lds != 65536:
         return None
+    if is_batch_invariant:
+        return 16, 16, 1
     # Preserve host mathematics, BLOCK_M/Q and split-K
     # segment count. Both launch and reducer must use the same decode tile.
     return min(prefill_tile, 16), min(decode_tile, 16), 1
@@ -71,18 +79,23 @@ LAUNCH = '''    # ALU C16.5.1: after all host tuning and before launch/grid sele
     )
     if _alu_lds is not None:
         TILE_SIZE_PREFILL, TILE_SIZE_DECODE, launch_num_stages = _alu_lds
+        if is_batch_invariant:
+            if use_3d:
+                raise RuntimeError("LDS invariant attention requires the host 2D path")
+            launch_num_warps = 4
         # Use process scope, not the host logger's local-first-rank default.
         # A device ordinal alone is ambiguous under per-rank visibility masks.
         rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
         logger.info_once(
             f"ALU_LDS_ROUTE dtype={_ALU_LDS_DTYPE} rank={rank} device={q.device} D={head_size} "
             f"mode={'3d' if use_3d else '2d'} "
-            f"tile={TILE_SIZE_DECODE if use_3d else TILE_SIZE_PREFILL} stages=1",
+            f"tile={TILE_SIZE_DECODE if use_3d else TILE_SIZE_PREFILL} stages=1 "
+            f"invariant={int(is_batch_invariant)}",
             scope="process",
         )
 
 '''
-ROUTE = re.compile(r"ALU_LDS_ROUTE dtype=(bfloat16|float16) rank=(\d+) device=(cuda:\d+) D=(128|256|512) mode=(2d|3d) tile=(\d+) stages=1\b")
+ROUTE = re.compile(r"ALU_LDS_ROUTE dtype=(bfloat16|float16) rank=(\d+) device=(cuda:\d+) D=(128|256|512) mode=(2d|3d) tile=(\d+) stages=1 invariant=([01])\b")
 
 
 def require(ok, message):
@@ -108,8 +121,12 @@ def validate_lds_cells(dtype, cells, models):
         require(cell.get("dtype", "float16") == dtype
                 and cell["profile"] == "qualification"
                 and not models[cell["model"]]["int4"]
-                and cell["arms"] == ["compat", "active"],
-                "LDS qualification requires matching dtype, unquantized profile and matched compat/active arms")
+                and (cell["arms"] == ["compat", "active"]
+                     or (dtype == "float16" and not cell["graphs"]
+                         and cell["arms"] == ["compat", "active", "invariant-compat", "invariant-active"]
+                         and cell.get("lds_head_sizes") == [128])),
+                "LDS qualification requires matching dtype, unquantized profile and matched arms; "
+                "invariant LDS requires eager FP16 D128 and both invariant arms")
 
 
 def sha_bytes(raw):
@@ -128,9 +145,26 @@ def verify_preimage(raw):
             "unreviewed LDS host source: size, SHA-256 or Git blob differs")
 
 
-def patch_source(raw):
+def guard_attention(raw):
     verify_preimage(raw)
     source = raw.decode("utf-8")
+    require(source.count(ATTN_GUARD_OLD) == 1 and ATTN_GUARD_NEW not in source,
+            "host CUDA large-head guard anchor changed")
+    guarded = source.replace(ATTN_GUARD_OLD, ATTN_GUARD_NEW, 1)
+    compile(guarded, MODULE, "exec")
+    return guarded.encode("utf-8")
+
+
+def original_guarded_attention(raw):
+    source = raw.decode("utf-8")
+    require(source.count(ATTN_GUARD_NEW) == 1, "missing exact CUDA large-head guard")
+    original = source.replace(ATTN_GUARD_NEW, ATTN_GUARD_OLD, 1).encode("utf-8")
+    require(guard_attention(original) == raw, "guarded attention source mismatch")
+    return original
+
+
+def patch_source(raw):
+    source = guard_attention(raw).decode("utf-8")
     require(source.count(FUNCTION) == 1 and source.count(GRID) == 1
             and MARKER not in source, "host launch anchors changed")
     tree = ast.parse(source)
@@ -156,7 +190,8 @@ def original_source(raw):
     source = raw.decode("utf-8")
     require(source.count(HELPER) == 1 and source.count(LAUNCH) == 1,
             "expected exact LDS host inserts")
-    original = source.replace(HELPER, "", 1).replace(LAUNCH, "", 1).encode("utf-8")
+    guarded = source.replace(HELPER, "", 1).replace(LAUNCH, "", 1).encode("utf-8")
+    original = original_guarded_attention(guarded)
     require(patch_source(original) == raw, "LDS host source mismatch")
     return original
 
@@ -257,7 +292,7 @@ def validate_lds_head_sizes(heads):
             "LDS head sizes must be a nonempty distinct subset of 128, 256, 512")
 
 
-def route_evidence(log, dtype, *, tp=1, heads=None):
+def route_evidence(log, dtype, *, tp=1, heads=None, invariant=False):
     require(dtype in FLAGS, "invalid LDS evidence precision")
     require(type(tp) is int and tp in (1, 2, 4, 8), "invalid LDS evidence TP")
     if heads is not None:
@@ -268,7 +303,11 @@ def route_evidence(log, dtype, *, tp=1, heads=None):
             matches = ROUTE.findall(line)
             if MARKER in line:
                 require(bool(matches), "malformed or old LDS launch evidence")
-            for observed, rank, device, head, mode, tile in matches:
+            for observed, rank, device, head, mode, tile, inv in matches:
+                require(inv == str(int(invariant)), "LDS invariance evidence differs from request")
+                if invariant:
+                    require(dtype == "float16" and head == "128" and mode == "2d" and tile == "16",
+                            "unexpected invariant attention configuration")
                 require(observed == dtype, "LDS launch precision differs from request")
                 require(0 <= int(rank) < tp, "unexpected LDS worker rank")
                 require(int(tile) in (1, 2, 4, 8, 16), "unexpected LDS tile")
@@ -280,5 +319,5 @@ def route_evidence(log, dtype, *, tp=1, heads=None):
         if heads is not None:
             require(set(heads) <= seen, f"missing LDS head-size evidence for rank {rank}: {sorted(set(heads)-seen)}")
     return [{"dtype": dtype, "rank": rank, "device": device, "head_size": head,
-             "mode": mode, "tile": tile, "stages": 1}
+             "mode": mode, "tile": tile, "stages": 1, "invariant": invariant}
             for rank, device, head, mode, tile in sorted(rows)]
