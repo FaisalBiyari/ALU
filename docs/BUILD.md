@@ -272,7 +272,7 @@ The pinned upstream module is exactly 57487 bytes, SHA-256
 The Git blob, byte count and SHA-256 must all match. CPU CI downloads
 only this public pinned source file and verifies the exact reversible
 patch and Python compilation; it does not build vLLM. The revised host
-variant is `c16.8-lds-v3`. Rebuild it; older LDS variants and privately
+variant is `c16.9-lds-v4`. Rebuild it; older LDS variants and privately
 patched wheels do not establish this identity. Qualification requires
 an approved wheel SHA-256, matching filename/metadata, installed package
 bytes and RECORD, and an isolated SDK-prepared import-origin receipt.
@@ -307,3 +307,39 @@ prints a private /tmp evidence directory; for durable evidence use an
 explicit directory outside the checkout. It is not deleted by the runner.
 Use the individual step log paths for detailed diagnostics. CPU CI remains
 independent of ROCm.
+
+
+## Correction 16.9: separately verified host compatibility builds
+
+The pinned vLLM 0.34.0 ROCm platform reports gfx1030 as numeric
+capability (10,3). CUDA-family predicates can confuse this with SM100.
+The upstream kernel warmup invokes a CUDA-only BF16x3 router warmup
+without an is_cuda() check, before even inspecting eligible layers.
+The compatibility build adds an explicit CUDA guard at that call site
+and before its import, and guards the adjacent CUDA-only ll_bf16 and
+CuTeDSL warmups. The D256 large-head attention tuning is also guarded
+by is_cuda(). No global platform predicate, installed-file patch,
+CUDA dependency shim or blanket JIT warmup disable is used.
+
+Build the guard-only host in a dedicated prepared build venv:
+
+```bash
+"$BUILD_VENV/bin/python" -I scripts/build_vllm_host.py \
+  --source "$VLLM_SOURCE" --commit 62d4bc3c7e33b1b6c906e233e6af2d3506c482ca \
+  --gpu-arch gfx1030 --rocm-host-compat \
+  --output-dir "$NEW_PRIVATE_GUARD_HOST_WHEEL_DIR"
+```
+
+This produces variant `c16.9-rocm-compat-v1` and
+`vllm-rocm-host-build.json`. The original no-option host build is
+unchanged; retain that wheel independently. Guard-only modifies only
+the pinned warmup and attention modules. It does not contain LDS tiling
+or invariant GEMM changes. Either existing LDS build flag produces
+`c16.9-lds-v4`, with the same guards plus the explicitly gated
+LDS policies. Do not combine the guard-only option with an LDS option.
+All source edits are checked against exact preimage byte counts,
+Git blobs and SHA-256s and reversed/compiled in CPU CI. Wheel and
+installed-module checks verify the complete changed-module inventory,
+distribution identity, RECORD and isolated import origins. No new
+host wheel is distributed or installed automatically. Separate
+environments and verified digests are required for each variant.

@@ -599,3 +599,50 @@ authenticated arm reuse, and preserve evidence of a controlled failed
 startup. Test both W6800X and V620 independently. These harness changes
 do not qualify the LDS build, fix Qwen/Gemma model-level numerics, or
 change QuickReduce topology policy.
+
+
+## Correction 16.9: F06/F11 targeted dual-host acceptance
+
+Retain three distinct host environments with hash-verified wheels:
+unmodified pinned host, guard-only host and LDS v4 host. In the clean
+guard-only host environment repeat S09g2 with
+`--cell S09g2 --rocm-host-compat --host-wheel "$GUARD_HOST_WHEEL"
+--host-wheel-sha256 "$GUARD_HOST_SHA256"` alongside the usual runner
+arguments. Preserve the original unmodified-host failure separately.
+Verify the master-disabled arm still sets ALU_DISABLE=1 and ALU_FORCE=1,
+selects stock ROCm platform/communicator, registers no ALU acceleration,
+does not import CUDA-only CUTLASS router modules, and captures/replays
+graphs with finite correct results. Both matching arms and all declared
+controls must finish, including the final master-disabled arm. Do not
+claim that the guard-only host is byte-identical stock. No disabling
+graph capture or all JIT warmup to pass F06.
+
+For F11, recover the original complete traceback and compiler kernel name.
+The pinned plan's S07e now declares D128 evidence. Use
+`--cell S07e --lds-fp16 --host-wheel "$LDS_HOST_WHEEL"
+--host-wheel-sha256 "$LDS_HOST_SHA256"` in the separate LDS host v4
+environment. The four arms are ordinary compat/active and invariant
+compat/active; compare only the latter two with each other for strict
+invariance. Both invariant arms must demonstrate VLLM_BATCH_INVARIANT=1,
+no native ALU acceleration, 2D fixed attention tile 16 and fixed FP16 mm
+on every rank. Per-rank markers are mandatory, but are not resource
+measurements or proof of actual batched execution. In ordinary arms,
+invariant markers must not occur. Keep the normal and invariant
+comparison results separate; no cross-mode bitwise expectation.
+
+In addition to the serving battery, use direct host kernel probes
+with fixed seeded inputs and independent FP64 reference: D128 causal
+paged attention across single/batched/reordered/ragged requests,
+different sequence lengths and block boundaries; persistent FP16 mm
+and bmm including M=1/2/7/31/32/33/65, N/K tile boundaries, bias,
+noncontiguous inputs and real model projection shapes. Compare the
+same logical rows exactly across batch shapes/order, including signed
+zeros and finite checks, and record independent reference errors.
+Collect actual compiled LDS and kernel identity (including any
+remaining FP32/BF16 or other invariant kernels); verify actual batched
+scheduling and no hidden non-invariant fallback. If another kernel
+still exceeds LDS, preserve its traceback and block acceptance rather
+than masking the error. Once C16.10 memory-safe capture is available,
+repeat the full-logit invariant pair with matching explicit arms and
+the same host digest. Physical exactness and F06 graph evidence are
+required separately on UbuntuAI-01 W6800X and UbuntuAI-03 V620.

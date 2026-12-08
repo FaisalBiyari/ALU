@@ -159,8 +159,8 @@ mask and cache layout are unchanged. --lds-fp16 requires FP16 Q/K/V/out;
 --lds-bf16 requires BF16 Q/K/V/out. Neither changes precision. Both
 require reported gfx1030 with 64 KiB per-block shared memory,
 unquantized KV, D128/256/512, BLOCK_M=16, GQA<=16, no tensor descriptors
-or quantized output, no batch invariance and explicit isolated startup
-opt-in. Master disable wins. Compatibility-only can be the matched
+or quantized output, ordinary non-invariant mode and explicit isolated
+startup opt-in (see the separate C16.9 invariant scope below). Master disable wins. Compatibility-only can be the matched
 host reference. Force does not waive the gate. Normal FP16 production selection remains unchanged when the option is absent.
 Correction 16.8 reduces the generic native D256 query tile to 32 (see below).
 Smaller tiles may reduce compiled LDS but do not establish actual
@@ -181,3 +181,28 @@ this exact kernel. Preserve FP16 routing and numerical limits; new
 unit-scale D256/D512 dense, ragged and shared-prefix paged cases compare
 against the independent FP64 reference, including immutable KV checks.
 Gemma concurrent numerical discrepancies remain open under C16.10.
+
+
+## Correction 16.9: invariant resource policy
+
+C16.6-F11 records 81920 bytes required versus 65536 bytes available
+during Mistral invariant initialization. It does not identify the exact
+kernel. The new LDS host variant supplies two targeted fixed-resource
+candidates rather than disabling invariance:
+- D128 FP16 unquantized attention: fixed KV tile 16, BLOCK_M=16,
+  unchanged BLOCK_Q, 4 warps, one stage and host 2D execution.
+- FP16 persistent mm and bmm: fixed M/N/K tiles 32/64/32, 4 warps,
+  one stage; preserve output dtype, bias handling and ordered K loop.
+  Do not use token-count-tuned matmul buckets for the selected path.
+
+Both apply only to explicit isolated FP16 LDS qualification on reported
+gfx1030 with 65536 bytes per-block shared memory. Master disable
+wins. Nonmatching operations remain on the host's existing path; neither
+candidate silently casts dtype or substitutes ordinary non-invariant
+execution. No claim is made for BF16/FP32 invariant GEMM, quantized
+KV, other attention widths, graphs, TP beyond physically tested scope,
+or arbitrary models. The tile sizes are source-level choices and require
+compiler resource and exactness evidence. Changes to tile shape can
+change reduction rounding versus the original host; exact same-history
+comparisons within and across the two invariant arms remain mandatory.
+Do not relax the existing strict gate.

@@ -139,6 +139,14 @@ inherited LDS requests and accepts only explicit --lds-fp16 or
 --lds-bf16 with matching --dtype, isolated local unquantized
 qualification, loopback and fresh caches. It selects host TRITON_ATTN,
 not ALU's native attention, and disables first-config tuning for these
-runs. Master disable and host batch invariance veto LDS activation.
+runs. Master disable always vetoes LDS activation. Host batch invariance
+vetoes ordinary LDS tuning; Correction 16.9 permits only an explicit
+isolated eager FP16 D128 invariant attention policy and fixed invariant
+FP16 mm/bmm configuration on the new LDS host. All automatic native ALU
+acceleration remains disabled in host batch-invariant mode.
 Compatibility-only is permitted as the matched host reference.
 Normal FP16 production defaults are unchanged.
+
+The guard-only host source fix is independent of ALU environment switches.
+It is not an ALU acceleration route and does not require ALU_FORCE.
+Do not classify a guard-only or LDS wheel as unmodified stock vLLM.

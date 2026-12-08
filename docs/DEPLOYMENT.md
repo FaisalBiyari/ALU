@@ -106,7 +106,7 @@ and host custom all-reduce for either LDS flag, including eager mode.
 QuickReduce's own existing qualification and consensus gates are unchanged.
 Without either option, existing tuned and qualification command defaults
 remain unchanged; generic native D256 uses the revised smaller query tile.
-Use the freshly built `c16.8-lds-v3` host wheel (BUILD.md).
+Use the freshly built `c16.9-lds-v4` host wheel (BUILD.md).
 
 
 ## Correction 16.7: isolated deployment entry point
@@ -119,3 +119,22 @@ CPU regression exercises actual --help subprocesses from a foreign CWD.
 Physical --check-only and clean installation remain required qualification
 checks. The existing FP16 tuned/qualification serving arguments, LDS flag
 names and security boundaries are unchanged.
+
+
+## Correction 16.9: host fallback
+
+The guard-only compatibility build is selected explicitly for
+qualification with `--rocm-host-compat`. This verifies the installed
+guard-only host in an isolated SDK-prepared process; it does not
+activate ALU, change the chosen attention backend, disable JIT globally
+or change dtype. Master disable still wins over every ALU force flag.
+Use the standard unmodified host separately for stock reference.
+The same host guards are included in the new LDS build.
+
+The existing `--lds-fp16` flag may now be combined with
+`VLLM_BATCH_INVARIANT=1` in isolated local unquantized eager
+qualification. It requests fixed invariant host tiles, not native
+ALU acceleration. The initial attention scope is D128; the host
+still owns invariance and uses the 2D path. BF16, graphs and tuned
+invariant LDS combinations are refused. This is not a production
+invariance guarantee. Existing non-invariant FP16 defaults are unchanged.
