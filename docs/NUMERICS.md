@@ -232,3 +232,16 @@ synchronized diagnostic captures are separate evidence scopes.
 A first failed state or ablation is a localization lead, not proof
 of the responsible operation. No native arithmetic or tuned serving
 policy is changed by these diagnostics.
+
+## Correction 16.11: QuickReduce peer-link precision
+
+The experimental peer-link path retains the native v5 FP16 arithmetic,
+rank ordering, payload boundary and two-shot threshold. Its startup
+probe checks actual uncached mapped memory visibility and ordering using
+integer patterns; it is not a floating-point correctness test.
+The separate native smoke compares exact small integer sums and RCCL,
+then seeded fractional inputs against ordered half-rounded CPU addition
+and a predeclared FP64 forward-error bound, independently for QR and RCCL.
+See GPU_QUALIFICATION.md. No claim is made for subnormal/overflow inputs,
+arbitrary PCIe links, concurrent graph use or model-level equivalence.
+The existing full-logit, state and invariant numerical gates are unchanged.

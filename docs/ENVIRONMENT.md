@@ -60,6 +60,7 @@ libraries, invent devices, or waive tensor/ABI/topology requirements.
 | --- | --- | --- |
 | ALU_GDN_DECODE_NONFUSED | on | Prefer base GDN v4/nonfused route; off selects legacy route if its existing constraints allow |
 | ALU_QR_SERIALIZED_GRAPH | off | Explicit operator promise of strictly serialized native QuickReduce graph replay; group agreement required |
+| ALU_QR_ALLOW_PCIE | off | Experimental fenced peer-link QuickReduce on local TP2/TP4; requires isolated-runner marker, unanimous opt-in, directional HIP peer access and real IPC probes; not automatic PCIe activation |
 | ALU_W4A16_APPEND | off | Keep stock kernel priority when registering ALU W4A16 |
 | ALU_QWEN3827_RESOLVE | off | Re-evaluate cached add-on capabilities for diagnostics; not recommended in timed runs |
 | ALU_DISPATCH_DEBUG | off | Emit attention route diagnostics |
@@ -71,7 +72,11 @@ libraries, invent devices, or waive tensor/ABI/topology requirements.
 | ALU_W4A16_PREF_FP16 | on | Enable eligible FP16-dequantized prefill path |
 | ALU_W4A16_PREF_V2 | off | Enable eligible alternate W4A16 prefill path |
 
-These switches do not enable a disabled parent component. The GDN route flag controls the shared engine/add-on GDN decoder. The build-only ALU_WARNINGS_AS_ERRORS retains its strict 0/1
+These switches do not enable a disabled parent component. ALU_QR_ALLOW_PCIE
+requires ALU_CI_ISOLATED_RUNNER=1 on the reserved worker and does not waive
+precision, topology, probe, graph or force/disable policy. The experimental
+route is separate from the default host-clique path; no production launch
+profile enables it automatically. The GDN route flag controls the shared engine/add-on GDN decoder. The build-only ALU_WARNINGS_AS_ERRORS retains its strict 0/1
 compiler policy.
 
 ## Numeric, path and format controls

@@ -80,10 +80,14 @@ its results. Raw imports and external native callers can bypass Python policy.
 
 ## QuickReduce
 
-QuickReduce uses the bundled vLLM 0.34 library, local TP2/TP4, FP16 only,
-with a 327680-byte boundary. Development lifecycle ABI 3 requires unanimous
+QuickReduce uses ALU's bundled native module, local TP2/TP4, FP16 only,
+with a 327680-byte boundary. Development lifecycle ABI 4 requires unanimous
 CPU-group preparation and IPC bind votes, selected physical GPU identities,
-a connected peer clique, and matching two-shot thresholds and execution policy. A rank-local
+a connected peer clique, and matching two-shot thresholds, graph and topology
+policy. The default host predicate is unchanged. Isolated experimental peer-link
+qualification uses explicit ALU_QR_ALLOW_PCIE=1, HIP directional access by
+visible BDF and actual GPU IPC visibility/ordering probes before activation.
+PCIe copies alone do not qualify this route. A rank-local
 disable or missing binary rejects the entire ALU QuickReduce group. The
 native kernel requires aligned contiguous storage; rank-local views are
 normalized after a collective-invariant payload decision. BF16 and TP8

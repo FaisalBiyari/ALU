@@ -31,11 +31,11 @@ To be added later.
 - Linux x86_64, **Python 3.12**
 - ROCm-enabled PyTorch. Automatic activation requires all visible devices to report `gfx1030`; explicit `HSA_OVERRIDE_GFX_VERSION=10.3.0` or `ALU_FORCE` supports operator-qualified compatible GPUs. See [hardware compatibility and controls](docs/HARDWARE.md). VRAM requirements depend on model, context and TP.
 - vLLM **0.34.0** + its PyTorch ROCm stack (build: release asset `vLLM-0.34.0-Build.sh`)
-- Multi-GPU TP: compatible ranks with uniform ALU configuration; QuickReduce additionally requires a supported local group size and a directly connected peer clique.
+- Multi-GPU TP: compatible ranks with uniform ALU configuration; QuickReduce additionally requires local TP2/TP4, FP16, and a host-qualified peer clique by default. Correction 16.11 adds an isolated, explicitly experimental peer-link/PCIe candidate, not automatic PCIe support. See [QuickReduce](docs/QUICKREDUCE.md).
 
 ## Deployment (development)
 
-A clean native build and installed ABI checks passed on a four-GPU Radeon Pro W6800X (gfx1030) test stack; see the [qualification record](docs/BUILD.md#qualification-record-2026-12-05). Full numerical, performance and independent-installation qualification remains pending. Use the matching development wheels, the
+A clean native build and installed ABI checks passed on an earlier four-GPU Radeon Pro W6800X (gfx1030) revision; see the [qualification record](docs/BUILD.md#qualification-record-2026-12-05). Correction 16.11 changes the QuickReduce native ABI and requires a fresh build and physical requalification. Full numerical, performance and independent-installation qualification remains pending. Use the matching development wheels, the
 verified local installer and the secure serving launchers described in
 [deployment and tuned serving](docs/DEPLOYMENT.md). Begin with the
 qualification profile; the versioned FP16 and GPTQ-INT4 launchers default to

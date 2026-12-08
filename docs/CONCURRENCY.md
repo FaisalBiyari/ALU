@@ -93,8 +93,11 @@ and numerical equivalence, remains required. See GPU_QUALIFICATION.md.
 
 ## QuickReduce
 
-Lifecycle ABI 3 requires all ranks to agree on execution policy in addition
-to the ABI, topology, capacity and threshold checks. By default vLLM native
+Lifecycle ABI 4 requires all ranks to agree on execution and topology policy
+in addition to the ABI, device identity, capacity and threshold checks.
+The experimental peer-link route requires four startup probe rounds after
+IPC bind and before production stream binding or graph capture. These probes
+use disjoint scratch and do not establish concurrent replay safety. By default vLLM native
 QuickReduce requires an explicitly eager model configuration. It binds its
 IPC communicator to the first submitting stream; subsequent different-stream
 submissions or capture are rejected, not silently rerouted mid-collective.

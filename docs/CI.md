@@ -79,9 +79,12 @@ ALU_CI_ISOLATED_RUNNER=1 "$VENV/bin/python" -I scripts/run_rocm_ci.py \
   --commit "$REVIEWED_COMMIT" --output-dir /path/to/new-private-output --qr-tp 0
 ```
 
-Use --qr-tp 2 or --qr-tp 4 for the optional QuickReduce smoke (both normal
-and reversed rank/device ordering). Run separately for each supported
-topology; default 0 explicitly records that QR was not requested. The
+Use --qr-tp 2 or --qr-tp 4 for the optional default host-clique QuickReduce
+smoke (both normal and reversed rank/device ordering). Run separately for each
+supported topology; default 0 explicitly records that QR was not requested.
+For the new experimental PCIe/peer-link path, first build/install with
+--qr-tp 0, then run scripts/run_gpu_qualification.py with --qr-peer-link and
+approved host wheel digest as documented in GPU_QUALIFICATION.md. The
 runner rebuilds all ten engine extensions from source-only staging, builds
 the matching add-on, checks wheel contracts and SHA-256, installs into the
 fresh venv, verifies installed entry points and ABI markers, and runs the

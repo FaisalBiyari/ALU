@@ -85,7 +85,7 @@ exactly the specified negative-infinity LSE mask, not arbitrary nonfinites.
 | w4a16 | Raw zero-point codes 0–15, offsets 0/1, shuffled nibble order, M=1/3/32/33/65/512, different splits, dequantized prefill, independent graph pools |
 | norm_act | Gemma +1 RMSNorm, epsilon variation, fused residual and SwiGLU |
 | hardware-policy | Real hardware eligibility and explicit disable precedence, without launching incompatible native code |
-| QR | Exact FP16 sums across cutoff/boundary payloads, rank order, unaligned and strided inputs, BF16/oversize rejection and consensus disable; optional ordered capture/replay |
+| QR | Exact FP16 sums and RCCL parity across cutoff/boundary payloads, fractional FP64/ordered FP16 reference, rank order, unaligned and strided inputs, BF16/oversize rejection, disable and mixed peer-policy consensus; optional ordered capture/replay; explicit experimental peer-link IPC probes |
 
 The tolerances are predeclared in tests/gpu_correctness.py, not adjusted after
 seeing a failure. A finite reference and output are mandatory, including
@@ -810,3 +810,92 @@ eager state qualification, not a complete model-state, CUDA graph,
 concurrent serving, or performance proof. The pinned host API and
 GPU hooks still require physical validation. Retain the c16.4-v1
 thresholds unchanged, including exact invariant comparisons.
+
+## Correction 16.11: dual-host QuickReduce topology qualification
+
+This source revision introduces lifecycle ABI 4. Rebuild the engine and
+matching add-on in separate prepared isolated environments; do not use
+the previous ABI 3 wheels or replace the historical published release.
+Use the clean build workflow with `--qr-tp 0` first so the default host
+predicate does not prevent obtaining a verified build on the PCIe host.
+Record the actual reviewed commit, wheel SHA-256s, host wheel SHA-256,
+ROCm/PyTorch versions, native module identities, visible PCI identities,
+actual peer topology and mask. Verify the exact prepared host wheel
+before comparing observations. A host digest alone does not identify
+the physical interconnect; retain independent topology evidence.
+
+On the W6800X/XGMI host first repeat the default host-clique tests with
+no peer-link opt-in. On the V620/PCIe host use the experimental route
+only, via the explicit controller option, not a persistent environment
+change. Repeat on a fenced XGMI control if useful. The controller clears
+inherited ALU settings, supplies the explicit route to the worker and
+requires approved host wheel identity and digest for peer-link testing.
+
+```bash
+# Use the matching venv, exact reviewed commit and independently trusted
+# wheel paths/digests from the clean build and approved host build.
+ALU_CI_ISOLATED_RUNNER=1 \
+"$VENV/bin/python" -I scripts/run_gpu_qualification.py \
+  --commit "$APPROVED_COMMIT" \
+  --engine "$ENGINE_WHEEL" --engine-sha256 "$ENGINE_SHA256" \
+  --addon "$ADDON_WHEEL" --addon-sha256 "$ADDON_SHA256" \
+  --host-wheel "$HOST_WHEEL" --host-wheel-sha256 "$HOST_SHA256" \
+  --expected-gpus 4 --qr-tp 2 --qr-tp 4 \
+  --output-dir "$NEW_PRIVATE_OUTPUT"
+```
+
+Add `--qr-peer-link` to the command for the experimental run; do not
+supply it to the default control. Use a fresh output directory. Test
+both normal and reversed rank/device mapping, and reserve separate
+approved masks for additional TP2 cliques if required. Once eager is
+accepted on a topology, repeat independently with `--qr-serialized-graph`.
+No concurrent replay is implied. The QR worker uses the same bounded
+case timeout as other native workers. On a timeout, device error,
+uncertain IPC cleanup or failed test, retain the evidence and reset the
+disposable worker before another run; do not automatically retry with
+a weakened check or kill unrelated processes.
+
+The smoke tests use the actual native peer-mode flag and successful probe
+rounds, unique selected PCI identities, 24 exact integer FP16/RCCL cases,
+six fractional seeded CPU-reference and RCCL cases, two reduction modes,
+changing tile counts and parity, boundary payloads, unaligned/strided
+inputs, one-rank disable and mixed policy rejection. The fractional
+vectors are exactly representable FP16 values on a binary grid with
+bounded magnitude. For QR require exact ordered half-rounded additions,
+and for each output from QR and RCCL independently enforce the FP64
+forward-error bound gamma_(world-1) times the sum of absolute inputs,
+where u=2^-11 and gamma_k=k*u/(1-k*u). This allows different legitimate
+RCCL reduction trees; do not demand bit equality for general fractional
+inputs or infer FP32 accumulation from it. The controlled exact integer
+cases do require equality with RCCL. No existing model-level thresholds
+are changed.
+
+The controller requires complete per-rank route, probe, GPU identity
+and test-count receipts, finite numerical metrics and positive bounded
+latency observations. The optional graph run verifies ten exact shape/
+replay outputs and independent probe evidence for its fresh communicator.
+Experimental smoke also tests no-opt-in behavior against the original
+host predicate: record rejected or host-clique without claiming a bypass.
+If actual V620 topology is rejected by HIP or the mapped visibility
+probe, keep QuickReduce off and preserve the precise blocker. Never
+override the blocker merely because raw peer-copy tests pass.
+
+Save the private qualification JSON, QR step JSON and logs, build/ABI
+receipts and physical topology evidence. The per-size timing samples
+(32 calls after warmup, every rank, QR and RCCL) are smoke observations,
+not a performance gate, production threshold tuner or evidence that
+the new route is faster. Record any slowdown and defer tuning to
+Correction 17 after correctness.
+
+Further physical acceptance requires actual GPU-originated peer access
+and compiler/system-scope ordering inspection, disposable IPC failure
+injection (including partial import and lost rank), sustained changing
+payloads and replay, verified wrong-device/restricted-visibility rejection,
+and a real isolated vLLM FP16/GPTQ TP2/TP4 serving comparison with the
+same host/model/settings, including explicit QR-disabled controls and
+actual route review. The standalone smoke alone does not prove model
+logits, real vLLM teardown order or performance. The existing sealed
+serving/full-logit matrix scrubs inherited ALU overrides; do not assume
+it has opted into the new path. Add reviewed explicit matched QR route
+controls before claiming model-level PCIe qualification. Keep all raw
+evidence private. No automatic production enablement or publication.
