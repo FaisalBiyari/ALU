@@ -331,7 +331,10 @@ def load_receipt(path, sha256):
             "invalid capture receipt")
     context=receipt["context"]
     require(context["policy"]==POLICY and receipt["arm"] in context["cell"]["arms"]
-            and context["host_wheel_sha256"] is not None, "capture receipt policy or provenance differs")
+            and isinstance(context["host_wheel_sha256"],str)
+            and re.fullmatch(r"[0-9a-f]{64}",context["host_wheel_sha256"])
+            and context["verified_host"]["wheel_sha256"]==context["host_wheel_sha256"]
+            and type(context["observe_schedule"]) is bool, "capture receipt policy or provenance differs")
     required={"result.json","release.json","worker.log","ipc.json"}
     require(set(receipt["files"])==required,"incomplete capture receipt file inventory")
     for name, sha in receipt["files"].items():
@@ -402,7 +405,7 @@ def compare_receipts(reference,reference_sha,active,active_sha):
             "arms":[r["arm"],a["arm"]],"pair":comparisons,"self_comparisons":self_results,
             "state":state,"actual_schedule":{"reference":r_schedule,"active":a_schedule},
             "targeted_token_diagnostics":targeted_metrics(rr,ar,r["context"].get("targets",{})),
-            "scope":"one sealed eager pair; actual scheduled histories, selected GDN states if requested; no graph or performance qualification"}
+            "scope":"one sealed eager pair; schedule/state evidence only if separately instrumented; no graph or performance qualification"}
 
 
 def compare_only(argv):

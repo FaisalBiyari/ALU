@@ -37,6 +37,20 @@ class ModelNumericsTests(unittest.TestCase):
         b[-2], b[-1] = 19.1, 19.0
         self.assertIn("argmax divergence", full_logit_metrics(a,b)["reasons"])
 
+    def test_tail_diagnostics_do_not_replace_max_gate(self):
+        a=[0.]*10000
+        b=a.copy()
+        b[51]=8.05
+        metrics=delta_metrics(a,b)
+        self.assertEqual(metrics["p99_9_abs"],0.)
+        self.assertEqual(metrics["above_4"],1)
+        self.assertEqual(logprob_gate(metrics,delta_metrics(a,a),[])["status"],"failed")
+        row=full_logit_metrics([3.,2.,1.],[3.,2.,-4.])
+        self.assertEqual(row["top_gap_reference"],1.)
+        self.assertEqual(row["worst_normalized_token_deltas"][0]["token_id"],2)
+        self.assertEqual(row["status"],"failed")
+        self.assertEqual(full_logit_metrics([-0.,1.],[0.,1.],strict=True)["status"],"failed")
+
     def test_reject_nonfinite_and_incomplete_vectors(self):
         for b in ([], [1.], [float("nan"),2.], [float("inf"),2.], [True,2.]):
             with self.subTest(b=b), self.assertRaises(ValueError):

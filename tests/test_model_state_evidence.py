@@ -72,6 +72,7 @@ class StateEvidenceTests(unittest.TestCase):
         self.assertEqual(state_metrics([1.],[1.00001],"recurrent")["status"],"passed")
         self.assertEqual(state_metrics([1.],[1.00001],"recurrent",exact=True)["status"],"failed")
         self.assertEqual(state_metrics([1.],[1.5],"recurrent")["status"],"failed")
+        self.assertEqual(state_metrics([-0.],[0.],"recurrent",exact=True)["status"],"failed")
         with self.assertRaises(ValueError):
             state_metrics([1.],[float("nan")],"convolution")
 
