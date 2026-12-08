@@ -15,7 +15,7 @@ MODULE = "vllm/v1/attention/ops/triton_unified_attention.py"
 SOURCE_BLOB = "3cb96878b1246bdc94b9d8b2ed79b95804f83f4a"
 SOURCE_SHA256 = "4f376e7a028866d3bff3c28839d0f9ea2e09257d1bfb2e0e666e2fd623bc2ff7"
 SOURCE_SIZE = 57487
-VARIANT = "c16.5.1-lds-v2"
+VARIANT = "c16.8-lds-v3"
 HOST_VERSION = re.compile(r"0\.34\.0(?:\+[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?")
 FLAG = "ALU_LDS_DTYPE"
 FLAGS = {"bfloat16": "--lds-bf16", "float16": "--lds-fp16"}
@@ -71,14 +71,18 @@ LAUNCH = '''    # ALU C16.5.1: after all host tuning and before launch/grid sele
     )
     if _alu_lds is not None:
         TILE_SIZE_PREFILL, TILE_SIZE_DECODE, launch_num_stages = _alu_lds
+        # Use process scope, not the host logger's local-first-rank default.
+        # A device ordinal alone is ambiguous under per-rank visibility masks.
+        rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
         logger.info_once(
-            f"ALU_LDS_ROUTE dtype={_ALU_LDS_DTYPE} device={q.device} D={head_size} "
+            f"ALU_LDS_ROUTE dtype={_ALU_LDS_DTYPE} rank={rank} device={q.device} D={head_size} "
             f"mode={'3d' if use_3d else '2d'} "
-            f"tile={TILE_SIZE_DECODE if use_3d else TILE_SIZE_PREFILL} stages=1"
+            f"tile={TILE_SIZE_DECODE if use_3d else TILE_SIZE_PREFILL} stages=1",
+            scope="process",
         )
 
 '''
-ROUTE = re.compile(r"ALU_LDS_ROUTE dtype=(bfloat16|float16) device=(cuda:\d+) D=(128|256|512) mode=(2d|3d) tile=(\d+) stages=1\b")
+ROUTE = re.compile(r"ALU_LDS_ROUTE dtype=(bfloat16|float16) rank=(\d+) device=(cuda:\d+) D=(128|256|512) mode=(2d|3d) tile=(\d+) stages=1\b")
 
 
 def require(ok, message):
@@ -245,15 +249,35 @@ def verify_imported_candidate(*, expected_version=None):
     return result
 
 
-def route_evidence(log, dtype):
+def validate_lds_head_sizes(heads):
+    require(isinstance(heads, list) and bool(heads)
+            and all(type(head) is int and head in (128, 256, 512) for head in heads)
+            and len(set(heads)) == len(heads),
+            "LDS head sizes must be a nonempty distinct subset of 128, 256, 512")
+
+
+def route_evidence(log, dtype, *, tp=1, heads=None):
     require(dtype in FLAGS, "invalid LDS evidence precision")
+    require(type(tp) is int and tp in (1, 2, 4, 8), "invalid LDS evidence TP")
+    if heads is not None:
+        validate_lds_head_sizes(heads)
     rows = set()
-    with Path(log).open(encoding="utf-8",errors="replace") as stream:
+    with Path(log).open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
-            for observed, device, head, mode, tile in ROUTE.findall(line):
+            matches = ROUTE.findall(line)
+            if MARKER in line:
+                require(bool(matches), "malformed or old LDS launch evidence")
+            for observed, rank, device, head, mode, tile in matches:
                 require(observed == dtype, "LDS launch precision differs from request")
-                require(int(tile) in (1,2,4,8,16), "unexpected LDS tile")
-                rows.add((device,int(head),mode,int(tile)))
+                require(0 <= int(rank) < tp, "unexpected LDS worker rank")
+                require(int(tile) in (1, 2, 4, 8, 16), "unexpected LDS tile")
+                rows.add((int(rank), device, int(head), mode, int(tile)))
     require(bool(rows), "no matching LDS launch evidence")
-    return [{"dtype":dtype,"device":device,"head_size":head,"mode":mode,"tile":tile,"stages":1}
-            for device,head,mode,tile in sorted(rows)]
+    for rank in range(tp):
+        seen = {head for r, _, head, _, _ in rows if r == rank}
+        require(bool(seen), f"missing LDS launch evidence for rank {rank}")
+        if heads is not None:
+            require(set(heads) <= seen, f"missing LDS head-size evidence for rank {rank}: {sorted(set(heads)-seen)}")
+    return [{"dtype": dtype, "rank": rank, "device": device, "head_size": head,
+             "mode": mode, "tile": tile, "stages": 1}
+            for rank, device, head, mode, tile in sorted(rows)]

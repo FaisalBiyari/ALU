@@ -1,0 +1,136 @@
+{
+  "schema": 1,
+  "models": {
+    "gemma-4-31b-it": {
+      "path": "/absolute/path/to/approved/gemma-4-31b-it",
+      "int4": false,
+      "language_model_only": true,
+      "files": {
+        "config.json": "0000000000000000000000000000000000000000000000000000000000000000",
+        "model-00001-of-00001.safetensors": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  },
+  "cells": [
+    {
+      "id": "G4_float16_eager",
+      "model": "gemma-4-31b-it",
+      "tp": 4,
+      "dtype": "float16",
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.9,
+      "max_seqs": 3,
+      "mbt": 4096,
+      "arms": [
+        "compat",
+        "active"
+      ],
+      "lds_head_sizes": [
+        256,
+        512
+      ]
+    },
+    {
+      "id": "G4_float16_graph",
+      "model": "gemma-4-31b-it",
+      "tp": 4,
+      "dtype": "float16",
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.9,
+      "max_seqs": 3,
+      "mbt": 4096,
+      "arms": [
+        "compat",
+        "active"
+      ],
+      "lds_head_sizes": [
+        256,
+        512
+      ]
+    },
+    {
+      "id": "G2_float16_eager",
+      "model": "gemma-4-31b-it",
+      "tp": 2,
+      "dtype": "float16",
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.9,
+      "max_seqs": 3,
+      "mbt": 4096,
+      "arms": [
+        "compat",
+        "active"
+      ],
+      "lds_head_sizes": [
+        256,
+        512
+      ]
+    },
+    {
+      "id": "G2_float16_graph",
+      "model": "gemma-4-31b-it",
+      "tp": 2,
+      "dtype": "float16",
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.9,
+      "max_seqs": 3,
+      "mbt": 4096,
+      "arms": [
+        "compat",
+        "active"
+      ],
+      "lds_head_sizes": [
+        256,
+        512
+      ]
+    },
+    {
+      "id": "G4_bfloat16_eager",
+      "model": "gemma-4-31b-it",
+      "tp": 4,
+      "dtype": "bfloat16",
+      "graphs": false,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.9,
+      "max_seqs": 3,
+      "mbt": 4096,
+      "arms": [
+        "compat",
+        "active"
+      ],
+      "lds_head_sizes": [
+        256,
+        512
+      ]
+    },
+    {
+      "id": "G4_bfloat16_graph",
+      "model": "gemma-4-31b-it",
+      "tp": 4,
+      "dtype": "bfloat16",
+      "graphs": true,
+      "profile": "qualification",
+      "max_len": 8192,
+      "gmu": 0.9,
+      "max_seqs": 3,
+      "mbt": 4096,
+      "arms": [
+        "compat",
+        "active"
+      ],
+      "lds_head_sizes": [
+        256,
+        512
+      ]
+    }
+  ]
+}

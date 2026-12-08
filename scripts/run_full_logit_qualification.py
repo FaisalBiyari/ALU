@@ -339,7 +339,9 @@ def controller():
                 verify_model(model)
                 if a.lds_dtype:
                     from lds_host import route_evidence
-                    step["lds_launch_policy_evidence"]=route_evidence(folder/"worker.log",a.lds_dtype)
+                    step["lds_launch_policy_evidence"] = route_evidence(
+                        folder / "worker.log", a.lds_dtype, tp=cell["tp"],
+                        heads=cell.get("lds_head_sizes"))
                 requests = validate_capture(json.loads(result.read_text()),arm,prompts,report["model_fingerprint"])
                 captured[arm]=requests
                 strict = arm in ("invariant-active","invariant-compat")

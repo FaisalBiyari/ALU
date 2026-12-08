@@ -94,7 +94,7 @@ def read_plan(path, expected_gpus, expected_sha256=None):
     for cell in data["cells"]:
         required = {"id", "model", "tp", "graphs", "profile", "max_len",
                     "gmu", "max_seqs", "mbt", "arms"}
-        require(isinstance(cell, dict) and set(cell) in (required, required | {"dtype"}),
+        require(isinstance(cell, dict) and required <= set(cell) <= required | {"dtype", "lds_head_sizes"},
                 "invalid matrix cell")
         dtype = cell.get("dtype", "float16")
         require(dtype in ("float16", "bfloat16"), "invalid explicit model dtype")
@@ -106,6 +106,11 @@ def read_plan(path, expected_gpus, expected_sha256=None):
                 and cell["tp"] in (1, 2, 4, 8), "invalid model or TP")
         require(type(cell["graphs"]) is bool and cell["profile"] in ("qualification", "tuned"),
                 "explicit graph and profile required")
+        if "lds_head_sizes" in cell:
+            from lds_host import validate_lds_head_sizes
+            validate_lds_head_sizes(cell["lds_head_sizes"])
+            require(cell["profile"] == "qualification" and not data["models"][cell["model"]]["int4"],
+                    "LDS head-size evidence requires unquantized qualification profile")
         if dtype == "bfloat16":
             require(cell["profile"] == "qualification" and not data["models"][cell["model"]]["int4"],
                     "BF16 cell requires unquantized qualification profile")
@@ -481,7 +486,9 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
             require(proc.poll() is None, "server died during requests")
             if lds_dtype:
                 from lds_host import route_evidence
-                report["lds_launch_policy_evidence"] = route_evidence(directory / "server.log", lds_dtype)
+                report["lds_launch_policy_evidence"] = route_evidence(
+                    directory / "server.log", lds_dtype, tp=cell["tp"],
+                    heads=cell.get("lds_head_sizes"))
             report["status"] = ("failed" if any(value["gate"]["status"] != "passed"
                 for value in report["self_comparisons"].values()) else "api-regression-passed")
     except BaseException as exc:

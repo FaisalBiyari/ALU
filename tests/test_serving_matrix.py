@@ -72,6 +72,21 @@ class ServingMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "BF16"):
             self.read(plan)
 
+    def test_gemma_lds_head_size_contract(self):
+        plan = copy.deepcopy(self.plan)
+        plan["models"]["q"]["int4"] = False
+        cell = plan["cells"][0]
+        cell.update(profile="qualification", arms=["compat", "active"], lds_head_sizes=[256, 512])
+        self.assertEqual(self.read(plan), plan)
+        for invalid in ([], [256, 256], [64], [True], "256,512", [256.0, 512]):
+            cell["lds_head_sizes"] = invalid
+            with self.assertRaises(ValueError):
+                self.read(plan)
+        cell["lds_head_sizes"] = [256, 512]
+        cell["profile"] = "tuned"
+        with self.assertRaises(ValueError):
+            self.read(plan)
+
     def test_plan_hash_matches_exact_parsed_bytes(self):
         self.read(self.plan)
         self.assertEqual(m.read_plan(self.path, 4, m.digest(self.path)), self.plan)

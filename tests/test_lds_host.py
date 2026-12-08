@@ -218,16 +218,32 @@ class HostLDSTests(unittest.TestCase):
             log.write_text("no route\n")
             with self.assertRaises(ValueError):
                 m.route_evidence(log, "bfloat16")
-            log.write_text("ALU_LDS_ROUTE dtype=bfloat16 device=cuda:0 D=128 mode=2d tile=16 stages=1\n"
-                           "ALU_LDS_ROUTE dtype=bfloat16 device=cuda:0 D=512 mode=3d tile=16 stages=1\n")
+            log.write_text("ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=128 mode=2d tile=16 stages=1\n"
+                           "ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=512 mode=3d tile=16 stages=1\n")
             self.assertEqual(len(m.route_evidence(log, "bfloat16")),2)
             with self.assertRaises(ValueError):
                 m.route_evidence(log, "float16")
-            log.write_text("ALU_LDS_ROUTE dtype=float16 device=cuda:0 D=512 mode=2d tile=16 stages=1\n")
+            log.write_text("ALU_LDS_ROUTE dtype=float16 rank=0 device=cuda:0 D=512 mode=2d tile=16 stages=1\n")
             self.assertEqual(m.route_evidence(log,"float16")[0]["dtype"],"float16")
-            log.write_text("ALU_LDS_ROUTE dtype=bfloat16 device=cuda:0 D=128 mode=2d tile=32 stages=1\n")
+            log.write_text("ALU_LDS_ROUTE dtype=bfloat16 rank=0 device=cuda:0 D=128 mode=2d tile=32 stages=1\n")
             with self.assertRaises(ValueError):
                 m.route_evidence(log, "bfloat16")
+
+
+
+    def test_gemma_requires_both_head_sizes_on_every_rank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "server.log"
+            rows = [f"ALU_LDS_ROUTE dtype=float16 rank={rank} device=cuda:0 D={head} mode=2d tile=16 stages=1"
+                    for rank in range(4) for head in (256, 512)]
+            log.write_text("\n".join(rows) + "\n")
+            self.assertEqual(len(m.route_evidence(log, "float16", tp=4, heads=[256, 512])), 8)
+            for invalid in (rows[:-1], rows[:-2], rows + [rows[0].replace("rank=0", "rank=4")],
+                            rows + [rows[0].replace("stages=1", "stages=2")],
+                            [row.replace("rank=0 ", "") for row in rows]):
+                log.write_text("\n".join(invalid) + "\n")
+                with self.assertRaises(ValueError):
+                    m.route_evidence(log, "float16", tp=4, heads=[256, 512])
 
 
 if __name__ == "__main__":

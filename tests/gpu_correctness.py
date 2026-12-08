@@ -227,7 +227,7 @@ def varlen(e):
         e.tensor(f"d{d}/ragged/left{left}/scale{scale}", out, torch.cat(refs), dtype=q.dtype, **ATTN)
 
 
-def paged_reference(q, k, v, tables, lengths, offsets, window):
+def paged_reference(q, k, v, tables, lengths, offsets, window, *, scale=None):
     result = torch.zeros_like(cpu64(q))
     lse = torch.full(q.shape[:-1], -torch.inf, dtype=torch.float64)
     for row, length in enumerate(lengths):
@@ -238,7 +238,7 @@ def paged_reference(q, k, v, tables, lengths, offsets, window):
         kh = cpu64(k)[block].flatten(0, 1)[:length].transpose(0, 1)[None]
         vh = cpu64(v)[block].flatten(0, 1)[:length].transpose(0, 1)[None]
         qh = cpu64(q[start:stop]).transpose(0, 1)[None]
-        o, l = attention(qh, kh, vh, scale=q.shape[-1] ** -0.5,
+        o, l = attention(qh, kh, vh, scale=q.shape[-1] ** -0.5 if scale is None else scale,
                          causal=True, window=window)
         result[start:stop] = o[0].transpose(0, 1)
         lse[start:stop] = l[0].transpose(0, 1)
@@ -276,8 +276,8 @@ def paged(e):
         tables, lengths, offsets = [[0, 2, 4], [0, 1, 3]], [65, 63], [0, 2, 5]
         rk, rv = k.cpu().clone(), v.cpu().clone()
         out, lse = paged_attention(q, k, v, idx(tables), idx(lengths), idx(offsets),
-                                   window_size=window, num_splits=4, return_lse=True)
-        ref, rlse = paged_reference(q, rk, rv, tables, lengths, offsets, window)
+                                   window_size=window, num_splits=4, return_lse=True, softmax_scale=1.0)
+        ref, rlse = paged_reference(q, rk, rv, tables, lengths, offsets, window, scale=1.0)
         tag = f"gemma-d{d}/shared-prefix"
         e.tensor(tag + "/out", out, ref, dtype=q.dtype, **ATTN)
         e.lse(tag + "/lse", lse, rlse)
