@@ -123,7 +123,7 @@ def bounded_run(argv, env, cwd, timeout):
 def validate_gpu_summary(path):
     data = json.loads(Path(path).read_text())
     if (data.get("ok") is not True or type(data.get("run")) is not int or data["run"] <= 0
-            or data.get("passed") != data["run"] or data.get("skipped") != 0
+            or data["run"] != 4 or data.get("passed") != 4 or data.get("skipped") != 0
             or data.get("failures") != 0 or data.get("errors") != 0):
         raise RuntimeError("incomplete installed-wheel GPU smoke result")
     return data
@@ -181,7 +181,7 @@ def run_modules(mode, env=None):
     env = cpu_environment()
     for flag in GPU_FLAGS.values():
         env.pop(flag, None)
-    modules = sorted(p.stem for p in TESTS.glob("test_*.py")) if mode == "cpu" else sorted(GPU_CLASSES)
+    modules = sorted(p.stem for p in TESTS.glob("test_*.py"))
     if not modules or not set(GPU_CLASSES).issubset(modules):
         raise RuntimeError("missing test modules")
     total = {"run": 0, "passed": 0, "skipped": 0}
@@ -190,13 +190,11 @@ def run_modules(mode, env=None):
         for module in modules:
             report = Path(directory) / (module + ".json")
             local = dict(env)
-            if mode == "gpu":
-                local[GPU_FLAGS[module]] = "1"
             print(f"\n=== {mode.upper()}: {module} ===", flush=True)
             try:
                 status = bounded_run([sys.executable, "-I", str(Path(__file__).resolve()),
                                        "--mode", mode, "--module", module, "--report", str(report)],
-                                      env=local, cwd=ROOT, timeout=600 if mode == "gpu" else 180)
+                                      env=local, cwd=ROOT, timeout=180)
                 summary = json.loads(report.read_text()) if report.is_file() else {}
                 for name in total:
                     total[name] += summary.get(name, 0)

@@ -112,10 +112,10 @@ def main():
                 finally:
                     require_idle()
             else:
+                receipt["ipc"] = directory.name + "/ipc.json"
                 status = run_qualified_worker(argv, env=local, directory=directory,
                                               log=log, timeout=timeout)
                 receipt["exit_code"] = status
-                receipt["ipc"] = directory.name + "/ipc.json"
             if status:
                 raise subprocess.CalledProcessError(status, argv)
             if validator:

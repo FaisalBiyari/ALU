@@ -328,9 +328,13 @@ def run_arm(cell, model, arm, prompts, env, directory, port, startup_timeout, re
     started = time.monotonic()
     try:
         local = private_caches(dict(env, **ARMS[arm]), directory)
-        with short_ipc(local, directory) as local:
-            return _run_arm(cell, model, arm, prompts, local, directory, port,
-                            startup_timeout, request_timeout, lds_dtype, report, started)
+        outcome = {}
+        with short_ipc(local, directory, outcome=outcome) as local:
+            result = _run_arm(cell, model, arm, prompts, local, directory, port,
+                              startup_timeout, request_timeout, lds_dtype, report, started)
+            if result["status"] != "api-regression-passed":
+                outcome["qualification_failed"] = True
+            return result
     except BaseException as exc:
         report["status"] = "failed"
         report.setdefault("error", type(exc).__name__ + ": " + str(exc))
@@ -347,6 +351,7 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
     key = secrets.token_urlsafe(48)
     key_file = directory / "api-key"
     pool = None
+    key_created = False
     # Preserve the tuned launcher's original OMP defaults.
     if cell["profile"] == "tuned":
         local.pop("OMP_NUM_THREADS", None)
@@ -361,6 +366,7 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
         # Create the secret only inside the cleanup boundary, owner-only from
         # the first write. Never place it in argv, JSON or an environment dump.
         fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        key_created = True
         with os.fdopen(fd, "w", encoding="ascii") as stream:
             stream.write(key + "\n")
         args = launcher_args(cell, model, directory, port)
@@ -461,6 +467,7 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
                 if pool is not None:
                     pool.shutdown(wait=True, cancel_futures=True)
                 require_idle()
+                report["process_group_and_idle"] = "passed"
                 port_available(port, timeout=150)
                 report["teardown"] = "passed"
             else:
@@ -471,9 +478,10 @@ def _run_arm(cell, model, arm, prompts, local, directory, port,
             report["teardown_error"] = (type(exc).__name__ + ": " + str(exc)).replace(key, "[REDACTED]")
             raise
         finally:
-            key_file.unlink(missing_ok=True)
+            if key_created:
+                key_file.unlink(missing_ok=True)
             report["server_log"] = log_evidence(directory / "server.log",
-                sealed=report.get("teardown") == "passed")
+                sealed=report.get("process_group_and_idle") == "passed")
             report["elapsed_seconds"] = round(time.monotonic() - started, 3)
             save_json(result_file, report)
     return report
@@ -648,11 +656,22 @@ def main():
                     verify_model(model)
                     step["status"] = outcome["status"]
                     step["self_token_divergences"] = outcome["self_token_divergences"]
+                    step["server_log"] = outcome["server_log"]
+                    step["ipc"] = f"{cell['id']}/{arm}/ipc.json"
                     if a.lds_dtype:
                         step["lds_launch_policy_evidence"] = outcome["lds_launch_policy_evidence"]
                 except BaseException as exc:
                     step.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
                     cell_report["status"] = "failed"
+                    folder = cell_dir / arm
+                    evidence_file = folder / "result.json"
+                    if evidence_file.is_file():
+                        evidence = json.loads(evidence_file.read_text())
+                        for field in ("error", "teardown", "teardown_error", "server_log"):
+                            if field in evidence:
+                                step[field] = evidence[field]
+                    if (folder / "ipc.json").is_file():
+                        step["ipc"] = f"{cell['id']}/{arm}/ipc.json"
                     if isinstance(exc, StartupExit) and cell.get("dtype") == "bfloat16":
                         # Classify the exact reported F06 signature only. Never
                         # proceed automatically after a failed worker startup.

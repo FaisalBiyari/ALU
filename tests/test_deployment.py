@@ -126,6 +126,30 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn(expected, result.stdout)
             self.assertNotIn("Traceback", result.stderr)
 
+    def test_missing_isolation_fails_before_stack_or_checkout(self):
+        env = dict(os.environ)
+        env.pop("ALU_CI_ISOLATED_RUNNER",None)
+        commands = {
+            "run_rocm_ci.py": ["--commit","bad","--output-dir",str(self.root/"build")],
+            "run_gpu_qualification.py": ["--commit","bad","--output-dir",str(self.root/"native"),
+                "--engine","bad","--engine-sha256","bad","--addon","bad","--addon-sha256","bad",
+                "--expected-gpus","4"],
+            "run_serving_matrix.py": ["--commit","bad","--output-dir",str(self.root/"serve"),
+                "--plan","bad","--plan-sha256","bad","--engine","bad","--engine-sha256","bad",
+                "--addon","bad","--addon-sha256","bad","--expected-gpus","4"],
+            "run_full_logit_qualification.py": ["--commit","bad","--output-dir",str(self.root/"logits"),
+                "--plan","bad","--plan-sha256","bad","--engine","bad","--engine-sha256","bad",
+                "--addon","bad","--addon-sha256","bad","--expected-gpus","4","--cell","S01"],
+            "run_ci_tests.py":["--mode","gpu","--output-dir",str(self.root/"smoke")],
+        }
+        for script, args in commands.items():
+            result = subprocess.run([sys.executable,"-I",str(ROOT/"scripts"/script),*args],
+                                    cwd=self.root,env=env,capture_output=True,text=True,timeout=30)
+            self.assertNotEqual(result.returncode,0,script)
+            self.assertIn("ALU_CI_ISOLATED_RUNNER=1",result.stderr,script+result.stderr)
+        for name in ("build","native","serve","logits","smoke"):
+            self.assertFalse((self.root/name).exists())
+
     def test_isolated_wheel_contract_cli(self):
         result = subprocess.run([sys.executable, "-I", str(ROOT / "alu_wheel_contract.py"), "--help"],
                                 cwd=self.root, capture_output=True, text=True, timeout=30)

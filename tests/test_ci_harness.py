@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """CPU regressions for the strict CI harness and its failure policy."""
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -96,6 +97,36 @@ class HarnessTests(unittest.TestCase):
                         ci.tracked_source_paths(root)
                     subprocess.run(["git", "rm", "-f", "--", name], cwd=root,
                                    check=True, capture_output=True)
+
+    def test_gpu_summary_requires_all_four_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = Path(tmp)/"result.json"
+            data = {"run":4,"passed":4,"skipped":0,"failures":0,"errors":0,"ok":True}
+            result.write_text(json.dumps(data))
+            self.assertEqual(ci.validate_gpu_summary(result),data)
+            for change in ({"run":3,"passed":3},{"skipped":1},{"ok":False},{"errors":1}):
+                result.write_text(json.dumps(dict(data,**change)))
+                with self.assertRaises(RuntimeError):
+                    ci.validate_gpu_summary(result)
+
+    def test_gpu_smoke_failure_retains_log_and_blocks_next_module(self):
+        import qualification_runtime as runtime
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def fail(argv, *, env, directory, log, timeout):
+                log.write_text("actual worker failure")
+                return 7
+            with patch.object(runtime, "run_qualified_worker", side_effect=fail) as worker:
+                with self.assertRaisesRegex(RuntimeError, "exited 7"):
+                    ci.run_gpu_modules({},root)
+                self.assertEqual(worker.call_count,1)
+            report = json.loads((root/"qualification.json").read_text())
+            self.assertEqual(report["status"],"failed")
+            names = sorted(ci.GPU_CLASSES)
+            self.assertEqual(report["modules"][names[0]]["status"],"failed")
+            self.assertEqual(report["modules"][names[1]]["status"],"not-tested")
+            self.assertEqual((root/names[0]/"worker.log").read_text(),"actual worker failure")
+            self.assertIn("sha256",report["modules"][names[0]]["log"])
 
     def test_missing_report_is_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

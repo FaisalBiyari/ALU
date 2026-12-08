@@ -65,7 +65,7 @@ def short_ipc(env, directory, *, outcome=None):
     else:
         # A worker may report nonzero normally so its caller can classify the
         # original exit code. Retain its scratch exactly as for exceptions.
-        if outcome is not None and outcome.get("worker_exit_code"):
+        if outcome is not None and (outcome.get("worker_exit_code") or outcome.get("qualification_failed")):
             info["status"] = "retained-on-failure; inspect after verified worker reset"
             return
         try:

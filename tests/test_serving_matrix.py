@@ -2,10 +2,13 @@
 """Serving matrix CPU contracts; fake replies, no GPU or vLLM imports."""
 import copy
 import json
+import os
+import shutil
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import run_serving_matrix as m
@@ -138,6 +141,43 @@ class ServingMatrixTests(unittest.TestCase):
         data["usage"]["prompt_tokens"] = 4
         with self.assertRaises(ValueError):
             m.parse_completion(data, [1, 2, 3])
+
+    def test_arm_setup_failure_retains_receipt_and_removes_credential(self):
+        directory = self.path.parent/"failed-arm"
+        cell, model = self.plan["cells"][0], self.plan["models"]["q"]
+        with patch.object(m, "serve_command", side_effect=ValueError("setup refused")):
+            with self.assertRaisesRegex(ValueError,"setup refused"):
+                m.run_arm(cell, model, "compat", {}, {}, directory, 18080, 30, 10)
+        record = json.loads((directory/"result.json").read_text())
+        ipc = json.loads((directory/"ipc.json").read_text())
+        self.addCleanup(shutil.rmtree, ipc["path"], True)
+        self.assertEqual(record["status"],"failed")
+        self.assertEqual(record["teardown"],"not-started")
+        self.assertEqual(record["server_log"]["status"],"not-created")
+        self.assertFalse((directory/"api-key").exists())
+        self.assertIn("setup refused",record["error"])
+
+    def test_failed_startup_keeps_raw_log_and_primary_error(self):
+        directory = self.path.parent/"failed-server"
+        cell, model = self.plan["cells"][0], self.plan["models"]["q"]
+        fake = "print('startup fixture traceback'); raise SystemExit(7)"
+        real_popen = m.subprocess.Popen
+        def spawn(argv, **kwargs):
+            return real_popen([sys.executable,"-I","-c",fake],**kwargs)
+        with patch.object(m,"serve_command",return_value=["fixture"]), \
+                patch.object(m,"require_idle"), patch.object(m,"port_available"), \
+                patch.object(m.subprocess,"Popen",side_effect=spawn):
+            with self.assertRaises(m.StartupExit):
+                m.run_arm(cell,model,"compat",{},dict(os.environ),directory,18080,30,10)
+        record = json.loads((directory/"result.json").read_text())
+        ipc = json.loads((directory/"ipc.json").read_text())
+        self.addCleanup(shutil.rmtree,ipc["path"],True)
+        self.assertEqual(record["startup_exit_code"],7)
+        self.assertEqual(record["teardown"],"passed")
+        self.assertEqual(record["status"],"failed")
+        self.assertIn("startup fixture traceback",(directory/"server.log").read_text())
+        self.assertEqual(record["server_log"]["sha256"],m.digest(directory/"server.log"))
+        self.assertFalse((directory/"api-key").exists())
 
     def test_managed_graph_command_preserves_security_and_tuning(self):
         cell, model = self.plan["cells"][0], dict(self.plan["models"]["q"])
