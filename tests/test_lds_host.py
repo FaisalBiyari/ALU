@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """CPU policy tests. No Triton compiler or GPU execution is implied."""
 import ast
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -30,6 +31,15 @@ def unified_attention(
     if use_3d:
         reduce_segments[grid](TILE_SIZE=TILE_SIZE_DECODE)
 '''
+
+
+@contextmanager
+def fixture_identity(raw):
+    # Synthetic tests exercise contracts; the separate pinned-source CI
+    # check uses the real constants without any mocked identity.
+    with patch.multiple(m, SOURCE_SHA256=m.sha_bytes(raw),
+                        SOURCE_BLOB=m.git_blob(raw), SOURCE_SIZE=len(raw)):
+        yield
 
 
 class HostLDSTests(unittest.TestCase):
@@ -115,10 +125,18 @@ class HostLDSTests(unittest.TestCase):
             self.assertIsNone(fn(**dict(args,**changes)))
         probe.assert_not_called()
 
+    def test_all_preimage_identifiers_are_required(self):
+        with fixture_identity(FIXTURE):
+            m.verify_preimage(FIXTURE)
+            for changed in ({"SOURCE_SIZE":len(FIXTURE)+1},
+                            {"SOURCE_BLOB":"0"*40}, {"SOURCE_SHA256":"0"*64}):
+                with patch.multiple(m, **changed), self.assertRaisesRegex(ValueError,"unreviewed"):
+                    m.patch_source(FIXTURE)
+
     def test_pinned_preimage_and_exact_reversible_insert(self):
         with self.assertRaisesRegex(ValueError,"unreviewed"):
             m.patch_source(FIXTURE)
-        with patch.object(m,"SOURCE_SHA256",m.sha_bytes(FIXTURE)):
+        with fixture_identity(FIXTURE):
             raw=m.patch_source(FIXTURE)
             self.assertEqual(m.original_source(raw),FIXTURE)
             self.assertEqual(raw.count(m.HELPER.encode()),1)
@@ -130,12 +148,12 @@ class HostLDSTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.original_source(raw+b"# drift")
         bad=FIXTURE.replace(b"TILE_SIZE=TILE_SIZE_DECODE",b"TILE_SIZE=tile_size")
-        with patch.object(m,"SOURCE_SHA256",m.sha_bytes(bad)):
+        with fixture_identity(bad):
             with self.assertRaisesRegex(ValueError,"tile/reducer"):
                 m.patch_source(bad)
 
     def test_wheel_preimage_verification(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(m,"SOURCE_SHA256",m.sha_bytes(FIXTURE)):
+        with tempfile.TemporaryDirectory() as tmp, fixture_identity(FIXTURE):
             wheel=Path(tmp)/"host.whl"
             raw=m.patch_source(FIXTURE)
             with zipfile.ZipFile(wheel,"w") as z:

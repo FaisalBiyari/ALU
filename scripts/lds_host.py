@@ -11,7 +11,8 @@ import zipfile
 HOST_COMMIT = "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca"
 MODULE = "vllm/v1/attention/ops/triton_unified_attention.py"
 SOURCE_BLOB = "3cb96878b1246bdc94b9d8b2ed79b95804f83f4a"
-SOURCE_SHA256 = "e1e31696704df16e4315da643b17a9302b6feae0c885b2cdd01fc1955be0e5ae"
+SOURCE_SHA256 = "4f376e7a028866d3bff3c28839d0f9ea2e09257d1bfb2e0e666e2fd623bc2ff7"
+SOURCE_SIZE = 57487
 VARIANT = "c16.5.1-lds-v2"
 FLAG = "ALU_LDS_DTYPE"
 FLAGS = {"bfloat16": "--lds-bf16", "float16": "--lds-fp16"}
@@ -108,8 +109,20 @@ def sha_bytes(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def git_blob(raw):
+    return hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
+
+
+def verify_preimage(raw):
+    # SHA-256 is the security/integrity check; Git SHA-1 identifies the
+    # exact reviewed repository blob, not a replacement trust mechanism.
+    require(len(raw) == SOURCE_SIZE and sha_bytes(raw) == SOURCE_SHA256
+            and git_blob(raw) == SOURCE_BLOB,
+            "unreviewed LDS host source: size, SHA-256 or Git blob differs")
+
+
 def patch_source(raw):
-    require(sha_bytes(raw) == SOURCE_SHA256, "unreviewed LDS host source")
+    verify_preimage(raw)
     source = raw.decode("utf-8")
     require(source.count(FUNCTION) == 1 and source.count(GRID) == 1
             and MARKER not in source, "host launch anchors changed")
@@ -137,8 +150,7 @@ def original_source(raw):
     require(source.count(HELPER) == 1 and source.count(LAUNCH) == 1,
             "expected exact LDS host inserts")
     original = source.replace(HELPER, "", 1).replace(LAUNCH, "", 1).encode("utf-8")
-    require(sha_bytes(original) == SOURCE_SHA256 and patch_source(original) == raw,
-            "LDS host source mismatch")
+    require(patch_source(original) == raw, "LDS host source mismatch")
     return original
 
 
@@ -147,8 +159,6 @@ def apply_to_checkout(checkout, commit):
     path = Path(checkout).resolve(strict=True) / MODULE
     require(path.is_file() and path.resolve() == path, "host source missing or redirected")
     raw = path.read_bytes()
-    require(hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
-            == SOURCE_BLOB, "host Git blob mismatch")
     patched = patch_source(raw)
     path.write_bytes(patched)
     return {"variant": VARIANT, "host_commit": commit, "module": MODULE,

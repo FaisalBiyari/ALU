@@ -49,6 +49,15 @@ jobs:
         shell: bash
         run: |
           "$RUNNER_TEMP/alu-cpu/bin/python" -I scripts/run_ci_tests.py
+      - name: Verify actual pinned LDS host preimage
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/alu-lds-upstream.py"
+          curl --proto '=https' --fail --silent --show-error --max-time 60 --retry 2 \
+            'https://raw.githubusercontent.com/vllm-project/vllm/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/attention/ops/triton_unified_attention.py' \
+            -o "$src"
+          "$RUNNER_TEMP/alu-cpu/bin/python" -I scripts/verify_lds_source.py --source "$src"
       - name: Build and verify actual add-on wheel
         shell: bash
         run: |
