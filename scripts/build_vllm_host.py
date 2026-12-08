@@ -66,6 +66,8 @@ def main():
                         help="operator-reviewed full transitive hash lock; optional if venv prepared")
     from lds_host import add_lds_options
     add_lds_options(parser)
+    parser.add_argument("--rocm-host-compat", action="store_true",
+                        help="build pinned host with CUDA-only warmup and large-head guards, without LDS tuning")
     parser.add_argument("--install", action="store_true",
                         help="also install the newly built wheel, without dependency resolution")
     args = parser.parse_args()
@@ -79,12 +81,15 @@ def main():
         require(bool(args.wheelhouse) == bool(args.lock), "provide both wheelhouse and hash lock, or neither")
         source = args.source.resolve(strict=True)
         output = args.output_dir.resolve()
-        if args.lds_dtype:
+        require(not (args.rocm_host_compat and args.lds_dtype),
+                "LDS builds already include the ROCm host compatibility guards")
+        host_compat = bool(args.rocm_host_compat or args.lds_dtype)
+        if host_compat:
             from lds_host import HOST_COMMIT
             require(args.gpu_arch == "gfx1030" and args.commit.lower() == HOST_COMMIT,
-                    "LDS compatibility requires exact reviewed gfx1030 host source")
+                    "host compatibility requires exact reviewed gfx1030 host source")
             require(not output.exists() and not args.install,
-                    "LDS host requires a new output directory and separate installation")
+                    "compatibility host requires a new output directory and separate installation")
         env = clean_env()
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
@@ -105,11 +110,13 @@ def main():
                             git(["ls-files", "--stage"], env, checkout).splitlines()),
                     "source has submodules: provide a separately reviewed build recipe with pinned submodule sources")
             candidate = None
-            if args.lds_dtype:
-                from lds_host import apply_to_checkout, MODULE
-                candidate = apply_to_checkout(checkout, expected)
-                require(git(["status", "--porcelain", "--untracked-files=all"], env, checkout)
-                        == "M " + MODULE, "unexpected LDS source modifications")
+            if host_compat:
+                from rocm_host import apply, modules
+                candidate = apply(checkout, expected, bool(args.lds_dtype))
+                changed = git(["status", "--porcelain", "--untracked-files=all"], env, checkout)
+                require({line.strip() for line in changed.splitlines()}
+                        == {"M " + name for name in modules(bool(args.lds_dtype))},
+                        "unexpected host source modifications")
             if args.lock:
                 wheelhouse = args.wheelhouse.resolve(strict=True)
                 require(wheelhouse.is_dir(), "wheelhouse must be local")
@@ -153,12 +160,12 @@ def main():
                 require(info["Name"].lower() == "vllm" and info["Version"] == str(version),
                         "vLLM metadata mismatch")
             if candidate:
-                from lds_host import verify_candidate_wheel, verify_host_wheel_identity
-                checked = verify_candidate_wheel(wheels[0])
-                candidate["host_version"] = verify_host_wheel_identity(wheels[0])
-                require(checked["candidate_sha256"] == candidate["candidate_sha256"],
+                from rocm_host import verify_wheel
+                checked = verify_wheel(wheels[0], bool(args.lds_dtype))
+                candidate["host_version"] = checked["host_version"]
+                require(checked["modules"] == candidate["modules"] and checked["variant"] == candidate["variant"],
                         "host wheel candidate source mismatch")
-            output.mkdir(parents=True, exist_ok=not args.lds_dtype)
+            output.mkdir(parents=True, exist_ok=not host_compat)
             target = output / wheels[0].name
             # Exclusive creation; never select newest among old artifacts.
             with wheels[0].open("rb") as src, target.open("xb") as dst:
@@ -171,12 +178,12 @@ def main():
             print(f"Built {target}\nSHA-256: {digest(target)}\nSource commit: {expected}", flush=True)
             if candidate:
                 candidate.update(wheel=target.name, wheel_sha256=digest(target),
-                                 requested_dtype=args.lds_dtype, available_dtypes=["float16", "bfloat16"],
+                                 requested_dtype=args.lds_dtype, available_dtypes=["float16", "bfloat16"] if args.lds_dtype else [],
                                  status="build-only; physical-qualification-required")
-                with (output / "vllm-lds-build.json").open("x", encoding="utf-8") as stream:
+                with (output / ("vllm-lds-build.json" if args.lds_dtype else "vllm-rocm-host-build.json")).open("x", encoding="utf-8") as stream:
                     json.dump(candidate, stream, indent=2)
                     stream.write("\n")
-                print("LDS host variant; do not replace baseline.", flush=True)
+                print("Verified-source host variant; do not replace baseline.", flush=True)
             if args.install:
                 pip(["install", "--no-index", "--no-deps", "--no-cache-dir", str(target)], env)
                 pip(["check"], env)

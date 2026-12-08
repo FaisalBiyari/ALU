@@ -33,6 +33,8 @@ WARMUP_EDITS = (
 )
 GEMM_HELPER = '''# ALU C16.9: fixed FP16 invariant GEMM launch policy.
 import os as _alu_inv_os
+from vllm.logger import init_logger as _alu_inv_logger_factory
+_alu_inv_logger = _alu_inv_logger_factory(__name__)
 
 
 def _alu_invariant_gemm_config(a, b, default, kind):
@@ -52,7 +54,7 @@ def _alu_invariant_gemm_config(a, b, default, kind):
     # No M/N/K-dependent bucket choice. Preserve the kernel, output dtype,
     # bias path, and single ordered K loop. Physical exactness is still required.
     rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
-    logger.info_once(
+    _alu_inv_logger.info_once(
         f"ALU_INVARIANT_GEMM_LDS rank={rank} kind={kind} dtype=float16 "
         "bm=32 bn=64 bk=32 warps=4 stages=1", scope="process")
     return dict(default, BLOCK_SIZE_M=32, BLOCK_SIZE_N=64, BLOCK_SIZE_K=32,
@@ -182,6 +184,8 @@ def verify_installed(with_lds, *, expected_version=None, imports=False):
             lds.require(path.read_bytes() == raw, "host module changed during import")
     if not with_lds:
         path = Path(dist.locate_file(INVARIANT))
+        lds.require(path.is_file() and path.resolve() == path
+                    and path.is_relative_to(Path(sys.prefix).resolve()), "wrong invariant module path")
         size, blob, sha = IDENTITIES[INVARIANT]
         raw = path.read_bytes()
         lds.require((len(raw), lds.git_blob(raw), lds.sha_bytes(raw)) == (size, blob, sha),

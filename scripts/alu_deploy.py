@@ -248,6 +248,13 @@ def model_args(args, env):
 def serve_command(args, env):
     tuned = args.profile == "tuned"
     bf16 = args.dtype == "bfloat16"
+    require(not (args.rocm_host_compat and args.lds_dtype),
+            "LDS host already includes ROCm compatibility guards")
+    if args.rocm_host_compat:
+        require(not tuned and not args.reuse_cache and not args.allow_download
+                and not args.trust_local_code and env.get("ALU_CI_ISOLATED_RUNNER") == "1"
+                and ipaddress.ip_address(args.host).is_loopback,
+                "host compatibility requires isolated local qualification")
     # LDS selection must be explicit; never inherit a different precision.
     env.pop("ALU_LDS_DTYPE", None)
     if args.lds_dtype:
@@ -258,9 +265,12 @@ def serve_command(args, env):
                 and env.get("ALU_CI_ISOLATED_RUNNER") == "1"
                 and ipaddress.ip_address(args.host).is_loopback,
                 "LDS compatibility requires isolated local unquantized qualification and fresh caches")
-        for name in ("ALU_DISABLE", "VLLM_BATCH_INVARIANT"):
-            require(env.get(name, "").strip().lower() in ("", "0", "false", "no", "off"),
-                    "LDS compatibility cannot override " + name)
+        require(env.get("ALU_DISABLE", "").strip().lower() in ("", "0", "false", "no", "off"),
+                "LDS compatibility cannot override ALU_DISABLE")
+        if env.get("VLLM_BATCH_INVARIANT", "0") not in ("", "0"):
+            require(env["VLLM_BATCH_INVARIANT"] == "1" and args.lds_dtype == "float16"
+                    and args.graphs is not True,
+                    "invariant LDS requires explicit eager FP16 qualification")
         env["ALU_LDS_DTYPE"] = args.lds_dtype
         # This option deliberately selects the host unified-attention path;
         # native ALU attention is not reconfigured by a host tile setting.
@@ -415,17 +425,18 @@ def serve(args):
     check_target()
     env = sdk_env()
     argv = serve_command(args, env)
-    if args.lds_dtype:
-        from lds_host import verify_installed_candidate
-        verify_installed_candidate()
+    if args.lds_dtype or args.rocm_host_compat:
+        from rocm_host import verify_installed as verify_host
+        verify_host(bool(args.lds_dtype))
     # Preflight sees the exact same GPU visibility, HSA overrides and SDK as launch.
     probe_env = {k: v for k, v in env.items() if k != "VLLM_API_KEY"}
     verify_installed(probe_env, tp=args.tp)
-    if args.lds_dtype:
-        # The controller cannot safely import vLLM with a loader path set
-        # after interpreter startup. Verify the actual imported origin in
-        # the same SDK-prepared environment as the eventual server.
-        run([sys.executable, "-I", str(ROOT / "scripts/verify_lds_install.py")], probe_env)
+    if args.lds_dtype or args.rocm_host_compat:
+        # Verify actual imports in the SDK-prepared worker, never the controller.
+        args_verify = [sys.executable, "-I", str(ROOT / "scripts/verify_lds_install.py")]
+        if args.rocm_host_compat:
+            args_verify.append("--rocm-host-compat")
+        run(args_verify, probe_env)
     if "VLLM_API_KEY" in env:
         # Test host support without sending the real credential to a probe.
         auth_env = dict(probe_env, VLLM_API_KEY="alu-auth-preflight-placeholder")
@@ -463,6 +474,8 @@ def parser():
     srv.add_argument("--int4", action="store_true")
     from lds_host import add_lds_options
     add_lds_options(srv)
+    srv.add_argument("--rocm-host-compat", action="store_true",
+                     help="verify the guard-only host variant; no ALU acceleration requested")
     srv.add_argument("--dtype", choices=("float16", "bfloat16"), default="float16",
                      help="BF16 is a host-only qualification diagnostic, not a tuned profile")
     srv.add_argument("--language-model-only", action="store_true",

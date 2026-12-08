@@ -70,6 +70,7 @@ def main():
     p.add_argument("--host-wheel-sha256")
     from lds_host import add_lds_options
     add_lds_options(p)
+    p.add_argument("--rocm-host-compat", action="store_true")
     p.add_argument("--expected-gpus", type=int, required=True)
     p.add_argument("--allow-hsa-override", action="store_true")
     p.add_argument("--report", type=Path, required=True)
@@ -83,8 +84,9 @@ def main():
     inventory = {name: verify_package_bytes(wheel, name) for name, wheel in (
         ("alu_attn", a.engine), ("alu_qwen3827", a.addon))}
     require(bool(a.host_wheel) == bool(a.host_wheel_sha256)
-            and (not a.lds_dtype or a.host_wheel),
-            "LDS host requires verified host wheel and SHA-256")
+            and (not (a.lds_dtype or a.rocm_host_compat) or a.host_wheel)
+            and not (a.lds_dtype and a.rocm_host_compat),
+            "select one verified host variant with approved wheel and SHA-256")
     host = None
     if a.host_wheel:
         require(digest(a.host_wheel) == a.host_wheel_sha256, "trusted host wheel digest mismatch")
@@ -93,12 +95,16 @@ def main():
         require(metadata.version("vllm") == host_version, "installed host version differs from approved wheel")
         host = {"wheel_sha256": a.host_wheel_sha256, "host_version": host_version,
                 "verified_files": verify_package_bytes(a.host_wheel, "vllm")}
-        if a.lds_dtype:
-            from lds_host import verify_candidate_wheel, verify_installed_candidate
-            host.update(verify_candidate_wheel(a.host_wheel))
+        if a.lds_dtype or a.rocm_host_compat:
+            from rocm_host import verify_wheel, verify_installed
+            host.update(verify_wheel(a.host_wheel, bool(a.lds_dtype)))
             host["lds_dtype"] = a.lds_dtype
-            require(verify_installed_candidate(expected_version=host_version)["candidate_sha256"] == host["candidate_sha256"],
+            installed_host = verify_installed(bool(a.lds_dtype), expected_version=host_version)
+            require(installed_host["modules"] == host["modules"],
                     "installed host candidate differs from approved wheel")
+            if a.lds_dtype:
+                from lds_host import MODULE
+                host["candidate_sha256"] = host["modules"][MODULE]["patched_sha256"]
     native = verify_native_archive(a.engine)
     import torch
     from alu_attn.hardware import probe_hardware
@@ -123,11 +129,10 @@ def main():
               for j in range(a.expected_gpus)] for i in range(a.expected_gpus)]
     abi = verify_installed_native(native_identity(ROOT), expected_hashes={
         name: entry["sha256"] for name, entry in native.items()}, tp=a.expected_gpus)
-    if a.lds_dtype:
-        from lds_host import verify_imported_candidate
-        imported = verify_imported_candidate(expected_version=host["host_version"])
-        require(imported["candidate_sha256"] == host["candidate_sha256"],
-                "imported LDS host differs from approved wheel")
+    if a.lds_dtype or a.rocm_host_compat:
+        from rocm_host import verify_installed
+        imported = verify_installed(bool(a.lds_dtype), expected_version=host["host_version"], imports=True)
+        require(imported["modules"] == host["modules"], "imported host differs from approved wheel")
         host["import_origin_verified"] = imported["import_origin_verified"]
     # Plugin entry-point checks use a fresh subprocess in the parent runner.
     report = {"status": "passed", "stack": {"torch": torch.__version__, "hip": torch.version.hip,
