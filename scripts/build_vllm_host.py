@@ -22,6 +22,108 @@ def git(args, env, cwd="/"):
                                    env=env, cwd=cwd, text=True).strip()
 
 
+# This is a build-only boundary, not a change to serving/ALU environment policy.
+# A caller must not select a version, precompiled binary, or unreviewed source
+# for a recipe that promises to build the exact local checkout.
+_BUILD_SWITCHES = frozenset({
+    "VLLM_USE_PRECOMPILED", "VLLM_USE_PRECOMPILED_RUST",
+    "VLLM_SKIP_VERSION_SUFFIX", "VLLM_SKIP_PRECOMPILED_VERSION_SUFFIX",
+    "VLLM_DOCKER_BUILD_CONTEXT",
+})
+_BUILD_OVERRIDES = frozenset({
+    "VLLM_VERSION_OVERRIDE", "VLLM_MAIN_CUDA_VERSION",
+    "CMAKE_ARGS", "CMAKE_TOOLCHAIN_FILE",
+})
+
+
+def host_build_environment(source):
+    """Refuse inherited identity/source overrides; preserve SDK controls."""
+    def controlled(name):
+        return (name in _BUILD_SWITCHES or name in _BUILD_OVERRIDES
+                or name.startswith(("SETUPTOOLS_SCM_", "VLLM_PRECOMPILED_", "FETCHCONTENT_"))
+                or (name.startswith("VLLM_") and name.endswith(("_SRC_DIR", "_SOURCE_DIR"))))
+
+    rejected = sorted(name for name, value in source.items()
+                      if controlled(name) and value
+                      and not (name in _BUILD_SWITCHES
+                               and value.strip().lower() in ("0", "false")))
+    require(not rejected, "unset inherited host build overrides: " + ", ".join(rejected))
+    return {name: value for name, value in source.items() if not controlled(name)}
+
+
+# Use the ROCm core API used by pinned vLLM setup.py, not the HIP API version
+# (which has different numbering). Check actual PyTorch backend and package
+# identity in the same isolated SDK loader environment as the build.
+_STACK_PROBE = r"""
+import ctypes
+from importlib import metadata
+import json
+import os
+from pathlib import Path
+import torch
+
+devel = Path(os.environ["ROCM_HOME"]).resolve(strict=True)
+core = (devel.parent / "_rocm_sdk_core").resolve(strict=True)
+versions = {}
+for label, root in (("devel", devel), ("core", core)):
+    path = root / "lib/librocm-core.so"
+    if not path.is_file():
+        continue
+    if not path.resolve().is_relative_to(devel.parent):
+        raise RuntimeError("ROCm core library outside SDK environment")
+    library = ctypes.CDLL(str(path))
+    query = library.getROCmVersion
+    query.restype = ctypes.c_uint32
+    query.argtypes = [ctypes.POINTER(ctypes.c_uint32)] * 3
+    values = [ctypes.c_uint32() for _ in range(3)]
+    if query(*(ctypes.byref(value) for value in values)) != 0:
+        raise RuntimeError("ROCm core version query failed")
+    versions[label] = ".".join(str(value.value) for value in values)
+print(json.dumps(dict(torch_version=str(torch.__version__),
+                      torch_distribution_version=metadata.version("torch"),
+                      hip_version=torch.version.hip, cuda_version=torch.version.cuda,
+                      rocm_core_versions=versions)))
+"""
+
+
+def probe_variant_stack(env):
+    """Read SDK/runtime identity without launching a GPU workload."""
+    return json.loads(subprocess.check_output(
+        [sys.executable, "-I", "-c", _STACK_PROBE], env=env, cwd="/", text=True))
+
+
+def variant_build_environment(env, commit, stack):
+    """Only the reviewed ROCm 10.0.0 variant recipe may override SCM."""
+    from lds_host import HOST_COMMIT
+    from packaging.version import Version
+
+    require(commit == HOST_COMMIT, "version override requires exact reviewed host source")
+    require(env.get("VLLM_TARGET_DEVICE") == "rocm", "variant build requires ROCm target")
+    build_env = host_build_environment(env)
+    require(isinstance(stack, dict), "invalid ROCm identity probe")
+    torch_version = stack.get("torch_version")
+    hip_version = stack.get("hip_version")
+    core_versions = stack.get("rocm_core_versions")
+    require(isinstance(torch_version, str)
+            and torch_version == stack.get("torch_distribution_version")
+            and Version(torch_version).local == "rocm10.0.0"
+            and isinstance(hip_version, str) and bool(hip_version.strip())
+            and "cuda_version" in stack and stack["cuda_version"] is None,
+            "variant recipe requires matching ROCm 10.0.0 PyTorch distribution and import")
+    require(isinstance(core_versions, dict) and bool(core_versions)
+            and set(core_versions) <= {"devel", "core"}
+            and set(core_versions.values()) == {"10.0.0"},
+            "variant recipe requires verified ROCm 10.0.0 SDK core version")
+    # The pinned upstream override bypasses automatic backend suffix addition.
+    # Supply the complete label, including the verified backend and source.
+    version = f"0.34.0+g{commit[:9]}.rocm100"
+    build_env["VLLM_VERSION_OVERRIDE"] = version
+    receipt = {"method": "pinned-upstream-override-v1",
+               "expected_version": version, "host_commit": commit,
+               "target_device": "rocm", "stack": stack}
+    return build_env, receipt
+
+
 def validate_lock(text):
     """Restrict the offline lock to exact requirements and SHA-256 hashes."""
     from packaging.requirements import Requirement
@@ -90,7 +192,7 @@ def main():
                     "host compatibility requires exact reviewed gfx1030 host source")
             require(not output.exists() and not args.install,
                     "compatibility host requires a new output directory and separate installation")
-        env = clean_env()
+        env = host_build_environment(clean_env())
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
         expected = args.commit.lower()
@@ -127,7 +229,7 @@ def main():
                      "-r", str(lock)], env)
             # The prepared stack must satisfy its own metadata. Never remove
             # torch's triton dependency or change RECORD to hide a conflict.
-            env = sdk_env()
+            env = host_build_environment(sdk_env())
             env.update(PYTORCH_ROCM_ARCH=args.gpu_arch, MAX_JOBS=str(args.max_jobs),
                        ROCPROFILER_QUEUE_INTERPOSITION="0", HSA_NO_SCRATCH_RECLAIM="1",
                        CARGO_NET_OFFLINE="true", HF_HUB_OFFLINE="1",
@@ -143,7 +245,13 @@ def main():
                  "import torch,triton; assert torch.version.hip, 'ROCm PyTorch required'; print(torch.__version__, triton.__version__)"], env)
             # setup.py needs the checkout on sys.path; invoke only the pinned
             # trusted source with sanitized environment and no pip build isolation.
-            run([sys.executable, "setup.py", "bdist_wheel", "-d", str(built)], env, checkout)
+            build_env = env
+            version_policy = None
+            if candidate is not None:
+                build_env, version_policy = variant_build_environment(
+                    env, expected, probe_variant_stack(env))
+                candidate["version_policy"] = version_policy
+            run([sys.executable, "setup.py", "bdist_wheel", "-d", str(built)], build_env, checkout)
             wheels = list(built.glob("*.whl"))
             require(len(wheels) == 1, "expected exactly one fresh vLLM wheel")
             from packaging.utils import parse_wheel_filename
@@ -153,6 +261,9 @@ def main():
             require(name == "vllm" and HOST_VERSION.fullmatch(str(version))
                     and any(t.interpreter == "cp312" and t.platform.endswith("x86_64") for t in tags),
                     "unexpected vLLM wheel name, version or platform")
+            if version_policy is not None:
+                require(str(version) == version_policy["expected_version"],
+                        "variant wheel version differs from exact reviewed build policy")
             with zipfile.ZipFile(wheels[0]) as archive:
                 entries = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
                 require(len(entries) == 1, "unexpected vLLM metadata inventory")
@@ -163,8 +274,10 @@ def main():
                 from rocm_host import verify_wheel
                 checked = verify_wheel(wheels[0], bool(args.lds_dtype))
                 candidate["host_version"] = checked["host_version"]
-                require(checked["modules"] == candidate["modules"] and checked["variant"] == candidate["variant"],
-                        "host wheel candidate source mismatch")
+                require(checked["modules"] == candidate["modules"] and checked["variant"] == candidate["variant"]
+                        and checked["host_commit"] == expected
+                        and checked["host_version"] == version_policy["expected_version"],
+                        "host wheel candidate source/version mismatch")
             output.mkdir(parents=True, exist_ok=not host_compat)
             target = output / wheels[0].name
             # Exclusive creation; never select newest among old artifacts.
