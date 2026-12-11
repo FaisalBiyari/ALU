@@ -78,3 +78,19 @@ jobs:
           set -euo pipefail
           "$RUNNER_TEMP/alu-cpu/bin/python" -I scripts/build_addon_wheel.py --output-dir "$RUNNER_TEMP/alu-addon"
           echo "Actual add-on wheel contract passed; no native build or artifact published." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify pinned upstream host version path with real SCM
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY="$RUNNER_TEMP/alu-cpu/bin/python"
+          req="$RUNNER_TEMP/alu-scm-requirements.txt"
+          # CPU-only regression dependency: verified PyPI publisher and exact wheel hash.
+          printf '%s\n' 'setuptools-scm==8.3.1 --hash=sha256:332ca0d43791b818b841213e76b1971b7711a960761c5bea5fc5cdb5196fbce3' > "$req"
+          "$PY" -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --no-cache-dir --require-hashes -r "$req"
+          "$PY" -m pip check
+          src="$RUNNER_TEMP/alu-vllm-pinned-setup.py"
+          curl --proto '=https' --fail --silent --show-error --max-time 60 --retry 2 \
+            'https://raw.githubusercontent.com/vllm-project/vllm/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/setup.py' \
+            -o "$src"
+          "$PY" -I scripts/verify_host_version_source.py --source "$src"

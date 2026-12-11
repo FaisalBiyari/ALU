@@ -277,8 +277,8 @@ patched wheels do not establish this identity. Qualification requires
 an approved wheel SHA-256, matching filename/metadata, installed package
 bytes and RECORD, and an isolated SDK-prepared import-origin receipt.
 The normal 0.34.0 local version label remains supported, including
-`0.34.0+g62d4bc3c7.rocm100`. The exact prior version failure must still
-be reproduced from its traceback rather than weakening that contract.
+`0.34.0+g62d4bc3c7.rocm100`. The later C16.13 correction addresses the dirty-tree version rejection
+without weakening the host version contract.
 The native D256 source change also requires a fresh engine build.
 
 
@@ -331,8 +331,8 @@ Build the guard-only host in a dedicated prepared build venv:
 ```
 
 This produces variant `c16.9-rocm-compat-v1` and
-`vllm-rocm-host-build.json`. The original no-option host build is
-unchanged; retain that wheel independently. Guard-only modifies only
+`vllm-rocm-host-build.json`. The original no-option host build retains the upstream SCM version path;
+retain that wheel independently. See C16.13 for build-input validation. Guard-only modifies only
 the pinned warmup and attention modules. It does not contain LDS tiling
 or invariant GEMM changes. Either existing LDS build flag produces
 `c16.9-lds-v4`, with the same guards plus the explicitly gated
@@ -343,3 +343,41 @@ installed-module checks verify the complete changed-module inventory,
 distribution identity, RECORD and isolated import origins. No new
 host wheel is distributed or installed automatically. Separate
 environments and verified digests are required for each variant.
+
+## Correction 16.13: exact host variant version (F-15)
+
+The reviewed guard and LDS source changes intentionally dirty the disposable
+checkout. Upstream SCM then reports a development version outside the vLLM
+0.34.0 wheel contract. The builder now verifies the ROCm target, PyTorch
+import/distribution identity and the actual SDK core version before setting
+the pinned upstream VLLM_VERSION_OVERRIDE hook for the wheel-build subprocess
+only. The currently reviewed recipe requires ROCm 10.0.0 (PyTorch's local
+version rocm10.0.0 and the ROCm core library's version 10.0.0). The HIP API
+version is not used as a substitute for the ROCm release. Missing or
+conflicting SDK identity, unsupported release or CPU/CUDA backend refuses the
+variant; do not invent a replacement label. Stock builds do not receive
+the override.
+
+The exact variant version is 0.34.0+g62d4bc3c7.rocm100. The guard-only and
+both LDS selectors can produce the same wheel filename; keep each artifact,
+receipt and approved SHA-256 in a separate directory. The version is not an
+artifact identity. The receipt records the requested version, actual wheel
+version, verified SDK/PyTorch observations, source commit, variant and module
+digests. No independent SCM override, manual persistent version override,
+wheel renaming or METADATA/RECORD modification is permitted. Inherited
+nonempty version, precompiled-wheel, unreviewed source/CMake and FetchContent
+overrides are refused in this builder (including stock); false precompiled
+and suffix switches are discarded. Use a separately reviewed recipe if
+additional source selection is genuinely required. Existing ROCm SDK and
+architecture controls, local lock and pip checks remain in effect.
+
+CPU CI exercises real builder dispatch with mocked compiler/SDK boundaries,
+and the exact pinned upstream version hook using a temporary tagged Git
+repository and hash-pinned setuptools-scm 8.3.1. The latter dependency is
+only for the isolated CPU version regression, not a new host build pin.
+The ROCm suffix and identity inputs in this fixture are simulated. Neither
+test produces a qualified host wheel. The historical temporary override
+build is not a clean-builder pass. A fresh, authorized clean build of stock,
+guard-only, FP16 LDS and BF16 LDS (as required by the supported scope) with
+no manual version override, and exact installed/import/ABI/RECORD and
+physical qualification receipts, remain required before closing F-15.

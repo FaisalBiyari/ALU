@@ -56,6 +56,10 @@ results. FP16 and GPTQ model-level failures still block their claimed scope.
    - c16.9-lds-v4: --lds-fp16 or --lds-bf16 matching the explicit dtype.
      LDS includes guard changes; never combine the flags or call it stock.
 
+   For C16.13 or later, use the builder-generated version policy, not a
+   manually exported version override. Retain each variant's version_policy
+   receipt, exact wheel and installed identity, and actual ROCm stack. An
+   older temporarily overridden build does not qualify the corrected builder.
    A host variant failure is evidence, not permission to replace it silently.
 4. Run the native build/install with the approved commit and no QR first:
 
