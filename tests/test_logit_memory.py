@@ -51,6 +51,32 @@ class LogitMemoryTests(unittest.TestCase):
                 m.wait_memory_release(baseline,receipt,timeout=0,read=lambda:hot,idle=lambda:None)
             self.assertEqual(json.loads(receipt.read_text())["status"],"failed")
 
+    def test_memory_inventory_cannot_pass_empty_or_impossible_telemetry(self):
+        baseline=self.baseline()
+        key=next(iter(baseline))
+        for invalid in ({}, {"invalid": baseline[key]},
+                        {key:{"total_bytes":0,"used_bytes":0}},
+                        {key:{"total_bytes":32*m.GIB,"used_bytes":-1}},
+                        {key:{"total_bytes":32*m.GIB,"used_bytes":33*m.GIB}},
+                        {key:{"total_bytes":32*m.GIB,"used_bytes":False}},
+                        {key:{"total_bytes":32*m.GIB,"used_bytes":1.0}},
+                        {key:{"used_bytes":0}}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                m.memory_within(invalid,invalid)
+        with self.assertRaises(ValueError):
+            m.memory_within(baseline,{key:{"total_bytes":32*m.GIB,"used_bytes":-1}})
+        high={key:{"total_bytes":32*m.GIB,"used_bytes":2*m.GIB}}
+        with self.assertRaises(ValueError):
+            m.memory_within(high,high)
+        self.assertFalse(m.memory_within(baseline,high))
+
+    def test_envelope_refuses_missing_or_undersized_tp_inventory(self):
+        cell={"mbt":8192,"max_len":8192,"gmu":.85,"tp":2}
+        prompts={"a":[1],"b":[2],"c":[3]}
+        for rows in ({}, self.baseline()):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                m.memory_envelope(cell,prompts,1000,rows)
+
     def test_idle_inventory_and_residual_memory_fail_closed(self):
         with self.assertRaises(ValueError):
             m.idle_baseline(2,read=self.baseline,idle=lambda:None)

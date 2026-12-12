@@ -59,7 +59,8 @@ class FullLogitEvidenceTests(unittest.TestCase):
 
 class SealedCaptureTests(unittest.TestCase):
     def fixture(self,folder,arm,*,drift=False,changed=False,lds=False,
-                invariant=False,log="fixture",host_override=None,guard=False):
+                invariant=False,log="fixture",host_override=None,guard=False,
+                release_override=None,ipc_override=None,expected_gpus=None):
         folder.mkdir()
         prompts={"a":[1],"b":[2],"c":[3]}
         envelope={"vocab":12,"max_model_len":256,"max_num_seqs":3,
@@ -82,6 +83,8 @@ class SealedCaptureTests(unittest.TestCase):
                     context["cell"]["arms"] += ["invariant-compat","invariant-active"]
         if host_override:
             context["verified_host"].update(host_override)
+        if expected_gpus is not None:
+            context["expected_gpus"]=expected_gpus
         req={}
         for prefix in ("singleton/","batch/","reverse/","repeat/"):
             for name,ids in prompts.items():
@@ -100,11 +103,13 @@ class SealedCaptureTests(unittest.TestCase):
                     "max_model_len":256,"max_num_seqs":3,"max_num_batched_tokens":512,
                     "cache_dtype":"float16","tp":context["cell"]["tp"],"enable_prefix_caching":False,
                     "enable_extensible_kv_cache":False},"requests":req,"schedule":{}}
-        baseline={"0000:01:00.0":{"total_bytes":32*1024**3,"used_bytes":0}}
+        baseline={f"0000:{i+1:02x}:00.0":{"total_bytes":32*1024**3,"used_bytes":0}
+                  for i in range(expected_gpus or context["cell"]["tp"])}
         save_json(folder/"result.json",value)
-        save_json(folder/"release.json",{"status":"passed","stable_samples":3,
-                  "baseline":baseline,"last":baseline})
-        save_json(folder/"ipc.json",{"worker_exit_code":0,"idle_after":"passed"})
+        save_json(folder/"release.json",dict({"status":"passed","stable_samples":3,
+                  "baseline":baseline,"last":baseline},**(release_override or {})))
+        save_json(folder/"ipc.json",dict({"worker_exit_code":0,"idle_after":"passed"},
+                  **(ipc_override or {})))
         (folder/"worker.log").write_text(log)
         path=folder/"capture.json"
         save_json(path,{"schema":2,"arm":arm,"context":context,"context_sha256":fingerprint(context),
@@ -133,6 +138,40 @@ class SealedCaptureTests(unittest.TestCase):
             (b[0].parent/"release.json").write_text("{}")
             with self.assertRaisesRegex(ValueError,"digest mismatch"):
                 compare_receipts(*a,*b)
+
+    def test_sealed_capture_rejects_impossible_cleanup_receipts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            good=self.fixture(root/"good","compat")
+            invalid={"0000:01:00.0":{"total_bytes":32*1024**3,"used_bytes":-1}}
+            for i, override in enumerate(({"baseline":{},"last":{}},
+                                         {"baseline":invalid,"last":invalid},
+                                         {"stable_samples":3.0},
+                                         {"stable_samples":2},
+                                         {"tolerance_bytes":1024**3})):
+                bad=self.fixture(root/f"bad-{i}","active",release_override=override)
+                with self.subTest(override=override), self.assertRaises(ValueError):
+                    compare_receipts(*good,*bad)
+            bad=self.fixture(root/"bad-exit","active",ipc_override={"worker_exit_code":False})
+            with self.assertRaises(ValueError):
+                compare_receipts(*good,*bad)
+
+    def test_sealed_capture_enforces_reserved_gpu_count_and_historical_tp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            a=self.fixture(root/"a","compat",expected_gpus=4)
+            b=self.fixture(root/"b","active",expected_gpus=4)
+            self.assertEqual(compare_receipts(*a,*b)["status"],"bounded-eager-full-logit-pair-passed")
+            one={"0000:01:00.0":{"total_bytes":32*1024**3,"used_bytes":0}}
+            bad=self.fixture(root/"bad","active",expected_gpus=4,
+                             release_override={"baseline":one,"last":one})
+            with self.assertRaisesRegex(ValueError,"inventory differs"):
+                compare_receipts(*a,*bad)
+            c=self.fixture(root/"lds-a","compat",lds=True,log=self.lds_log())
+            d=self.fixture(root/"lds-b","active",lds=True,log=self.lds_log(),
+                           release_override={"baseline":one,"last":one})
+            with self.assertRaisesRegex(ValueError,"inventory differs"):
+                compare_receipts(*c,*d)
 
     def lds_log(self, *, invariant=False, gemm=True):
         heads = (128,) if invariant else (256,512)

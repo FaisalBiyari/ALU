@@ -398,11 +398,23 @@ def load_receipt(path, sha256):
                 and digest(file)==sha, "capture evidence digest mismatch: "+name)
     release=bounded_json(path.parent/"release.json",MAX_CONTROL_BYTES)
     ipc=bounded_json(path.parent/"ipc.json",MAX_CONTROL_BYTES)
-    from logit_memory import memory_within
-    require(release["status"]=="passed" and release["stable_samples"]>=3
+    from logit_memory import DRAIN_SLOP, memory_within, validate_memory_inventory
+    tp = context["cell"]["tp"]
+    expected_gpus = context.get("expected_gpus")
+    require(type(tp) is int and 1 <= tp <= 8
+            and (expected_gpus is None or
+                 (type(expected_gpus) is int and tp <= expected_gpus <= 8)),
+            "invalid sealed GPU reservation")
+    # Historical receipts lack the explicit reservation count. Even those
+    # must contain a valid inventory covering at least the requested TP.
+    validate_memory_inventory(release["baseline"], minimum_devices=tp,
+                              expected_devices=expected_gpus)
+    require(release["status"]=="passed" and type(release["stable_samples"]) is int
+            and release["stable_samples"]>=3
+            and release.get("tolerance_bytes", DRAIN_SLOP)==DRAIN_SLOP
             and memory_within(release["baseline"],release["last"])
-            and ipc["worker_exit_code"]==0 and ipc["idle_after"]=="passed",
-            "capture worker cleanup not verified")
+            and type(ipc["worker_exit_code"]) is int and ipc["worker_exit_code"]==0
+            and ipc["idle_after"]=="passed", "capture worker cleanup not verified")
     value=bounded_json(path.parent/"result.json",MAX_CAPTURE_BYTES)
     requests=validate_capture(value,receipt["arm"],context["prompts"],
                               context["model_fingerprint"],context=context)
@@ -665,6 +677,7 @@ def controller():
                  "wheels":report["wheels"],"host_wheel_sha256":a.host_wheel_sha256,
                  "verified_host":report["verified_host"],"lds_dtype":a.lds_dtype,
                  "rocm_host_compat":a.rocm_host_compat,"gpu_masks":report["gpu_masks"],
+                 "expected_gpus":a.expected_gpus,
                  "hsa_overrides":report["hsa_overrides"],
                  "host_fingerprint":host_fingerprint(hardware,baseline),"envelope":effective,
                  "probe_sha256":digest(ROOT/"scripts/capture_probe.py"),

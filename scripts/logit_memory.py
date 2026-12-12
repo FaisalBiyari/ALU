@@ -53,12 +53,26 @@ def hardware_memory(root=Path("/sys/class/drm")):
     return rows
 
 
+def validate_memory_inventory(rows, *, minimum_devices=1, expected_devices=None):
+    """Reject empty, malformed or impossible telemetry, including offline receipts."""
+    require(isinstance(rows, dict) and len(rows) >= minimum_devices
+            and (expected_devices is None or len(rows) == expected_devices),
+            "DRM GPU inventory differs from reservation")
+    for bdf, row in rows.items():
+        require(isinstance(bdf, str) and BDF.fullmatch(bdf) is not None
+                and isinstance(row, dict) and set(row) == {"total_bytes","used_bytes"}
+                and type(row["total_bytes"]) is int and type(row["used_bytes"]) is int
+                and row["total_bytes"] > 0 and 0 <= row["used_bytes"] <= row["total_bytes"],
+                "invalid AMD VRAM telemetry")
+    return rows
+
+
 def idle_baseline(expected, *, read=hardware_memory, idle=require_idle):
     idle()
     rows = read()
     # Deliberately require the whole visible DRM inventory to match reservation.
     # Extra devices or missing telemetry need a separately isolated VM.
-    require(len(rows)==expected, "DRM GPU inventory differs from reserved visible device count")
+    validate_memory_inventory(rows, expected_devices=expected)
     require(all(r["used_bytes"] <= MAX_IDLE_USED for r in rows.values()),
             "idle VRAM exceeds 1 GiB on a device; inspect/reset reserved host")
     idle()
@@ -66,6 +80,10 @@ def idle_baseline(expected, *, read=hardware_memory, idle=require_idle):
 
 
 def memory_within(baseline, actual):
+    validate_memory_inventory(baseline)
+    validate_memory_inventory(actual)
+    require(all(v["used_bytes"] <= MAX_IDLE_USED for v in baseline.values()),
+            "invalid non-idle VRAM baseline")
     require(set(actual)==set(baseline) and all(actual[k]["total_bytes"] == v["total_bytes"]
                 for k,v in baseline.items()), "AMD VRAM device inventory changed")
     return all(abs(actual[k]["used_bytes"]-v["used_bytes"]) <= DRAIN_SLOP
@@ -101,6 +119,9 @@ def wait_memory_release(baseline, receipt, *, timeout=150, read=hardware_memory,
 
 def memory_envelope(cell, prompts, vocab, baseline, *, batched_tokens=DEFAULT_BATCHED_TOKENS,
                     requested_gmu=None):
+    validate_memory_inventory(baseline, minimum_devices=cell.get("tp",1))
+    require(all(v["used_bytes"] <= MAX_IDLE_USED for v in baseline.values()),
+            "invalid non-idle VRAM baseline")
     require(type(vocab) is int and 1 < vocab <= 300000, "invalid diagnostic vocab")
     require(type(batched_tokens) is int and 32 <= batched_tokens <= MAX_BATCHED_TOKENS
             and batched_tokens <= cell["mbt"], "diagnostic batched-token cap outside bounds")

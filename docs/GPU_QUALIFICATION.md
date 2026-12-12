@@ -729,7 +729,12 @@ contain every required rank/head-size observation at the requested precision;
 LDS invariant arms additionally require the fixed GEMM observation on every
 TP rank. Missing evidence or a substituted host variant fails review even
 if the captured vectors match exactly. These are launch-policy observations,
-not proof of device completion or whole-model qualification. For
+not proof of device completion or whole-model qualification. The cleanup
+receipt must also contain nonempty, valid per-device VRAM telemetry and the
+frozen drain tolerance. New capture contexts bind the exact reserved GPU
+count; older receipts must cover at least the sealed TP. Missing devices,
+invalid telemetry, incomplete drain samples or unsuccessful worker exit
+cannot be accepted as cleanup evidence. For
 invariance compare invariant-compat only with invariant-active. Keep
 UbuntuAI-01 and UbuntuAI-03 results separate; do not use one host's
 capture as the other's reference. Hardware identity fingerprints,
