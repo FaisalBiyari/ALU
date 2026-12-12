@@ -227,7 +227,10 @@ qr-reference using --compare-captures. Receipt contexts must match
 exactly, including host fingerprint, model, source, wheel, plan,
 precision controls, exact tokens and instrumentation. The new QR
 log evidence is parsed from the hashed worker log, not accepted from
-a claimed route flag. Independent host captures cannot be mixed.
+a claimed route flag. The same applies to LDS attention launch and fixed
+invariant GEMM evidence in independent CPU comparison: require the verified
+host variant, precision and every applicable rank/head-size observation
+from each hashed worker log. Independent host captures cannot be mixed.
 
 Frozen c16.4-v1: prompt and generated mean abs logprob <=0.01 nats,
 max <=0.5 nats, fraction >0.1 nats <=1%; raw/logprob full vector mean

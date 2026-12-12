@@ -722,7 +722,14 @@ evidence, not from an untrusted manifest alone.
 ```
 
 Compare one pair at a time; a matched pair includes self-comparisons
-against singleton outputs, not merely active/compat agreement. For
+against singleton outputs, not merely active/compat agreement. Independent
+CPU comparison repeats the same verified-host variant and launch-evidence
+checks used when sealing a capture. For LDS, the hashed worker log must
+contain every required rank/head-size observation at the requested precision;
+LDS invariant arms additionally require the fixed GEMM observation on every
+TP rank. Missing evidence or a substituted host variant fails review even
+if the captured vectors match exactly. These are launch-policy observations,
+not proof of device completion or whole-model qualification. For
 invariance compare invariant-compat only with invariant-active. Keep
 UbuntuAI-01 and UbuntuAI-03 results separate; do not use one host's
 capture as the other's reference. Hardware identity fingerprints,

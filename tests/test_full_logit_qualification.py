@@ -58,7 +58,8 @@ class FullLogitEvidenceTests(unittest.TestCase):
 
 
 class SealedCaptureTests(unittest.TestCase):
-    def fixture(self,folder,arm,*,drift=False,changed=False):
+    def fixture(self,folder,arm,*,drift=False,changed=False,lds=False,
+                invariant=False,log="fixture",host_override=None,guard=False):
         folder.mkdir()
         prompts={"a":[1],"b":[2],"c":[3]}
         envelope={"vocab":12,"max_model_len":256,"max_num_seqs":3,
@@ -68,6 +69,19 @@ class SealedCaptureTests(unittest.TestCase):
                  "verified_host":{"wheel_sha256":"c"*64},"policy":POLICY,
                  "prompts":prompts,"observe_schedule":False,"gdn_layers":[],
                  "host_fingerprint":("e" if drift else "d")*64,"envelope":envelope}
+        if lds or guard:
+            from lds_host import VARIANT
+            from rocm_host import GUARD_VARIANT
+            context.update(lds_dtype="float16" if lds else None, rocm_host_compat=guard)
+            context["verified_host"].update(
+                variant=VARIANT if lds else GUARD_VARIANT,
+                lds_dtype="float16" if lds else None,import_origin_verified=True)
+            if lds:
+                context["cell"].update(tp=2,lds_head_sizes=[128] if invariant else [256,512])
+                if invariant:
+                    context["cell"]["arms"] += ["invariant-compat","invariant-active"]
+        if host_override:
+            context["verified_host"].update(host_override)
         req={}
         for prefix in ("singleton/","batch/","reverse/","repeat/"):
             for name,ids in prompts.items():
@@ -84,14 +98,14 @@ class SealedCaptureTests(unittest.TestCase):
                          "gpu_memory_utilization":.7},
                "resolved_model_dtype":"torch.float16","resolved_envelope":{
                     "max_model_len":256,"max_num_seqs":3,"max_num_batched_tokens":512,
-                    "cache_dtype":"float16","tp":1,"enable_prefix_caching":False,
+                    "cache_dtype":"float16","tp":context["cell"]["tp"],"enable_prefix_caching":False,
                     "enable_extensible_kv_cache":False},"requests":req,"schedule":{}}
         baseline={"0000:01:00.0":{"total_bytes":32*1024**3,"used_bytes":0}}
         save_json(folder/"result.json",value)
         save_json(folder/"release.json",{"status":"passed","stable_samples":3,
                   "baseline":baseline,"last":baseline})
         save_json(folder/"ipc.json",{"worker_exit_code":0,"idle_after":"passed"})
-        (folder/"worker.log").write_text("fixture")
+        (folder/"worker.log").write_text(log)
         path=folder/"capture.json"
         save_json(path,{"schema":2,"arm":arm,"context":context,"context_sha256":fingerprint(context),
             "files":{n:hashlib.sha256((folder/n).read_bytes()).hexdigest() for n in
@@ -119,6 +133,81 @@ class SealedCaptureTests(unittest.TestCase):
             (b[0].parent/"release.json").write_text("{}")
             with self.assertRaisesRegex(ValueError,"digest mismatch"):
                 compare_receipts(*a,*b)
+
+    def lds_log(self, *, invariant=False, gemm=True):
+        heads = (128,) if invariant else (256,512)
+        rows = [f"ALU_LDS_ROUTE dtype=float16 rank={rank} device=cuda:{rank} D={head} "
+                f"mode=2d tile=16 stages=1 invariant={int(invariant)}"
+                for rank in range(2) for head in heads]
+        if invariant and gemm:
+            rows += [f"ALU_INVARIANT_GEMM_LDS rank={rank} kind=mm dtype=float16 "
+                     "bm=32 bn=64 bk=32 warps=4 stages=1" for rank in range(2)]
+        return "\n".join(rows)+"\n"
+
+    def test_independent_lds_receipts_recheck_all_rank_head_launches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            log=self.lds_log()
+            a=self.fixture(root/"a","compat",lds=True,log=log)
+            b=self.fixture(root/"b","active",lds=True,log=log)
+            result=compare_receipts(*a,*b)
+            self.assertEqual(result["status"],"bounded-eager-full-logit-pair-passed")
+            for role in ("reference","active"):
+                evidence=result["actual_schedule"][role]["lds_launch_policy_evidence"]
+                self.assertEqual({(r["rank"],r["head_size"]) for r in evidence},
+                                 {(rank,head) for rank in range(2) for head in (256,512)})
+            for i, bad in enumerate(("missing launch", "\n".join(log.splitlines()[:-1]),
+                                     log.replace("dtype=float16","dtype=bfloat16"),
+                                     log.replace("rank=1","rank=2"))):
+                c=self.fixture(root/f"bad-{i}","active",lds=True,log=bad)
+                with self.subTest(log=bad), self.assertRaises(ValueError):
+                    compare_receipts(*a,*c)
+
+    def test_independent_invariant_receipts_require_fixed_gemm_every_rank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            log=self.lds_log(invariant=True)
+            a=self.fixture(root/"a","invariant-compat",lds=True,invariant=True,log=log)
+            b=self.fixture(root/"b","invariant-active",lds=True,invariant=True,log=log)
+            result=compare_receipts(*a,*b)
+            self.assertEqual(result["status"],"bounded-eager-full-logit-pair-passed")
+            self.assertEqual(len(result["actual_schedule"]["active"]["invariant_gemm_evidence"]),2)
+            for i,bad in enumerate((self.lds_log(invariant=True,gemm=False),
+                                    "\n".join(log.splitlines()[:-1]),
+                                    log.replace("bm=32","bm=64"))):
+                c=self.fixture(root/f"bad-{i}","invariant-active",lds=True,invariant=True,log=bad)
+                with self.subTest(log=bad), self.assertRaises(ValueError):
+                    compare_receipts(*a,*c)
+
+    def test_receipt_cannot_claim_lds_without_verified_host_identity(self):
+        from lds_host import VARIANT
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for i, override in enumerate(({"variant":"pinned-stock-preimages"},
+                                          {"import_origin_verified":False},
+                                          {"lds_dtype":"bfloat16"})):
+                a=self.fixture(root/f"a-{i}","compat",lds=True,log=self.lds_log(),host_override=override)
+                b=self.fixture(root/f"b-{i}","active",lds=True,log=self.lds_log(),host_override=override)
+                with self.subTest(override=override), self.assertRaises(ValueError):
+                    compare_receipts(*a,*b)
+            a=self.fixture(root/"wrong-a","compat",host_override={"variant":VARIANT})
+            b=self.fixture(root/"wrong-b","active",host_override={"variant":VARIANT})
+            with self.assertRaisesRegex(ValueError,"variant differs"):
+                compare_receipts(*a,*b)
+
+    def test_guard_receipts_require_import_identity_not_lds_launches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            a=self.fixture(root/"a","compat",guard=True)
+            b=self.fixture(root/"b","active",guard=True)
+            result=compare_receipts(*a,*b)
+            self.assertEqual(result["status"],"bounded-eager-full-logit-pair-passed")
+            self.assertNotIn("lds_launch_policy_evidence",result["actual_schedule"]["active"])
+            for i,override in enumerate(({"import_origin_verified":False},{"lds_dtype":"float16"})):
+                a=self.fixture(root/f"bad-a-{i}","compat",guard=True,host_override=override)
+                b=self.fixture(root/f"bad-b-{i}","active",guard=True,host_override=override)
+                with self.assertRaisesRegex(ValueError,"guard-only capture identity"):
+                    compare_receipts(*a,*b)
 
     def test_targeted_metrics_report_non_generated_token(self):
         a={"singleton/a":{"raw_logits":[[4.,2.,1.]]}}

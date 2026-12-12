@@ -333,6 +333,49 @@ def bounded_json(path, limit):
     return json.loads(raw)
 
 
+def capture_route_evidence(log, context, arm):
+    """Apply the same route checks at capture time and CPU receipt review.
+
+    These log observations establish the reported launch policy/submission,
+    not device completion, graph replay or whole-model qualification.
+    """
+    from lds_host import VARIANT, route_evidence
+    from rocm_host import GUARD_VARIANT, invariant_gemm_evidence
+
+    cell = context["cell"]
+    host = context["verified_host"]
+    dtype = context.get("lds_dtype")
+    guard = context.get("rocm_host_compat", False)
+    variant = host.get("variant")
+    require(arm in cell["arms"] and not (dtype and guard),
+            "invalid capture host variant or arm")
+    # Do not let a receipt reinterpret a verified patched host as stock or
+    # substitute the guard-only build for the LDS launch policy.
+    require((variant == VARIANT) == bool(dtype)
+            and (variant == GUARD_VARIANT) == bool(guard),
+            "capture host variant differs from requested compatibility policy")
+    evidence = {}
+    if dtype:
+        require(dtype == cell.get("dtype", "float16")
+                and host.get("lds_dtype") == dtype
+                and host.get("import_origin_verified") is True,
+                "missing verified LDS capture identity")
+        require(arm not in QR_ROUTES, "LDS and QR qualification routes are separate")
+        invariant = arm in ("invariant-compat", "invariant-active")
+        evidence["lds_launch_policy_evidence"] = route_evidence(
+            log, dtype, tp=cell["tp"], heads=cell.get("lds_head_sizes"),
+            invariant=invariant)
+        if invariant:
+            evidence["invariant_gemm_evidence"] = invariant_gemm_evidence(log, cell["tp"])
+    elif guard:
+        require(host.get("import_origin_verified") is True
+                and host.get("lds_dtype") is None,
+                "missing verified guard-only capture identity")
+    if arm in QR_ROUTES:
+        evidence["qr_route_evidence"] = qr_route_evidence(log, cell, arm)
+    return evidence
+
+
 def load_receipt(path, sha256):
     path=Path(path)
     require(re.fullmatch(r"[0-9a-f]{64}",sha256) and digest(path)==sha256,
@@ -365,8 +408,7 @@ def load_receipt(path, sha256):
                               context["model_fingerprint"],context=context)
     inventory=state_inventory(path.parent,value,context)
     schedule=validate_probe_schedule(value,context,requests)
-    if receipt["arm"] in QR_ROUTES:
-        schedule["qr_route_evidence"]=qr_route_evidence(path.parent/"worker.log",context["cell"],receipt["arm"])
+    schedule.update(capture_route_evidence(path.parent/"worker.log",context,receipt["arm"]))
     return receipt,requests,inventory,schedule
 
 
@@ -659,22 +701,12 @@ def controller():
                 require(status==0,"offline full-logit worker failed")
                 require_idle()
                 verify_model(model)
-                if a.lds_dtype:
-                    from lds_host import route_evidence
-                    step["lds_launch_policy_evidence"] = route_evidence(
-                        folder / "worker.log", a.lds_dtype, tp=cell["tp"],
-                        heads=cell.get("lds_head_sizes"),
-                        invariant=arm in ("invariant-compat","invariant-active"))
-                    if arm in ("invariant-compat","invariant-active"):
-                        from rocm_host import invariant_gemm_evidence
-                        step["invariant_gemm_evidence"] = invariant_gemm_evidence(folder/"worker.log",cell["tp"])
+                step.update(capture_route_evidence(folder/"worker.log",context,arm))
                 value=bounded_json(result,MAX_CAPTURE_BYTES)
                 requests=validate_capture(value,arm,prompts,report["model_fingerprint"],context=context)
                 inventory=state_inventory(folder,value,context)
                 step["actual_schedule"]=validate_probe_schedule(value,context,requests)
                 step["state_coverage"]=inventory["coverage"]
-                if arm in QR_ROUTES:
-                    step["qr_route_evidence"]=qr_route_evidence(folder/"worker.log",cell,arm)
                 comparisons=self_compare(requests,prompts,arm)
                 del requests,value,inventory
                 checked_checkout(commit)
