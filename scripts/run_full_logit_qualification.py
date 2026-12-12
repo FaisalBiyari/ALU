@@ -25,6 +25,7 @@ from run_serving_matrix import (ARMS, CORPUS, SEED, exact_ids, model_fingerprint
                                 read_plan, verify_model, tokenize_corpus, arm_controls)
 from qualification_policy import QR_ROUTES, QR_CANDIDATES, qr_route_evidence, PRECISION_CONTROLS
 from model_numerics import POLICY, full_logit_metrics, log_softmax
+from qualification_evidence import MAX_CONTROL_BYTES, read_evidence_json, validate_target_metadata
 from capture_probe import validate_schedule
 from logit_memory import (DEFAULT_BATCHED_TOKENS, memory_envelope, idle_baseline,
                           wait_memory_release, host_fingerprint, fingerprint)
@@ -33,7 +34,6 @@ MAX_VOCAB = 300000
 DECODE_STEPS = 2
 NAMES = ("short", "math", "code")
 MAX_CAPTURE_BYTES = 192 * 1024**2
-MAX_CONTROL_BYTES = 4 * 1024**2
 
 
 def extract_vector(entries, vocab):
@@ -325,12 +325,7 @@ def self_compare(requests, prompts, arm):
 
 
 def bounded_json(path, limit):
-    path = Path(path)
-    require(path.is_file() and not path.is_symlink(), "missing or redirected capture file")
-    with path.open("rb") as stream:
-        raw = stream.read(limit+1)
-    require(len(raw)<=limit, "capture file exceeds diagnostic bound")
-    return json.loads(raw)
+    return read_evidence_json(path,limit)
 
 
 def capture_route_evidence(log, context, arm):
@@ -378,9 +373,9 @@ def capture_route_evidence(log, context, arm):
 
 def load_receipt(path, sha256):
     path=Path(path)
-    require(re.fullmatch(r"[0-9a-f]{64}",sha256) and digest(path)==sha256,
+    require(isinstance(sha256,str) and re.fullmatch(r"[0-9a-f]{64}",sha256),
             "approved capture receipt SHA-256 mismatch")
-    receipt=bounded_json(path,MAX_CONTROL_BYTES)
+    receipt=read_evidence_json(path,MAX_CONTROL_BYTES,sha256=sha256,label="approved capture receipt")
     require(set(receipt)=={"schema","arm","context","context_sha256","files"}
             and receipt["schema"]==2 and receipt["context_sha256"]==fingerprint(receipt["context"]),
             "invalid capture receipt")
@@ -396,8 +391,10 @@ def load_receipt(path, sha256):
         file=path.parent/name
         require(file.is_file() and not file.is_symlink() and re.fullmatch(r"[0-9a-f]{64}",sha)
                 and digest(file)==sha, "capture evidence digest mismatch: "+name)
-    release=bounded_json(path.parent/"release.json",MAX_CONTROL_BYTES)
-    ipc=bounded_json(path.parent/"ipc.json",MAX_CONTROL_BYTES)
+    release=read_evidence_json(path.parent/"release.json",MAX_CONTROL_BYTES,
+                               sha256=receipt["files"]["release.json"],label="capture release evidence")
+    ipc=read_evidence_json(path.parent/"ipc.json",MAX_CONTROL_BYTES,
+                           sha256=receipt["files"]["ipc.json"],label="capture IPC evidence")
     from logit_memory import DRAIN_SLOP, memory_within, validate_memory_inventory
     tp = context["cell"]["tp"]
     expected_gpus = context.get("expected_gpus")
@@ -415,9 +412,12 @@ def load_receipt(path, sha256):
             and memory_within(release["baseline"],release["last"])
             and type(ipc["worker_exit_code"]) is int and ipc["worker_exit_code"]==0
             and ipc["idle_after"]=="passed", "capture worker cleanup not verified")
-    value=bounded_json(path.parent/"result.json",MAX_CAPTURE_BYTES)
+    value=read_evidence_json(path.parent/"result.json",MAX_CAPTURE_BYTES,
+                             sha256=receipt["files"]["result.json"],label="capture result evidence")
     requests=validate_capture(value,receipt["arm"],context["prompts"],
                               context["model_fingerprint"],context=context)
+    validate_target_metadata(context["prompts"],context.get("targets",{}),
+                             context.get("prefix_source"),ARMS,vocab=value["vocab"])
     inventory=state_inventory(path.parent,value,context)
     schedule=validate_probe_schedule(value,context,requests)
     schedule.update(capture_route_evidence(path.parent/"worker.log",context,receipt["arm"]))
@@ -631,28 +631,17 @@ def controller():
         targets={}
         source=None
         if a.prompt_file:
-            import hashlib
-            with a.prompt_file.open("rb") as stream:
-                raw=stream.read(MAX_CONTROL_BYTES+1)
-            require(len(raw)<=MAX_CONTROL_BYTES,"private prefix file exceeds bound")
-            require(re.fullmatch(r"[0-9a-f]{64}",a.prompt_sha256)
-                    and hashlib.sha256(raw).hexdigest()==a.prompt_sha256,"prompt digest mismatch")
-            data = json.loads(raw)
+            data=read_evidence_json(a.prompt_file,MAX_CONTROL_BYTES,sha256=a.prompt_sha256,label="prompt")
             require(set(data) in ({"model_fingerprint","prompts"},
                                   {"model_fingerprint","prompts","targets","source"})
                     and data["model_fingerprint"]==report["model_fingerprint"],"prompt model mismatch")
             prompts=data["prompts"]
             targets=data.get("targets",{})
             source=data.get("source")
-            if source is not None:
-                require(isinstance(source,dict) and set(targets)==set(prompts),
-                        "missing targeted prefix provenance")
-                for name,target in targets.items():
-                    require(type(target["token_id"]) is int and target["token_id"]>=0
-                            and type(target["position"]) is int and target["position"]==len(prompts[name])
-                            and all(type(target[k]) in (int,float) and math.isfinite(target[k])
-                                    for k in ("reference_logprob","candidate_logprob","abs_delta_nats")),
-                            "invalid targeted prefix metadata")
+            validate_prompts(prompts,cell["max_len"])
+            if "targets" in data:
+                require(source is not None and bool(targets),"missing targeted prefix provenance")
+            validate_target_metadata(prompts,targets,source,ARMS)
             report["prompt_sha256"] = a.prompt_sha256
         else:
             prompts = tokenize_corpus(root, {name: CORPUS[name] for name in NAMES},

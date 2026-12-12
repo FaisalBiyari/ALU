@@ -759,8 +759,21 @@ The tool records its original chosen-token log probabilities.
 ```
 
 The default selects three distinct exact prefixes with the largest
-observed differences. To choose a specific set, repeat
-`--position request@position` exactly three times. For Gemma's
+observed differences across the complete matched source request inventory.
+To choose a specific set, repeat `--position request@position` exactly three
+times; explicit matched positions can also be recovered from partial failed
+arms with verified startup and teardown. The requested positions are kept in
+the supplied order. The source matrix must match the original plan, frozen
+policy, model, requested precision and arm controls. Both histories must
+contain exact integer token IDs and valid teacher-forced log probabilities.
+For new matrix runs the prompt inventory and completed arm result hashes
+are also recorded in the matrix; retain the sealed prompt file. Historical
+results may instead use independently approved arm digests and the original
+matrix prompt lengths and repetition histories. JSON digests are verified
+against the bounded bytes actually parsed; duplicate keys, nonfinite
+numbers and redirected final file components are rejected. The prefix
+metadata itself is revalidated when captured or compared. This is a
+diagnostic reproduction, not a new numerical or physical qualification. For Gemma's
 within-arm concurrency issue use the same reference/candidate arm
 and add `--self-concurrent`; it uses the original singleton/concurrent
 short, math and code requests. If the prefixes exceed the bounded

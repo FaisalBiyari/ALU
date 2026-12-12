@@ -28,6 +28,7 @@ from run_gpu_qualification import worker_environment, MASKS
 from qualification_runtime import (private_caches, require_idle, run_qualified_worker,
                                    save_json, stop_group, short_ipc, port_available, log_evidence)
 from model_numerics import POLICY, delta_metrics, logprob_gate, ranked_tail
+from qualification_evidence import MAX_CONTROL_BYTES, read_evidence_json
 from qualification_policy import (QR_ROUTES, QR_CANDIDATES, qr_controls, validate_qr_cell,
                                   qr_route_evidence, PRECISION_CONTROLS)
 
@@ -74,10 +75,7 @@ MAX_RESPONSE = 32 * 1024 * 1024
 
 
 def read_plan(path, expected_gpus, expected_sha256=None):
-    raw = Path(path).read_bytes()
-    if expected_sha256 is not None:
-        require(hashlib.sha256(raw).hexdigest() == expected_sha256, "sealed plan SHA-256 mismatch")
-    data = json.loads(raw)
+    data = read_evidence_json(path, MAX_CONTROL_BYTES, sha256=expected_sha256, label="sealed plan")
     require(isinstance(data, dict) and set(data) == {"schema", "models", "cells"}
             and type(data["schema"]) is int and data["schema"] == 1, "invalid matrix plan")
     require(isinstance(data["models"], dict) and data["models"], "missing models")
@@ -741,7 +739,8 @@ def main():
             cell_dir.mkdir(mode=0o700)
             save_json(cell_dir / "prompt_ids.json", prompts)
             cell_report.update(status="running", requested_dtype=cell.get("dtype", "float16"),
-                               prompt_lengths={n: len(t) for n, t in prompts.items()})
+                               prompt_lengths={n: len(t) for n, t in prompts.items()},
+                               prompt_ids_sha256=digest(cell_dir / "prompt_ids.json"))
             save_json(result_file, report)
             arms = {}
             for arm in cell["arms"]:
@@ -761,6 +760,7 @@ def main():
                     arms[arm] = outcome["requests"]
                     verify_model(model)
                     step["status"] = outcome["status"]
+                    step["result_sha256"] = digest(cell_dir / arm / "result.json")
                     step["self_token_divergences"] = outcome["self_token_divergences"]
                     step["server_log"] = outcome["server_log"]
                     step["ipc"] = f"{cell['id']}/{arm}/ipc.json"
