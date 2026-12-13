@@ -51,7 +51,9 @@ configuration flag cannot fill a current physical gate.
 These are required gate categories, not completed sign-offs. Review
 [dual-host qualification](DUAL_HOST_REQUALIFICATION.md),
 [performance](PERFORMANCE.md), [privacy](PRIVACY_AUDIT.md),
-[provenance](PURITY.md) and [versioning](VERSIONING.md).
+[provenance](PURITY.md), [historical release audit](HISTORICAL_RELEASE_AUDIT.md),
+[dependency qualification](DEPENDENCIES.md), [signed candidate review](RELEASE_CANDIDATE.md)
+and [versioning](VERSIONING.md).
 Do not start physical work without an approved reservation. Do not promote
 a route or publish a new artifact solely because CPU CI passed.
 

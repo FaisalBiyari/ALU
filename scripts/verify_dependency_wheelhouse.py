@@ -161,9 +161,10 @@ def one_header(message,name,required=True):
     return str(values[0]) if values else None
 
 
-def inspect_wheel(path,row,env,tags):
+def inspect_wheel(path,row,env,tags,*,host=False):
     name,version,_,file_tags=parse_wheel_filename(path.name)
-    require(bool(file_tags&tags) and name not in EXCLUDED,"wheel incompatible with target")
+    require(bool(file_tags&tags) and (name=="vllm" if host else name not in EXCLUDED),
+            "wheel incompatible with target or role")
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as stream:
         before=os.fstat(stream.fileno())
