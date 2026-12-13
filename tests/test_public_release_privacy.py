@@ -40,7 +40,7 @@ class PrivacyGateTests(unittest.TestCase):
         self.git("commit", "-qm", message)
 
     def scan(self, *args, repo=None, env=None):
-        result = subprocess.run([sys.executable, str(SCANNER), "--repo",
+        result = subprocess.run([sys.executable, "-I", str(SCANNER), "--repo",
                                  str(repo or self.repo), *args],
                                 capture_output=True, text=True, check=False, env=env)
         self.assertNotIn(FAKE_TOKEN, result.stdout + result.stderr)
@@ -165,6 +165,36 @@ class PrivacyGateTests(unittest.TestCase):
         result=self.scan("--history-only")
         self.assertEqual(result.returncode,2)
         self.assertIn("grafted-history",result.stdout)
+
+    def test_mirror_and_linked_worktree_shared_git_directory(self):
+        mirror=self.root/"mirror.git"
+        self.git("clone","-q","--mirror",str(self.repo),str(mirror))
+        self.assertEqual(self.scan("--history-only",repo=mirror).returncode,0)
+        worktree=self.root/"linked"
+        self.git("worktree","add","-q","-b","fixture-linked",str(worktree))
+        self.assertEqual(self.scan("--history-only",repo=worktree).returncode,0)
+        oid=subprocess.check_output(["git","rev-parse","HEAD"],cwd=self.repo,env=self.env)
+        (self.repo/".git/info/grafts").write_bytes(oid)
+        result=self.scan("--history-only",repo=worktree)
+        self.assertEqual(result.returncode,2)
+        self.assertIn("grafted-history",result.stdout)
+        (self.repo/".git/info/grafts").unlink()
+        (mirror/"objects/info/alternates").write_text(str(self.repo/".git/objects")+"\n")
+        result=self.scan("--history-only",repo=mirror)
+        self.assertEqual(result.returncode,2)
+        self.assertIn("alternate-object-store",result.stdout)
+
+    def test_asset_symlink_and_fifo_are_not_read(self):
+        assets=self.root/"assets"
+        assets.mkdir()
+        target=self.root/"target"
+        target.write_text("fixture")
+        (assets/"link").symlink_to(target)
+        os.mkfifo(assets/"fifo")
+        result=self.scan("--assets",str(assets),"--expected-assets","2")
+        self.assertEqual(result.returncode,2)
+        self.assertEqual(result.stdout.count("not-regular-file"),1)
+        self.assertIn("reason=OSError",result.stdout)
 
     def test_unsupported_compressed_format_is_not_cleared(self):
         assets=self.root/"assets"

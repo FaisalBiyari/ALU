@@ -4,13 +4,13 @@
 import argparse
 import hashlib
 import io
-import json
 import lzma
 import os
 from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import zipfile
 import zlib
 
@@ -159,9 +159,11 @@ def read_exact(handle, size):
     return data
 
 
-def git_path(repo, name):
-    path = Path(os.fsdecode(git(repo, "rev-parse", "--git-path", name).rstrip(b"\n")))
-    return path if path.is_absolute() else repo / path
+def common_git_dir(repo):
+    # --git-path info/grafts honors GIT_GRAFT_FILE, which we deliberately
+    # set to /dev/null. Inspect the physical shared Git directory instead.
+    path = Path(os.fsdecode(git(repo, "rev-parse", "--git-common-dir").rstrip(b"\n")))
+    return (path if path.is_absolute() else repo / path).resolve(strict=True)
 
 
 def ref_snapshot(repo):
@@ -191,10 +193,11 @@ def scan_git(repo, audit):
         audit.gap("git", "partial-or-promisor-clone")
     elif config.returncode != 1:
         audit.gap("git", "local-config-unavailable")
+    common = common_git_dir(repo)
     for name, reason in (("info/grafts", "grafted-history"),
                          ("objects/info/alternates", "alternate-object-store"),
                          ("objects/info/http-alternates", "alternate-object-store")):
-        path = git_path(repo, name)
+        path = common / name
         if path.is_file() and path.stat().st_size:
             audit.gap("git", reason)
     hash_bytes = {b"sha1": 20, b"sha256": 32}[git(repo, "rev-parse", "--show-object-format").strip()]
@@ -253,6 +256,7 @@ def scan_git(repo, audit):
 
 def load_asset_manifest(path):
     """Independently obtained name, size and SHA-256, never filenames in output."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from qualification_evidence import read_evidence_json
     data = read_evidence_json(path, MAX_MANIFEST_BYTES, label="asset manifest")
     if (not isinstance(data, dict) or set(data) != {"schema","assets"}
@@ -284,13 +288,17 @@ def scan_assets(directory, expected, audit, manifest=None):
     for i, path in enumerate(entries, 1):
         location = f"asset-{i}"
         try:
-            if path.is_symlink() or not path.is_file():
-                audit.gap(location, "not-regular-file")
-                continue
-            if path.stat().st_size > audit.max_bytes:
-                audit.gap(location, "asset-too-large")
-                continue
-            with path.open("rb") as handle:
+            # Use the same opened regular file for the size check and scan.
+            # Do not follow final-component symlinks or wait on a FIFO.
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd,"rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    audit.gap(location,"not-regular-file")
+                    continue
+                if info.st_size > audit.max_bytes:
+                    audit.gap(location,"asset-too-large")
+                    continue
                 data = handle.read(audit.max_bytes + 1)
             if len(data) > audit.max_bytes:
                 audit.gap(location, "asset-too-large")
