@@ -15,6 +15,9 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alu_deploy import (HOST_VERSION, REVISION, check_target, clean_env,
                         digest, installed, pip, require, run, sdk_env)
+from lds_host import HOST_COMMIT
+
+HOST_TREE = "b7622e5f8a0560d6eb8ce72536b2fdf0c2614993"
 
 
 def git(args, env, cwd="/"):
@@ -61,6 +64,7 @@ import json
 import os
 from pathlib import Path
 import torch
+import triton
 
 devel = Path(os.environ["ROCM_HOME"]).resolve(strict=True)
 core = (devel.parent / "_rocm_sdk_core").resolve(strict=True)
@@ -81,6 +85,8 @@ for label, root in (("devel", devel), ("core", core)):
     versions[label] = ".".join(str(value.value) for value in values)
 print(json.dumps(dict(torch_version=str(torch.__version__),
                       torch_distribution_version=metadata.version("torch"),
+                      triton_version=str(triton.__version__),
+                      triton_distribution_version=metadata.version("triton"),
                       hip_version=torch.version.hip, cuda_version=torch.version.cuda,
                       rocm_core_versions=versions)))
 """
@@ -187,7 +193,6 @@ def main():
                 "LDS builds already include the ROCm host compatibility guards")
         host_compat = bool(args.rocm_host_compat or args.lds_dtype)
         if host_compat:
-            from lds_host import HOST_COMMIT
             require(args.gpu_arch == "gfx1030" and args.commit.lower() == HOST_COMMIT,
                     "host compatibility requires exact reviewed gfx1030 host source")
             require(not output.exists() and not args.install,
@@ -211,7 +216,12 @@ def main():
             require(not any(line.startswith("160000 ") for line in
                             git(["ls-files", "--stage"], env, checkout).splitlines()),
                     "source has submodules: provide a separately reviewed build recipe with pinned submodule sources")
+            reviewed = expected == HOST_COMMIT and args.gpu_arch == "gfx1030"
+            tree = git(["rev-parse", "HEAD^{tree}"], env, checkout)
+            require(REVISION.fullmatch(tree) and (not reviewed or tree == HOST_TREE),
+                    "host source tree mismatch")
             candidate = None
+            lock_sha = None
             if host_compat:
                 from rocm_host import apply, modules
                 candidate = apply(checkout, expected, bool(args.lds_dtype))
@@ -224,6 +234,7 @@ def main():
                 require(wheelhouse.is_dir(), "wheelhouse must be local")
                 lock = tmp / "requirements.lock"
                 lock.write_text(validate_lock(args.lock.read_text(encoding="utf-8")))
+                lock_sha = digest(lock)
                 pip(["install", "--no-index", "--find-links", str(wheelhouse),
                      "--only-binary=:all:", "--require-hashes", "--no-cache-dir",
                      "-r", str(lock)], env)
@@ -251,6 +262,13 @@ def main():
                 build_env, version_policy = variant_build_environment(
                     env, expected, probe_variant_stack(env))
                 candidate["version_policy"] = version_policy
+            elif reviewed and lock_sha is not None:
+                # Check the same ROCm stack for a release-bound stock build,
+                # but never pass a version override to the stock subprocess.
+                _, version_policy = variant_build_environment(
+                    env, expected, probe_variant_stack(env))
+                version_policy = dict(version_policy, method="upstream-scm-v1",
+                                      expected_version="0.34.0+rocm100")
             run([sys.executable, "setup.py", "bdist_wheel", "-d", str(built)], build_env, checkout)
             wheels = list(built.glob("*.whl"))
             require(len(wheels) == 1, "expected exactly one fresh vLLM wheel")
@@ -263,7 +281,7 @@ def main():
                     "unexpected vLLM wheel name, version or platform")
             if version_policy is not None:
                 require(str(version) == version_policy["expected_version"],
-                        "variant wheel version differs from exact reviewed build policy")
+                        "host wheel version differs from exact reviewed build policy")
             with zipfile.ZipFile(wheels[0]) as archive:
                 entries = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
                 require(len(entries) == 1, "unexpected vLLM metadata inventory")
@@ -278,24 +296,49 @@ def main():
                         and checked["host_commit"] == expected
                         and checked["host_version"] == version_policy["expected_version"],
                         "host wheel candidate source/version mismatch")
+            elif reviewed:
+                from rocm_host import verify_stock_preimages
+                candidate = verify_stock_preimages(wheels[0])
+                require(candidate["host_commit"] == expected
+                        and candidate["host_version"] == str(version),
+                        "stock host preimages or version differ")
+                candidate["version_policy"] = version_policy or {
+                    "method": "upstream-scm-v1", "expected_version": str(version),
+                    "host_commit": expected, "target_device": "rocm", "stack": None}
             output.mkdir(parents=True, exist_ok=not host_compat)
             target = output / wheels[0].name
-            # Exclusive creation; never select newest among old artifacts.
+            report_path = None
+            if candidate is not None:
+                report_path = (output / ("vllm-lds-build.json" if args.lds_dtype
+                                else "vllm-rocm-host-build.json")) if host_compat else target.with_suffix(".build.json")
+                require(not report_path.exists(), "host build receipt already exists")
+                candidate.update(schema=1, source_tree=tree, gpu_arch=args.gpu_arch,
+                                 builder_sha256=digest(Path(__file__).resolve()),
+                                 dependency_lock_sha256=lock_sha, wheel=target.name,
+                                 wheel_sha256=digest(wheels[0]), requested_dtype=args.lds_dtype,
+                                 available_dtypes=["float16", "bfloat16"] if args.lds_dtype else [],
+                                 status="build-only; physical-qualification-required")
+            # Exclusive creation; if a new receipt fails, remove only outputs
+            # created by this invocation, never an older approved artifact.
+            created_report = False
             with wheels[0].open("rb") as src, target.open("xb") as dst:
                 try:
                     shutil.copyfileobj(src, dst)
+                    dst.close()
+                    if report_path is not None:
+                        require(digest(target) == candidate["wheel_sha256"], "copied host wheel differs")
+                        with report_path.open("x", encoding="utf-8") as stream:
+                            created_report = True
+                            json.dump(candidate, stream, indent=2, allow_nan=False)
+                            stream.write("\n")
                 except BaseException:
                     dst.close()
                     target.unlink()
+                    if created_report:
+                        report_path.unlink()
                     raise
             print(f"Built {target}\nSHA-256: {digest(target)}\nSource commit: {expected}", flush=True)
-            if candidate:
-                candidate.update(wheel=target.name, wheel_sha256=digest(target),
-                                 requested_dtype=args.lds_dtype, available_dtypes=["float16", "bfloat16"] if args.lds_dtype else [],
-                                 status="build-only; physical-qualification-required")
-                with (output / ("vllm-lds-build.json" if args.lds_dtype else "vllm-rocm-host-build.json")).open("x", encoding="utf-8") as stream:
-                    json.dump(candidate, stream, indent=2)
-                    stream.write("\n")
+            if host_compat:
                 print("Verified-source host variant; do not replace baseline.", flush=True)
             if args.install:
                 pip(["install", "--no-index", "--no-deps", "--no-cache-dir", str(target)], env)

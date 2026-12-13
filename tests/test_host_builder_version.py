@@ -23,6 +23,8 @@ VERSION = "0.34.0+g62d4bc3c7.rocm100"
 def stack():
     return dict(torch_version="2.13.0+rocm10.0.0",
                 torch_distribution_version="2.13.0+rocm10.0.0",
+                triton_version="3.8.0+git669b31ac.rocm10.0.0",
+                triton_distribution_version="3.8.0+git669b31ac.rocm10.0.0",
                 hip_version="7.15.26333", cuda_version=None,
                 rocm_core_versions={"devel": "10.0.0", "core": "10.0.0"})
 
@@ -100,7 +102,7 @@ class HostVersionPolicyTests(unittest.TestCase):
 
 class HostBuilderDispatchTests(unittest.TestCase):
     def build(self, selector=None, version=VERSION, metadata_version=None,
-              checked_version=None, inherited=None):
+              checked_version=None, inherited=None, locked=False):
         # Exercise main's actual checkout, dispatch, wheel parsing and receipt
         # paths. External Git, SDK, patch application and native compilation
         # are mocked, not claimed as physical qualification.
@@ -114,6 +116,14 @@ class HostBuilderDispatchTests(unittest.TestCase):
                     "--output-dir", str(output)]
             if selector:
                 argv.append(selector)
+            lock_sha = None
+            if locked:
+                wheelhouse = root / "wheelhouse"
+                wheelhouse.mkdir()
+                lock = root / "lock"
+                lock.write_text("torch==2.13.0+rocm10.0.0 --hash=sha256:" + "a"*64 + "\n")
+                lock_sha = builder.digest(lock)
+                argv += ["--wheelhouse",str(wheelhouse),"--lock",str(lock)]
             env = dict(ROCM_HOME=str(sdk), VLLM_TARGET_DEVICE="rocm", PATH="/usr/bin",
                        **(inherited or {}))
             variant = lds_host.VARIANT if selector in ("--lds-fp16", "--lds-bf16") else rocm_host.GUARD_VARIANT
@@ -123,7 +133,7 @@ class HostBuilderDispatchTests(unittest.TestCase):
 
             def git(args, env, cwd="/"):
                 if "rev-parse" in args:
-                    return COMMIT
+                    return builder.HOST_TREE if "HEAD^{tree}" in args else COMMIT
                 if args[0] == "status":
                     return next(statuses)
                 return ""
@@ -152,12 +162,15 @@ class HostBuilderDispatchTests(unittest.TestCase):
             mocks.enter_context(patch.object(rocm_host, "verify_wheel", return_value={
                 "variant": variant, "host_commit": COMMIT, "modules": changed,
                 "host_version": checked_version or version}))
+            mocks.enter_context(patch.object(rocm_host, "verify_stock_preimages", return_value={
+                "variant":"pinned-stock-preimages","host_commit":COMMIT,"modules":changed,
+                "host_version":checked_version or version}))
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
                 result = builder.main()
             receipts = [json.loads(path.read_text()) for path in output.glob("*.json")]
             return dict(result=result, builds=builds, pip_envs=pip_envs, receipts=receipts,
                         probe_calls=probe.call_count, wheels=len(list(output.glob("*.whl"))),
-                        error=err.getvalue())
+                        lock_sha=lock_sha, error=err.getvalue())
 
     def test_guard_and_both_lds_selectors_use_exact_build_only_override(self):
         for selector, dtype in (("--rocm-host-compat", None), ("--lds-fp16", "float16"),
@@ -181,7 +194,27 @@ class HostBuilderDispatchTests(unittest.TestCase):
         self.assertEqual(row["result"], 0, row["error"])
         self.assertEqual(row["probe_calls"], 0)
         self.assertNotIn("VLLM_VERSION_OVERRIDE", row["builds"][0])
-        self.assertEqual(row["receipts"], [])
+        receipt = row["receipts"][0]
+        self.assertEqual(receipt["variant"], "pinned-stock-preimages")
+        self.assertIsNone(receipt["dependency_lock_sha256"])
+        self.assertIsNone(receipt["version_policy"]["stack"])
+
+    def test_locked_stock_receipt_uses_actual_lock_and_no_version_override(self):
+        row = self.build(version="0.34.0+rocm100",locked=True)
+        self.assertEqual(row["result"],0,row["error"])
+        self.assertEqual(row["probe_calls"],1)
+        self.assertNotIn("VLLM_VERSION_OVERRIDE",row["builds"][0])
+        receipt=row["receipts"][0]
+        self.assertEqual(receipt["source_tree"],builder.HOST_TREE)
+        self.assertEqual(receipt["dependency_lock_sha256"],row["lock_sha"])
+        self.assertEqual(receipt["builder_sha256"],builder.digest(builder.__file__))
+        self.assertEqual(receipt["version_policy"]["method"],"upstream-scm-v1")
+        self.assertEqual(receipt["version_policy"]["stack"],stack())
+
+    def test_locked_stock_refuses_non_rocm100_version(self):
+        row=self.build(version="0.34.0",locked=True)
+        self.assertEqual(row["result"],1)
+        self.assertEqual(row["wheels"],0)
 
     def test_dirty_development_or_incorrect_local_label_refused(self):
         for version in ("0.34.1.dev0+g62d4bc3c7.d20261208", "0.34.0+rocm100"):

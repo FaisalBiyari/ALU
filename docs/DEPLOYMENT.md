@@ -163,3 +163,5 @@ ALU acceleration. The initial attention scope is D128; the host
 still owns invariance and uses the 2D path. BF16, graphs and tuned
 invariant LDS combinations are refused. This is not a production
 invariance guarantee. Existing non-invariant FP16 defaults are unchanged.
+
+For the reviewed gfx1030 host, retain the new stock/guard/LDS build receipts. Signed release qualification requires the canonical approved dependency lock and verified stack; ordinary no-lock diagnostics are not a release-qualified build.

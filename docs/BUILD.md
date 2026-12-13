@@ -381,3 +381,18 @@ build is not a clean-builder pass. A fresh, authorized clean build of stock,
 guard-only, FP16 LDS and BF16 LDS (as required by the supported scope) with
 no manual version override, and exact installed/import/ABI/RECORD and
 physical qualification receipts, remain required before closing F-15.
+
+## Correction 20: pinned host build receipts
+
+For the exact reviewed gfx1030 host commit, the source builder now emits a
+stock wheel-specific `.build.json` receipt as well as the existing guard/LDS
+receipt files. It records the upstream source tree, builder SHA-256, actual
+wheel identity, preimages, version policy and SHA-256 of the canonical lock
+actually passed to pip. A pinned stock build using a reviewed lock probes the
+same ROCm 10.0.0 identity as the patched recipe but retains the upstream SCM
+version path (no override). The stack probe records imported and distribution
+versions of both Torch and Triton. A no-lock stock build remains usable for
+separately reviewed diagnostics, but has no sealed dependency-lock or stack
+receipt and is not a signed release candidate. None of these build receipts
+prove the full native binary provenance or actual GPU execution; retain the
+independent compiler, installed dependency, runtime and qualification evidence.
