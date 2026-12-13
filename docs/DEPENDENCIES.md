@@ -212,3 +212,10 @@ setuptools independently of the upstream vLLM runtime constraint; it does
 not change the production host requirements or establish native compatibility.
 A reproducible research result still needs separate publisher/provenance,
 license, dependency closure and target qualification approval.
+
+The first paired build run (49161250733) stopped before setup execution: the
+container's unrelated nonroot UID could not traverse the private tool wheel
+directory. The container now uses the hosted nonroot runner UID/GID and
+mode-0700 writable scratch, without relaxing its network or read-only mount
+restrictions. Root runners are refused. This is a build fixture correction,
+not a change to selector source, tools, or production dependencies.

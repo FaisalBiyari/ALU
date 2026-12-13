@@ -108,8 +108,12 @@ def docker_prefix(config):
 
 
 def command(prefix,inputs,work):
+    # Match the nonroot runner UID/GID so mode-0700 scratch and public
+    # tool inputs stay private and the runner can clean the build outputs.
+    uid,gid=os.getuid(),os.getgid()
+    require(uid>0 and gid>0,"selector research requires a nonroot runner")
     return [*prefix,"run","--rm","--platform=linux/amd64","--network=none",
-            "--read-only","--user=65532:65532","--cap-drop=ALL",
+            "--read-only",f"--user={uid}:{gid}","--cap-drop=ALL",
             "--security-opt=no-new-privileges","--pids-limit=128",
             "--memory=1g","--cpus=2",
             "--tmpfs=/tmp:rw,noexec,nosuid,size=256m",
@@ -195,8 +199,7 @@ def main():
         builds=[]
         for i in range(2):
             work=root/("build-"+str(i))
-            work.mkdir()
-            work.chmod(0o777)
+            work.mkdir(mode=0o700)
             subprocess.run(command(prefix,inputs,work),check=True,timeout=180)
             out=work/"out"
             require(out.is_dir() and not out.is_symlink() and len(list(out.iterdir()))==1,
