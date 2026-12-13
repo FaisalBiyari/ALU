@@ -157,3 +157,35 @@ No downloaded package is installed; no selector is executed; no release or
 research wheel is uploaded. A missing publisher hash is explicitly recorded
 rather than treated as independent authentication. A passing research run
 is not a release gate or approval of a vendor dependency lock.
+
+## Actual root archive results (2026-12-13)
+
+[Public research run 49160693144](https://github.com/FaisalBiyari/ALU/actions/runs/49160693144)
+verified all six requested wheels against their internal RECORD and inspected
+the 24,780-byte selector source. The observed public package metadata, exact
+archive digests, public selector member inventory and root comparison matrix
+are recorded in `ci/rocm100-research-observations.json`. None of the AMD
+index links supplied a SHA-256 fragment. These are independently measured
+byte digests from HTTPS publisher downloads, not independently approved
+publisher signatures or production wheel hashes.
+
+The actual Torch 2.13.0+rocm10.0.0 wheel requires exactly
+triton==3.8.0+git4cff872c.rocm10.0.0. The previously observed
+3.8.0+git669b31ac.rocm10.0.0 is a different, intact archive but conflicts
+with that declared edge. Neither TorchAudio candidate declares a Torch
+requirement; its binary/ABI compatibility must be assessed separately.
+Preserve separate historical and metadata-compatible research arms; do not
+edit Torch metadata or automatically change the production compiler.
+The additional six SDK/device and three bootstrap artifacts are listed, not
+yet archive verified. Full transitive closure and licensing remain open.
+
+The selector source-review workflow repeats the exact source acquisition,
+requires the observed digest and complete member inventory, and compares
+static source bytes with independently retrieved public TheRock Git blobs.
+Generated distribution metadata is split from its template and parsed as
+only reviewed literal assignments and target append calls; arbitrary Python
+is refused. The template prefix must also match a public Git blob. The
+reviewed generator comparison blob comes from TheRock 50dc7263a723e19ebc4a30f41fa9a845857c3869.
+This comparison does not prove the historical build revision. Source review
+is not execution permission or reproducibility evidence; no selector build
+is performed by this workflow.

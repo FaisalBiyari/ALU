@@ -1,0 +1,721 @@
+{
+  "schema": 1,
+  "scope": "public-research-observation-not-install-lock",
+  "source_commit": "8a8094009628c752a797ff3eb92c967435169ce7",
+  "workflow_run": 49160693144,
+  "root_archives": [
+    {
+      "extras": [
+        "device-all",
+        "device-gfx1010",
+        "device-gfx1011",
+        "device-gfx1012",
+        "device-gfx1030",
+        "device-gfx1031",
+        "device-gfx1032",
+        "device-gfx1033",
+        "device-gfx1034",
+        "device-gfx1035",
+        "device-gfx1036",
+        "device-gfx1100",
+        "device-gfx1101",
+        "device-gfx1102",
+        "device-gfx1103",
+        "device-gfx1150",
+        "device-gfx1151",
+        "device-gfx1152",
+        "device-gfx1153",
+        "device-gfx1200",
+        "device-gfx1201",
+        "device-gfx1250",
+        "device-gfx908",
+        "device-gfx90a",
+        "device-gfx942",
+        "device-gfx950",
+        "opt-einsum",
+        "optree",
+        "pyyaml"
+      ],
+      "filename": "torch-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "index_document_sha256": "0b2b2a8d304bdbd40b28af74ac8591fb60d3ed54578894d2cade45c1a13cf40f",
+      "index_sha256": null,
+      "license_expression": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT",
+      "license_file_count": 98,
+      "name": "torch",
+      "publisher_hash_matched": false,
+      "requirements": [
+        "filelock",
+        "typing-extensions>=4.10.0",
+        "setuptools>=77.0.3",
+        "sympy>=1.13.3",
+        "networkx>=2.5.1",
+        "jinja2",
+        "fsspec>=0.8.5",
+        "rocm[libraries]==10.0.0",
+        "triton==3.8.0+git4cff872c.rocm10.0.0",
+        "optree>=0.13.0; extra == \"optree\"",
+        "opt-einsum>=3.3; extra == \"opt-einsum\"",
+        "pyyaml; extra == \"pyyaml\"",
+        "rocm-bootstrap",
+        "amd-torch-device-gfx1010==2.13.0+rocm10.0.0; extra == \"device-gfx1010\"",
+        "amd-torch-device-gfx1011==2.13.0+rocm10.0.0; extra == \"device-gfx1011\"",
+        "amd-torch-device-gfx1012==2.13.0+rocm10.0.0; extra == \"device-gfx1012\"",
+        "amd-torch-device-gfx1030==2.13.0+rocm10.0.0; extra == \"device-gfx1030\"",
+        "amd-torch-device-gfx1031==2.13.0+rocm10.0.0; extra == \"device-gfx1031\"",
+        "amd-torch-device-gfx1032==2.13.0+rocm10.0.0; extra == \"device-gfx1032\"",
+        "amd-torch-device-gfx1033==2.13.0+rocm10.0.0; extra == \"device-gfx1033\"",
+        "amd-torch-device-gfx1034==2.13.0+rocm10.0.0; extra == \"device-gfx1034\"",
+        "amd-torch-device-gfx1035==2.13.0+rocm10.0.0; extra == \"device-gfx1035\"",
+        "amd-torch-device-gfx1036==2.13.0+rocm10.0.0; extra == \"device-gfx1036\"",
+        "amd-torch-device-gfx1100==2.13.0+rocm10.0.0; extra == \"device-gfx1100\"",
+        "amd-torch-device-gfx110x==2.13.0+rocm10.0.0; extra == \"device-gfx1100\"",
+        "amd-torch-device-gfx1101==2.13.0+rocm10.0.0; extra == \"device-gfx1101\"",
+        "amd-torch-device-gfx110x==2.13.0+rocm10.0.0; extra == \"device-gfx1101\"",
+        "amd-torch-device-gfx1102==2.13.0+rocm10.0.0; extra == \"device-gfx1102\"",
+        "amd-torch-device-gfx110x==2.13.0+rocm10.0.0; extra == \"device-gfx1102\"",
+        "amd-torch-device-gfx1103==2.13.0+rocm10.0.0; extra == \"device-gfx1103\"",
+        "amd-torch-device-gfx110x==2.13.0+rocm10.0.0; extra == \"device-gfx1103\"",
+        "amd-torch-device-gfx1150==2.13.0+rocm10.0.0; extra == \"device-gfx1150\"",
+        "amd-torch-device-gfx115x==2.13.0+rocm10.0.0; extra == \"device-gfx1150\"",
+        "amd-torch-device-gfx1151==2.13.0+rocm10.0.0; extra == \"device-gfx1151\"",
+        "amd-torch-device-gfx115x==2.13.0+rocm10.0.0; extra == \"device-gfx1151\"",
+        "amd-torch-device-gfx1152==2.13.0+rocm10.0.0; extra == \"device-gfx1152\"",
+        "amd-torch-device-gfx115x==2.13.0+rocm10.0.0; extra == \"device-gfx1152\"",
+        "amd-torch-device-gfx1153==2.13.0+rocm10.0.0; extra == \"device-gfx1153\"",
+        "amd-torch-device-gfx115x==2.13.0+rocm10.0.0; extra == \"device-gfx1153\"",
+        "amd-torch-device-gfx1200==2.13.0+rocm10.0.0; extra == \"device-gfx1200\"",
+        "amd-torch-device-gfx12-0==2.13.0+rocm10.0.0; extra == \"device-gfx1200\"",
+        "amd-torch-device-gfx1201==2.13.0+rocm10.0.0; extra == \"device-gfx1201\"",
+        "amd-torch-device-gfx12-0==2.13.0+rocm10.0.0; extra == \"device-gfx1201\"",
+        "amd-torch-device-gfx1250==2.13.0+rocm10.0.0; extra == \"device-gfx1250\"",
+        "amd-torch-device-gfx908==2.13.0+rocm10.0.0; extra == \"device-gfx908\"",
+        "amd-torch-device-gfx90a==2.13.0+rocm10.0.0; extra == \"device-gfx90a\"",
+        "amd-torch-device-gfx942==2.13.0+rocm10.0.0; extra == \"device-gfx942\"",
+        "amd-torch-device-gfx950==2.13.0+rocm10.0.0; extra == \"device-gfx950\"",
+        "amd-torch-device-gfx1010==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1011==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1012==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1030==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1031==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1032==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1033==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1034==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1035==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1036==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1100==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1101==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1102==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1103==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx110x==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1150==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1151==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1152==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1153==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx115x==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx12-0==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1200==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1201==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx1250==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx908==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx90a==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx942==2.13.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torch-device-gfx950==2.13.0+rocm10.0.0; extra == \"device-all\""
+      ],
+      "requires_python": ">=3.10",
+      "sha256": "a526f6c098c4dc9982bf1f6c083e0f2090bb8915956c121934620ad366240758",
+      "signature_members": 0,
+      "size": 202639425,
+      "status": "ARCHIVE_RECORD_VERIFIED",
+      "url": "https://stable.repo.amd.com/rocm/pytorch/whl-next/torch/torch-2.13.0%2Brocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "version": "2.13.0+rocm10.0.0"
+    },
+    {
+      "extras": [
+        "device-all",
+        "device-gfx1010",
+        "device-gfx1011",
+        "device-gfx1012",
+        "device-gfx1030",
+        "device-gfx1031",
+        "device-gfx1032",
+        "device-gfx1033",
+        "device-gfx1034",
+        "device-gfx1035",
+        "device-gfx1036",
+        "device-gfx1100",
+        "device-gfx1101",
+        "device-gfx1102",
+        "device-gfx1103",
+        "device-gfx1150",
+        "device-gfx1151",
+        "device-gfx1152",
+        "device-gfx1153",
+        "device-gfx1200",
+        "device-gfx1201",
+        "device-gfx1250",
+        "device-gfx908",
+        "device-gfx90a",
+        "device-gfx942",
+        "device-gfx950",
+        "gdown",
+        "scipy"
+      ],
+      "filename": "torchvision-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "index_document_sha256": "12bb06b568ba82606419b83a435206e3392dc9333a87e66decb2fb78c32c68d4",
+      "index_sha256": null,
+      "license_expression": null,
+      "license_file_count": 1,
+      "name": "torchvision",
+      "publisher_hash_matched": false,
+      "requirements": [
+        "numpy",
+        "torch",
+        "pillow!=8.3.*,>=5.3.0",
+        "gdown>=4.7.3; extra == \"gdown\"",
+        "scipy; extra == \"scipy\"",
+        "rocm-bootstrap",
+        "amd-torchvision-device-gfx1010==0.28.0+rocm10.0.0; extra == \"device-gfx1010\"",
+        "amd-torchvision-device-gfx1011==0.28.0+rocm10.0.0; extra == \"device-gfx1011\"",
+        "amd-torchvision-device-gfx1012==0.28.0+rocm10.0.0; extra == \"device-gfx1012\"",
+        "amd-torchvision-device-gfx1030==0.28.0+rocm10.0.0; extra == \"device-gfx1030\"",
+        "amd-torchvision-device-gfx1031==0.28.0+rocm10.0.0; extra == \"device-gfx1031\"",
+        "amd-torchvision-device-gfx1032==0.28.0+rocm10.0.0; extra == \"device-gfx1032\"",
+        "amd-torchvision-device-gfx1033==0.28.0+rocm10.0.0; extra == \"device-gfx1033\"",
+        "amd-torchvision-device-gfx1034==0.28.0+rocm10.0.0; extra == \"device-gfx1034\"",
+        "amd-torchvision-device-gfx1035==0.28.0+rocm10.0.0; extra == \"device-gfx1035\"",
+        "amd-torchvision-device-gfx1036==0.28.0+rocm10.0.0; extra == \"device-gfx1036\"",
+        "amd-torchvision-device-gfx1100==0.28.0+rocm10.0.0; extra == \"device-gfx1100\"",
+        "amd-torchvision-device-gfx1101==0.28.0+rocm10.0.0; extra == \"device-gfx1101\"",
+        "amd-torchvision-device-gfx1102==0.28.0+rocm10.0.0; extra == \"device-gfx1102\"",
+        "amd-torchvision-device-gfx1103==0.28.0+rocm10.0.0; extra == \"device-gfx1103\"",
+        "amd-torchvision-device-gfx1150==0.28.0+rocm10.0.0; extra == \"device-gfx1150\"",
+        "amd-torchvision-device-gfx1151==0.28.0+rocm10.0.0; extra == \"device-gfx1151\"",
+        "amd-torchvision-device-gfx1152==0.28.0+rocm10.0.0; extra == \"device-gfx1152\"",
+        "amd-torchvision-device-gfx1153==0.28.0+rocm10.0.0; extra == \"device-gfx1153\"",
+        "amd-torchvision-device-gfx1200==0.28.0+rocm10.0.0; extra == \"device-gfx1200\"",
+        "amd-torchvision-device-gfx1201==0.28.0+rocm10.0.0; extra == \"device-gfx1201\"",
+        "amd-torchvision-device-gfx1250==0.28.0+rocm10.0.0; extra == \"device-gfx1250\"",
+        "amd-torchvision-device-gfx908==0.28.0+rocm10.0.0; extra == \"device-gfx908\"",
+        "amd-torchvision-device-gfx90a==0.28.0+rocm10.0.0; extra == \"device-gfx90a\"",
+        "amd-torchvision-device-gfx942==0.28.0+rocm10.0.0; extra == \"device-gfx942\"",
+        "amd-torchvision-device-gfx950==0.28.0+rocm10.0.0; extra == \"device-gfx950\"",
+        "amd-torchvision-device-gfx1010==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1011==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1012==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1030==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1031==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1032==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1033==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1034==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1035==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1036==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1100==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1101==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1102==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1103==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1150==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1151==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1152==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1153==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1200==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1201==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx1250==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx908==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx90a==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx942==0.28.0+rocm10.0.0; extra == \"device-all\"",
+        "amd-torchvision-device-gfx950==0.28.0+rocm10.0.0; extra == \"device-all\""
+      ],
+      "requires_python": ">=3.10,!=3.14.1",
+      "sha256": "745601941f23da40d5634657ee1dec436abb1bc824b632b4be0eaf6f182f9ab6",
+      "signature_members": 0,
+      "size": 1116205,
+      "status": "ARCHIVE_RECORD_VERIFIED",
+      "url": "https://stable.repo.amd.com/rocm/pytorch/whl-next/torchvision/torchvision-0.28.0%2Brocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "version": "0.28.0+rocm10.0.0"
+    },
+    {
+      "extras": [],
+      "filename": "torchaudio-2.11.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "index_document_sha256": "2e56f34304c5e4eafbe61029b8199a37e0bfc9480dadbb70494d18581d788ecf",
+      "index_sha256": null,
+      "license_expression": null,
+      "license_file_count": 1,
+      "name": "torchaudio",
+      "publisher_hash_matched": false,
+      "requirements": [],
+      "requires_python": null,
+      "sha256": "d7e7dc644e8f0ced64e484345d6eb9b0484429aa3a386f4674c6d3b2c9316760",
+      "signature_members": 0,
+      "size": 1455385,
+      "status": "ARCHIVE_RECORD_VERIFIED",
+      "url": "https://stable.repo.amd.com/rocm/pytorch/whl-next/torchaudio/torchaudio-2.11.0%2Brocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "version": "2.11.0+rocm10.0.0"
+    },
+    {
+      "extras": [],
+      "filename": "torchaudio-2.11.0.2+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "index_document_sha256": "2e56f34304c5e4eafbe61029b8199a37e0bfc9480dadbb70494d18581d788ecf",
+      "index_sha256": null,
+      "license_expression": null,
+      "license_file_count": 1,
+      "name": "torchaudio",
+      "publisher_hash_matched": false,
+      "requirements": [],
+      "requires_python": null,
+      "sha256": "2ef3e4d3d7fb2620375c74c945a32bc11d30fb1af799954a65f9f98a63d446ed",
+      "signature_members": 0,
+      "size": 3921605,
+      "status": "ARCHIVE_RECORD_VERIFIED",
+      "url": "https://stable.repo.amd.com/rocm/pytorch/whl-next/torchaudio/torchaudio-2.11.0.2%2Brocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "version": "2.11.0.2+rocm10.0.0"
+    },
+    {
+      "extras": [],
+      "filename": "triton-3.8.0+git4cff872c.rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "index_document_sha256": "4e536cdfc00cb90c16a5f61b4e8cf5eb4270d762308b62888a19f5ca288108db",
+      "index_sha256": null,
+      "license_expression": null,
+      "license_file_count": 1,
+      "name": "triton",
+      "publisher_hash_matched": false,
+      "requirements": [
+        "importlib-metadata; python_version < \"3.10\""
+      ],
+      "requires_python": ">=3.10,<3.15",
+      "sha256": "07f92a10d8c8286c205892c66cded7ea6df226ebff47e44af50805d643611c8a",
+      "signature_members": 0,
+      "size": 427337663,
+      "status": "ARCHIVE_RECORD_VERIFIED",
+      "url": "https://stable.repo.amd.com/rocm/pytorch/whl-next/triton/triton-3.8.0%2Bgit4cff872c.rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "version": "3.8.0+git4cff872c.rocm10.0.0"
+    },
+    {
+      "extras": [],
+      "filename": "triton-3.8.0+git669b31ac.rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "index_document_sha256": "4e536cdfc00cb90c16a5f61b4e8cf5eb4270d762308b62888a19f5ca288108db",
+      "index_sha256": null,
+      "license_expression": null,
+      "license_file_count": 1,
+      "name": "triton",
+      "publisher_hash_matched": false,
+      "requirements": [
+        "importlib-metadata; python_version < \"3.10\""
+      ],
+      "requires_python": ">=3.10,<3.15",
+      "sha256": "5a8738fc5e4ba529ce9f0e87d04b3d59f2ba13e8dc1d5fe6f93e6c8b2f4b3864",
+      "signature_members": 0,
+      "size": 427928529,
+      "status": "ARCHIVE_RECORD_VERIFIED",
+      "url": "https://stable.repo.amd.com/rocm/pytorch/whl-next/triton/triton-3.8.0%2Bgit669b31ac.rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "version": "3.8.0+git669b31ac.rocm10.0.0"
+    },
+    {
+      "build_backend": "setuptools.build_meta",
+      "build_requires": [
+        "setuptools>=70.2.0"
+      ],
+      "filename": "rocm-10.0.0.tar.gz",
+      "index_document_sha256": "590ab7204003cd42b3eb37a7292220cbb8a6d6f3329300944e69c3484fe48c2b",
+      "index_sha256": null,
+      "members": {
+        "rocm-10.0.0": null,
+        "rocm-10.0.0/MANIFEST.in": {
+          "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        "rocm-10.0.0/PKG-INFO": {
+          "git_blob": "780a9ed16995b8da1e29d1ea849a43ded8a68b1d",
+          "sha256": "89555eac6515ccd0d838957d091af2f6d89aa1e551762d8dcaaec41729efc141",
+          "size": 5027
+        },
+        "rocm-10.0.0/README.md": {
+          "git_blob": "ef6ea5eec624fd90d5ec5ebb83954b4333cf75de",
+          "sha256": "0e8688a955ec189173cf7c08be6368f5cec89224d02a5a2653297ee3fb4f1bb6",
+          "size": 304
+        },
+        "rocm-10.0.0/pyproject.toml": {
+          "git_blob": "ca09f26cd20450675b65298facfa327fd084b31a",
+          "sha256": "454694f4a24f1911a90b52e28f9ac289908652cd84c13b5c8be8d0391eb5e8bf",
+          "size": 94
+        },
+        "rocm-10.0.0/setup.cfg": {
+          "git_blob": "8bfd5a12f85b8fbb6c058cf67dd23da690835ea0",
+          "sha256": "1c473cbaee8da5fc46e7f0158794af5cea4414c34a3cf3f180c2001f5e38bd3e",
+          "size": 38
+        },
+        "rocm-10.0.0/setup.py": {
+          "git_blob": "2849d449b9dee187509c90cff56cf40063cc2703",
+          "sha256": "3000c6c838bbfc54447b85aabed545cb4244d17571131a11fbf58c2af0da0a85",
+          "size": 3599
+        },
+        "rocm-10.0.0/src": null,
+        "rocm-10.0.0/src/rocm.egg-info": null,
+        "rocm-10.0.0/src/rocm.egg-info/PKG-INFO": {
+          "git_blob": "780a9ed16995b8da1e29d1ea849a43ded8a68b1d",
+          "sha256": "89555eac6515ccd0d838957d091af2f6d89aa1e551762d8dcaaec41729efc141",
+          "size": 5027
+        },
+        "rocm-10.0.0/src/rocm.egg-info/SOURCES.txt": {
+          "git_blob": "dcc58c01d170ad254ace0ee94722789a481b6eeb",
+          "sha256": "9d35174fc535f82afbcf3c2a6dc168a09d3f16d1abfb0327b5a7386f3240bee4",
+          "size": 532
+        },
+        "rocm-10.0.0/src/rocm.egg-info/dependency_links.txt": {
+          "git_blob": "8b137891791fe96927ad78e64b0aad7bded08bdc",
+          "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+          "size": 1
+        },
+        "rocm-10.0.0/src/rocm.egg-info/entry_points.txt": {
+          "git_blob": "5c92ef45b236959829f6425819f1e1632abda4d6",
+          "sha256": "010e0c4be9ee9200377336f472ac4ec331bc1d273803418bbed1fcda7b78c02c",
+          "size": 52
+        },
+        "rocm-10.0.0/src/rocm.egg-info/requires.txt": {
+          "git_blob": "2cff5f113ee5ed04600c4b53680aa25beee674f3",
+          "sha256": "f1549961af056655ac19ed1050d2117c7327f932eb753ff77492faeff890a6ab",
+          "size": 2384
+        },
+        "rocm-10.0.0/src/rocm.egg-info/top_level.txt": {
+          "git_blob": "cc13f6664f1b90e8d35c8f09e57046efafc6269f",
+          "sha256": "d75add37b6ff92b5224d7b52238eaa81722229cf98cc4ff7518d7f9e5ca76492",
+          "size": 9
+        },
+        "rocm-10.0.0/src/rocm_sdk": null,
+        "rocm-10.0.0/src/rocm_sdk/__init__.py": {
+          "git_blob": "a00052bbd5538fedcc92fc3ca163bfb73a5747b4",
+          "sha256": "ed87e36cc153b7811133fb934ff1f018114c394f32a56aa040663ef66c147c3d",
+          "size": 7172
+        },
+        "rocm-10.0.0/src/rocm_sdk/__main__.py": {
+          "git_blob": "3d51a9fc4a3191698d54e437af556a1949cca47c",
+          "sha256": "da3cf689993144403ebd20543c26d2aae20b0298acb81f590df9e78997c9fbf2",
+          "size": 5275
+        },
+        "rocm-10.0.0/src/rocm_sdk/_devel.py": {
+          "git_blob": "bbf8510881f4190138dc544fdafc7adfd5044b30",
+          "sha256": "608314f7e710bc44e93e3f8b5c729b5072656d15b463ff98123b826d347f1af6",
+          "size": 21526
+        },
+        "rocm-10.0.0/src/rocm_sdk/_dist_info.py": {
+          "git_blob": "e147b74ff6631ba417ad030711d83a0f4a0a7166",
+          "sha256": "de0065098100898af4ffc558f0d54190d89923840bc074c4c194673d0915206d",
+          "size": 18547
+        },
+        "rocm-10.0.0/src/rocm_sdk/tests": null,
+        "rocm-10.0.0/src/rocm_sdk/tests/__init__.py": {
+          "git_blob": "e0c8bf852b66558dbd406d7727f9e4ae883272fa",
+          "sha256": "93bc2a1bff07430091232b651821480b4713d545cf749ef88a44948c6012f73e",
+          "size": 72
+        },
+        "rocm-10.0.0/src/rocm_sdk/tests/base_test.py": {
+          "git_blob": "66412ad20b911a7929d24fa7ce78915885e48672",
+          "sha256": "96594f59efc02bc56c007bc9c3c131503ad26dd07e5f38b81846a9fdb07b4231",
+          "size": 3431
+        },
+        "rocm-10.0.0/src/rocm_sdk/tests/core_test.py": {
+          "git_blob": "c361ae6d4a47f0996b8077e24979b97937a228ec",
+          "sha256": "eceec07f407e815fa5428c04a64715b27aa8984ef7c11ed1d55cc9c9624a1b42",
+          "size": 6177
+        },
+        "rocm-10.0.0/src/rocm_sdk/tests/devel_test.py": {
+          "git_blob": "7f6509469ecae1439bc4d2fe14a2645e9880786b",
+          "sha256": "0b837e2a68ee8560d69cf6787912c73e30bca182663b12136cb8ccf41f371040",
+          "size": 12840
+        },
+        "rocm-10.0.0/src/rocm_sdk/tests/libraries_test.py": {
+          "git_blob": "9a6ae88abfa6c37237743365196c6bafba3a7de7",
+          "sha256": "e87ae6a659c28d3294ab2277b204f732f123a395c343557edd112e46b5225b7f",
+          "size": 5589
+        },
+        "rocm-10.0.0/src/rocm_sdk/tests/utils.py": {
+          "git_blob": "b1df8ed77342c22ca521aa9401116ccbec9c33c4",
+          "sha256": "dcef3d570a52dc79ce03e5c375267a8892fc76cc923e0ee9e4cdfdbdfd364110",
+          "size": 1975
+        }
+      },
+      "name": "rocm",
+      "provides_extra": [
+        "devel",
+        "device",
+        "device-all",
+        "device-gfx1010",
+        "device-gfx1011",
+        "device-gfx1012",
+        "device-gfx1030",
+        "device-gfx1031",
+        "device-gfx1032",
+        "device-gfx1033",
+        "device-gfx1034",
+        "device-gfx1035",
+        "device-gfx1036",
+        "device-gfx1100",
+        "device-gfx1101",
+        "device-gfx1102",
+        "device-gfx1103",
+        "device-gfx1150",
+        "device-gfx1151",
+        "device-gfx1152",
+        "device-gfx1153",
+        "device-gfx1200",
+        "device-gfx1201",
+        "device-gfx1250",
+        "device-gfx908",
+        "device-gfx90a",
+        "device-gfx942",
+        "device-gfx950",
+        "libraries",
+        "profiler"
+      ],
+      "publisher_hash_matched": false,
+      "python_source_files": [
+        "setup.py",
+        "src/rocm_sdk/__init__.py",
+        "src/rocm_sdk/__main__.py",
+        "src/rocm_sdk/_devel.py",
+        "src/rocm_sdk/_dist_info.py",
+        "src/rocm_sdk/tests/__init__.py",
+        "src/rocm_sdk/tests/base_test.py",
+        "src/rocm_sdk/tests/core_test.py",
+        "src/rocm_sdk/tests/devel_test.py",
+        "src/rocm_sdk/tests/libraries_test.py",
+        "src/rocm_sdk/tests/utils.py"
+      ],
+      "requires_dist": [
+        "rocm-sdk-core==10.0.0",
+        "rocm-sdk-libraries==10.0.0; extra == \"libraries\"",
+        "rocm-sdk-device-gfx1010==10.0.0; extra == \"device\"",
+        "rocm-sdk-devel==10.0.0; extra == \"devel\"",
+        "rocm-profiler==10.0.0; extra == \"profiler\"",
+        "rocm-sdk-device-gfx1010==10.0.0; extra == \"device-gfx1010\"",
+        "rocm-sdk-device-gfx1011==10.0.0; extra == \"device-gfx1011\"",
+        "rocm-sdk-device-gfx1012==10.0.0; extra == \"device-gfx1012\"",
+        "rocm-sdk-device-gfx1030==10.0.0; extra == \"device-gfx1030\"",
+        "rocm-sdk-device-gfx1031==10.0.0; extra == \"device-gfx1031\"",
+        "rocm-sdk-device-gfx1032==10.0.0; extra == \"device-gfx1032\"",
+        "rocm-sdk-device-gfx1033==10.0.0; extra == \"device-gfx1033\"",
+        "rocm-sdk-device-gfx1034==10.0.0; extra == \"device-gfx1034\"",
+        "rocm-sdk-device-gfx1035==10.0.0; extra == \"device-gfx1035\"",
+        "rocm-sdk-device-gfx1036==10.0.0; extra == \"device-gfx1036\"",
+        "rocm-sdk-device-gfx1100==10.0.0; extra == \"device-gfx1100\"",
+        "rocm-sdk-device-gfx1101==10.0.0; extra == \"device-gfx1101\"",
+        "rocm-sdk-device-gfx1102==10.0.0; extra == \"device-gfx1102\"",
+        "rocm-sdk-device-gfx1103==10.0.0; extra == \"device-gfx1103\"",
+        "rocm-sdk-device-gfx1150==10.0.0; extra == \"device-gfx1150\"",
+        "rocm-sdk-device-gfx1151==10.0.0; extra == \"device-gfx1151\"",
+        "rocm-sdk-device-gfx1152==10.0.0; extra == \"device-gfx1152\"",
+        "rocm-sdk-device-gfx1153==10.0.0; extra == \"device-gfx1153\"",
+        "rocm-sdk-device-gfx1200==10.0.0; extra == \"device-gfx1200\"",
+        "rocm-sdk-device-gfx1201==10.0.0; extra == \"device-gfx1201\"",
+        "rocm-sdk-device-gfx1250==10.0.0; sys_platform == \"linux\" and extra == \"device-gfx1250\"",
+        "rocm-sdk-device-gfx908==10.0.0; extra == \"device-gfx908\"",
+        "rocm-sdk-device-gfx90a==10.0.0; extra == \"device-gfx90a\"",
+        "rocm-sdk-device-gfx942==10.0.0; sys_platform == \"linux\" and extra == \"device-gfx942\"",
+        "rocm-sdk-device-gfx950==10.0.0; sys_platform == \"linux\" and extra == \"device-gfx950\"",
+        "rocm-sdk-device-gfx1010==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1011==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1012==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1030==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1031==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1032==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1033==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1034==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1035==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1036==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1100==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1101==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1102==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1103==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1150==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1151==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1152==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1153==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1200==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1201==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx1250==10.0.0; sys_platform == \"linux\" and extra == \"device-all\"",
+        "rocm-sdk-device-gfx908==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx90a==10.0.0; extra == \"device-all\"",
+        "rocm-sdk-device-gfx942==10.0.0; sys_platform == \"linux\" and extra == \"device-all\"",
+        "rocm-sdk-device-gfx950==10.0.0; sys_platform == \"linux\" and extra == \"device-all\""
+      ],
+      "sha256": "65b5982249612a310135f5e061b9f28909e8ad718a1ddb3f1abba92298b7216b",
+      "size": 24780,
+      "status": "SOURCE_INSPECTED_NOT_BUILT",
+      "unpacked_bytes": 99671,
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm/rocm-10.0.0.tar.gz",
+      "version": "10.0.0"
+    }
+  ],
+  "supplemental_index_rows": [
+    {
+      "filename": "rocm_sdk_core-10.0.0-py3-none-linux_x86_64.whl",
+      "index_document_sha256": "4916457af1f96b23e0404c6b0cfbb88c22e0e22bf82f873bdea5d48484189c1b",
+      "index_sha256": null,
+      "name": "rocm-sdk-core",
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-core/rocm_sdk_core-10.0.0-py3-none-linux_x86_64.whl",
+      "version": "10.0.0"
+    },
+    {
+      "filename": "rocm_sdk_libraries-10.0.0-py3-none-linux_x86_64.whl",
+      "index_document_sha256": "dafd7edf08e6b5f314172acdcf40af5082bb30f663e8e566b6e0f86d16af41fa",
+      "index_sha256": null,
+      "name": "rocm-sdk-libraries",
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.0.0-py3-none-linux_x86_64.whl",
+      "version": "10.0.0"
+    },
+    {
+      "filename": "rocm_sdk_devel-10.0.0-py3-none-linux_x86_64.whl",
+      "index_document_sha256": "b82b35aa20124d3a4b4bf97be4b4a86b1d413352f0b05e4c4435df9e5f00c2de",
+      "index_sha256": null,
+      "name": "rocm-sdk-devel",
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-devel/rocm_sdk_devel-10.0.0-py3-none-linux_x86_64.whl",
+      "version": "10.0.0"
+    },
+    {
+      "filename": "rocm_sdk_device_gfx1030-10.0.0-py3-none-linux_x86_64.whl",
+      "index_document_sha256": "a22f2cd68eb2e64d0c7a7876cde2363b66ca1ba9185ea4b1ec3e48f8b882105b",
+      "index_sha256": null,
+      "name": "rocm-sdk-device-gfx1030",
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1030/rocm_sdk_device_gfx1030-10.0.0-py3-none-linux_x86_64.whl",
+      "version": "10.0.0"
+    },
+    {
+      "filename": "amd_torch_device_gfx1030-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "index_document_sha256": "8623cdcd1f3bd2828bdff2bbf6201e2e8c2834f61f7b54e116e177e250fc4422",
+      "index_sha256": null,
+      "name": "amd-torch-device-gfx1030",
+      "url": "https://stable.repo.amd.com/rocm/pytorch/whl-next/amd-torch-device-gfx1030/amd_torch_device_gfx1030-2.13.0%2Brocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "version": "2.13.0+rocm10.0.0"
+    },
+    {
+      "filename": "amd_torchvision_device_gfx1030-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "index_document_sha256": "eceb3f20fb98a060fcdf3019ae1b4b03ed10a2b675ca77d3c9b449e3bd736226",
+      "index_sha256": null,
+      "name": "amd-torchvision-device-gfx1030",
+      "url": "https://stable.repo.amd.com/rocm/pytorch/whl-next/amd-torchvision-device-gfx1030/amd_torchvision_device_gfx1030-0.28.0%2Brocm10.0.0-cp312-cp312-linux_x86_64.whl",
+      "version": "0.28.0+rocm10.0.0"
+    },
+    {
+      "filename": "rocm_bootstrap-0.1.0-py3-none-any.whl",
+      "index_document_sha256": "7dbf45c3fd863a4fd0c5d51b76c0e0066e83ed92d37685a2aaf833363fc062eb",
+      "index_sha256": null,
+      "name": "rocm-bootstrap",
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-bootstrap/rocm_bootstrap-0.1.0-py3-none-any.whl",
+      "version": "0.1.0"
+    },
+    {
+      "filename": "rocm_bootstrap-0.2.0-py3-none-any.whl",
+      "index_document_sha256": "7dbf45c3fd863a4fd0c5d51b76c0e0066e83ed92d37685a2aaf833363fc062eb",
+      "index_sha256": null,
+      "name": "rocm-bootstrap",
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-bootstrap/rocm_bootstrap-0.2.0-py3-none-any.whl",
+      "version": "0.2.0"
+    },
+    {
+      "filename": "rocm_bootstrap-0.3.0-py3-none-any.whl",
+      "index_document_sha256": "7dbf45c3fd863a4fd0c5d51b76c0e0066e83ed92d37685a2aaf833363fc062eb",
+      "index_sha256": null,
+      "name": "rocm-bootstrap",
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-bootstrap/rocm_bootstrap-0.3.0-py3-none-any.whl",
+      "version": "0.3.0"
+    }
+  ],
+  "root_matrix": [
+    {
+      "conflicts": [],
+      "missing": [],
+      "root_edges": [
+        {
+          "from": "torch",
+          "requirement": "rocm[libraries]==10.0.0"
+        },
+        {
+          "from": "torch",
+          "requirement": "triton==3.8.0+git4cff872c.rocm10.0.0"
+        },
+        {
+          "from": "torchvision",
+          "requirement": "torch"
+        }
+      ],
+      "status": "ROOT_EDGES_COMPATIBLE",
+      "torchaudio": "2.11.0+rocm10.0.0",
+      "triton": "3.8.0+git4cff872c.rocm10.0.0"
+    },
+    {
+      "conflicts": [
+        {
+          "from": "torch",
+          "requirement": "triton==3.8.0+git4cff872c.rocm10.0.0",
+          "selected": "3.8.0+git669b31ac.rocm10.0.0"
+        }
+      ],
+      "missing": [],
+      "root_edges": [
+        {
+          "from": "torch",
+          "requirement": "rocm[libraries]==10.0.0"
+        },
+        {
+          "from": "torch",
+          "requirement": "triton==3.8.0+git4cff872c.rocm10.0.0"
+        },
+        {
+          "from": "torchvision",
+          "requirement": "torch"
+        }
+      ],
+      "status": "ROOT_CONFLICT",
+      "torchaudio": "2.11.0+rocm10.0.0",
+      "triton": "3.8.0+git669b31ac.rocm10.0.0"
+    },
+    {
+      "conflicts": [],
+      "missing": [],
+      "root_edges": [
+        {
+          "from": "torch",
+          "requirement": "rocm[libraries]==10.0.0"
+        },
+        {
+          "from": "torch",
+          "requirement": "triton==3.8.0+git4cff872c.rocm10.0.0"
+        },
+        {
+          "from": "torchvision",
+          "requirement": "torch"
+        }
+      ],
+      "status": "ROOT_EDGES_COMPATIBLE",
+      "torchaudio": "2.11.0.2+rocm10.0.0",
+      "triton": "3.8.0+git4cff872c.rocm10.0.0"
+    },
+    {
+      "conflicts": [
+        {
+          "from": "torch",
+          "requirement": "triton==3.8.0+git4cff872c.rocm10.0.0",
+          "selected": "3.8.0+git669b31ac.rocm10.0.0"
+        }
+      ],
+      "missing": [],
+      "root_edges": [
+        {
+          "from": "torch",
+          "requirement": "rocm[libraries]==10.0.0"
+        },
+        {
+          "from": "torch",
+          "requirement": "triton==3.8.0+git4cff872c.rocm10.0.0"
+        },
+        {
+          "from": "torchvision",
+          "requirement": "torch"
+        }
+      ],
+      "status": "ROOT_CONFLICT",
+      "torchaudio": "2.11.0.2+rocm10.0.0",
+      "triton": "3.8.0+git669b31ac.rocm10.0.0"
+    }
+  ]
+}
