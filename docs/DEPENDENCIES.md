@@ -139,3 +139,21 @@ three for the selector and records every selected transitive extra in the
 schema-2 closure. The generated lock preserves them explicitly; the candidate
 verifier rejects actual host metadata selecting an extra absent from that lock.
 This is a new lock format; regenerate any earlier schema-1 research closure.
+
+## Hosted AMD archive research
+
+The separate read-only ROCm 10.0 public archive research workflow examines
+the exact Torch, TorchVision, two TorchAudio and two Triton wheel candidates
+plus the selector source archive. It reads publisher indexes, downloads
+bounded archives to temporary storage, verifies SHA-256 against any publisher
+index fragment, validates wheel RECORD and metadata, and inspects selector
+source member identities and static build declarations without extracting or
+executing source. SDK/device/bootstrap packages are cataloged separately;
+large device archives are not downloaded in this first pass. The public root
+matrix checks actual wheel-to-wheel version constraints, not complete
+transitive compatibility. Its source hash inventory is for subsequent
+independent TheRock source reconciliation and reproducible isolated builds.
+No downloaded package is installed; no selector is executed; no release or
+research wheel is uploaded. A missing publisher hash is explicitly recorded
+rather than treated as independent authentication. A passing research run
+is not a release gate or approval of a vendor dependency lock.
