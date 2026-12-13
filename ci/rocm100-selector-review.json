@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "workflow_run": 49161019124,
+  "source_commit": "44e9228a28e5d19ce37f6117d18b4e2c17b4df3b",
+  "generated": {
+    "default_target": "gfx1010",
+    "libraries_arch_neutral": true,
+    "public_template_matched": true,
+    "suffix": "",
+    "target_groups": {
+      "AVAILABLE_TARGET_FAMILIES": [
+        "gfx1010",
+        "gfx1011",
+        "gfx1012",
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1033",
+        "gfx1034",
+        "gfx1035",
+        "gfx1036",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+        "gfx1200",
+        "gfx1201",
+        "gfx1250",
+        "gfx908",
+        "gfx90a",
+        "gfx942",
+        "gfx950"
+      ],
+      "LINUX_TARGET_FAMILIES": [
+        "gfx1010",
+        "gfx1011",
+        "gfx1012",
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1033",
+        "gfx1034",
+        "gfx1035",
+        "gfx1036",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+        "gfx1200",
+        "gfx1201",
+        "gfx1250",
+        "gfx908",
+        "gfx90a",
+        "gfx942",
+        "gfx950"
+      ],
+      "WINDOWS_TARGET_FAMILIES": [
+        "gfx1010",
+        "gfx1011",
+        "gfx1012",
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1033",
+        "gfx1034",
+        "gfx1035",
+        "gfx1036",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+        "gfx1200",
+        "gfx1201",
+        "gfx908",
+        "gfx90a"
+      ]
+    },
+    "template_git_blob": "f76df7993d6a5ccb625924dd23f185789ad7fd02",
+    "template_size": 15308,
+    "trailer_sha256": "80b30ca2591d1d86f767b13afcdd00fa1bcb14b12099de138fcf36a5c6e900c1"
+  },
+  "generator_comparison_blob": "d993dcd7a8001ae7a46c170d90d6012ce15f4af8",
+  "scope": "public-selector-static-review",
+  "selector_built": false,
+  "source_sha256": "65b5982249612a310135f5e061b9f28909e8ad718a1ddb3f1abba92298b7216b",
+  "static_templates": [
+    {
+      "git_blob": "2849d449b9dee187509c90cff56cf40063cc2703",
+      "matched": true,
+      "path": "setup.py"
+    },
+    {
+      "git_blob": "a00052bbd5538fedcc92fc3ca163bfb73a5747b4",
+      "matched": true,
+      "path": "src/rocm_sdk/__init__.py"
+    },
+    {
+      "git_blob": "3d51a9fc4a3191698d54e437af556a1949cca47c",
+      "matched": true,
+      "path": "src/rocm_sdk/__main__.py"
+    },
+    {
+      "git_blob": "bbf8510881f4190138dc544fdafc7adfd5044b30",
+      "matched": true,
+      "path": "src/rocm_sdk/_devel.py"
+    },
+    {
+      "git_blob": "e0c8bf852b66558dbd406d7727f9e4ae883272fa",
+      "matched": true,
+      "path": "src/rocm_sdk/tests/__init__.py"
+    },
+    {
+      "git_blob": "66412ad20b911a7929d24fa7ce78915885e48672",
+      "matched": true,
+      "path": "src/rocm_sdk/tests/base_test.py"
+    },
+    {
+      "git_blob": "c361ae6d4a47f0996b8077e24979b97937a228ec",
+      "matched": true,
+      "path": "src/rocm_sdk/tests/core_test.py"
+    },
+    {
+      "git_blob": "7f6509469ecae1439bc4d2fe14a2645e9880786b",
+      "matched": true,
+      "path": "src/rocm_sdk/tests/devel_test.py"
+    },
+    {
+      "git_blob": "9a6ae88abfa6c37237743365196c6bafba3a7de7",
+      "matched": true,
+      "path": "src/rocm_sdk/tests/libraries_test.py"
+    },
+    {
+      "git_blob": "b1df8ed77342c22ca521aa9401116ccbec9c33c4",
+      "matched": true,
+      "path": "src/rocm_sdk/tests/utils.py"
+    },
+    {
+      "git_blob": "ca09f26cd20450675b65298facfa327fd084b31a",
+      "matched": true,
+      "path": "pyproject.toml"
+    }
+  ],
+  "status": "STATIC_SOURCE_RECONCILED"
+}

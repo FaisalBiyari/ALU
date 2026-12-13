@@ -189,3 +189,26 @@ reviewed generator comparison blob comes from TheRock 50dc7263a723e19ebc4a30f41f
 This comparison does not prove the historical build revision. Source review
 is not execution permission or reproducibility evidence; no selector build
 is performed by this workflow.
+
+## Paired ROCm 10.0 selector build research
+
+Static review run 49161019124 independently matched all eleven static files
+and the generated distribution template prefix. The exact template is public
+TheRock Git blob f76df7993d6a5ccb625924dd23f185789ad7fd02; the reviewed literal
+trailer SHA-256 is 80b30ca2591d1d86f767b13afcdd00fa1bcb14b12099de138fcf36a5c6e900c1.
+The source default is gfx1010, so explicit gfx1030 selection is mandatory.
+The result is frozen in ci/rocm100-selector-review.json as research evidence.
+
+The paired-build workflow reacquires the exact archive and repeats its
+source reconciliation before executing the reviewed setup backend. It uses
+a digest-pinned Python OCI image and hash-pinned packaging, setuptools
+84.1.0 and wheel build tools. Both disposable build containers are nonroot,
+network-disabled, read-only except for private scratch, capability-dropped
+and have no GPU devices, Docker socket or repository credentials. Build
+outputs must be identical, pure Python, match the source files and select
+the exact ROCm 10.0.0 core, libraries, devel and gfx1030 device packages.
+The output archive is not published. The isolated selector build uses
+setuptools independently of the upstream vLLM runtime constraint; it does
+not change the production host requirements or establish native compatibility.
+A reproducible research result still needs separate publisher/provenance,
+license, dependency closure and target qualification approval.
