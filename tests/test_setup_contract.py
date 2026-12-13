@@ -76,6 +76,7 @@ class SetupContractTests(unittest.TestCase):
         self.assertEqual(result["install_requires"], ["torch"])
         self.assertEqual(set(result["license_files"]), {
             "LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt",
+            "LICENSES/flash-linear-attention-MIT.txt",
         })
         for ext in extensions:
             self.assertEqual(tuple(ext.sources), manifest.NATIVE_SOURCES[ext.name])
