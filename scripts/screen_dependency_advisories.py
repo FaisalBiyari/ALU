@@ -82,6 +82,23 @@ def screen(identities,request=osv_query):
     return result
 
 
+def cpu_lock(content):
+    result=set()
+    names=set()
+    for line in content.splitlines():
+        line=line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match=re.fullmatch(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9.+!-]+) --hash=sha256:([a-f0-9]{64})",line)
+        require(match is not None,"invalid exact hashed CPU pin")
+        name=canonicalize_name(match[1])
+        require(name not in names,"duplicate CPU lock name")
+        names.add(name)
+        result.add((name,str(Version(match[2]))))
+    require(bool(result),"empty CPU lock")
+    return result
+
+
 def public_pins(source):
     env,_=target_environment({"python_full_version":"3.12.16","glibc_minor":39,
                               "platform_release":"","platform_version":""})
@@ -103,17 +120,16 @@ def public_pins(source):
         else:
             unresolved.add(n)
     unresolved-= {n for n,_ in pinned}
-    cpu=parse_requirement_lines((ROOT/"ci/cpu-requirements.txt").read_bytes())
-    for r in cpu:
-        s=list(r.specifier)
-        require(len(s)==1 and s[0].operator=="==" and "*" not in s[0].version,
-                "nonexact CPU pin")
-    cpu_pins={(canonicalize_name(r.name),str(Version(list(r.specifier)[0].version))) for r in cpu}
+    cpu_pins=cpu_lock((ROOT/"ci/cpu-requirements.txt").read_text())
+    torch=cpu_lock((ROOT/"ci/cpu-torch-requirements.txt").read_text())
+    require(len(torch)==1 and next(iter(torch))[0]=="torch","CPU torch lock changed")
+    require(not ({n for n,_ in cpu_pins}&{n for n,_ in torch}),"duplicate CPU lock names")
     workflow=(ROOT/".github/workflows/cpu.yml").read_text()
-    torch=re.findall(r"'torch==([^']+)'",workflow)
     scm=re.findall(r"'setuptools-scm==([^\s']+) --hash=sha256:[a-f0-9]{64}'",workflow)
-    require(len(torch)==len(scm)==1,"CPU workflow pins changed")
-    cpu_pins.update({("torch",str(Version(torch[0]))),("setuptools-scm",str(Version(scm[0])))})
+    require(len(scm)==1,"CPU SCM workflow pin changed")
+    require("setuptools-scm" not in {n for n,_ in cpu_pins|torch},"duplicate CPU SCM pin")
+    cpu_pins.update(torch)
+    cpu_pins.add(("setuptools-scm",str(Version(scm[0]))))
     return sorted(cpu_pins),sorted(pinned),sorted(unresolved)
 
 

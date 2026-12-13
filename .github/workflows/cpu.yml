@@ -41,8 +41,9 @@ jobs:
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/alu-cpu"
           PY="$RUNNER_TEMP/alu-cpu/bin/python"
-          "$PY" -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps -r ci/cpu-requirements.txt
-          "$PY" -m pip --isolated install --index-url https://download.pytorch.org/whl/cpu --only-binary=:all: --no-deps 'torch==2.10.0+cpu'
+          "$PY" -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r ci/cpu-requirements.txt
+          "$PY" -I scripts/verify_cpu_torch_index.py
+          "$PY" -m pip --isolated install --index-url https://download.pytorch.org/whl/cpu --only-binary=:all: --no-deps --require-hashes -r ci/cpu-torch-requirements.txt
           "$PY" -m pip check
           "$PY" -c 'import torch; assert torch.version.hip is None and torch.version.cuda is None; print(torch.__version__)'
       - name: Strict CPU regression and source staging

@@ -101,3 +101,17 @@ response-coverage error is not a clean result. Unresolved requirements and the
 actual complete vendor/runtime/build closure still need their own audit.
 No private wheelhouse manifests, host data, private package names or logs are
 submitted to the service by the workflow.
+
+## CPU test security remediation
+
+The CPU-only pins were revised after the exact-identity advisory screen:
+setuptools 84.1.0, wheel 0.46.2, filelock 4.5.2, fsspec 2026.6.0 and
+Torch 2.13.0+cpu. The PyPI wheel digests come from the exact release file
+pages (https://pypi.org/project/NAME/VERSION/); binary MarkupSafe and NumPy
+pins select CPython 3.12 Linux x86_64 wheels. The CPU Torch digest candidate
+was independently reported in [this public PyTorch forum discussion](https://discuss.pytorch.org/t/build-provenance-and-component-notice-evidence-for-one-exact-torch-cpu-wheel/225950).
+The test workflow requires the official publisher index to corroborate it
+before pip downloads and verifies the wheel. This is not a publisher build
+attestation or production artifact approval. Verify the actual CPU and OSV
+workflow outcomes after every change. These updates do not relax any
+upstream production ROCm dependency constraint or qualify native ABI.

@@ -10,10 +10,12 @@ does not persist credentials. No secrets, self-hosted runner, release
 publication, package upload, or GPU access are needed.
 
 The exact CPU test package pins in ci/cpu-requirements.txt and the separately
-pinned CPU torch wheel are installed from PyPI and the official PyTorch CPU
-index, respectively. They are test-only pins, not a hash-locked production
-ROCm dependency set. Installation is binary-only, with explicit dependency
-versions and pip check; no fallback to CUDA or ROCm downloads. Update the
+pinned CPU torch wheel in ci/cpu-torch-requirements.txt are installed from
+PyPI and the official PyTorch CPU index, respectively. Both locks are for
+CPython 3.12 Linux x86_64 only. Every selected wheel has an exact SHA-256,
+and the Torch index digest is checked before installation. These are test-only
+pins, not a production ROCm dependency set. Installation is binary-only,
+with pip check and no fallback to CUDA or ROCm downloads. Update the
 pins and validate CI together when changing the test stack.
 
 The runner scripts/run_ci_tests.py enforces the source-only tracked tree
@@ -35,8 +37,9 @@ execute.
 Run locally in a dedicated Python 3.12 CPU test venv:
 
 ```bash
-python -m pip install --index-url https://pypi.org/simple --only-binary=:all: --no-deps -r ci/cpu-requirements.txt
-python -m pip install --index-url https://download.pytorch.org/whl/cpu --only-binary=:all: --no-deps 'torch==2.10.0+cpu'
+python -m pip install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r ci/cpu-requirements.txt
+python -I scripts/verify_cpu_torch_index.py
+python -m pip install --index-url https://download.pytorch.org/whl/cpu --only-binary=:all: --no-deps --require-hashes -r ci/cpu-torch-requirements.txt
 python -m pip check
 python -I scripts/run_ci_tests.py
 python -I scripts/build_addon_wheel.py --output-dir /path/to/new-private-output

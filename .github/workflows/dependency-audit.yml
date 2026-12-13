@@ -8,6 +8,7 @@ on:
       - 'scripts/screen_dependency_advisories.py'
       - 'scripts/verify_dependency_wheelhouse.py'
       - 'ci/cpu-requirements.txt'
+      - 'ci/cpu-torch-requirements.txt'
       - '.github/workflows/cpu.yml'
   workflow_dispatch:
 permissions:
