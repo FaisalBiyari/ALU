@@ -74,6 +74,9 @@ class SetupContractTests(unittest.TestCase):
         self.assertEqual(result["version"], runpy.run_path(str(ROOT / "wheel/alu_attn/_version.py"))["__version__"])
         self.assertEqual(result["python_requires"], ">=3.12,<3.13")
         self.assertEqual(result["install_requires"], ["torch"])
+        self.assertEqual(set(result["license_files"]), {
+            "LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt",
+        })
         for ext in extensions:
             self.assertEqual(tuple(ext.sources), manifest.NATIVE_SOURCES[ext.name])
             self.assertIn("--offload-arch=gfx1030", ext.extra_compile_args["nvcc"])

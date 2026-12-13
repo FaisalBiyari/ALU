@@ -34,6 +34,31 @@ lineage rather than asserting that every line or later addition is upstream code
 | `wheel/alu_attn/layers/`, `modules/`, `ops/` | Corresponding compatibility modules under `package/fable_attn/` |
 | `setup.py` | Historical build layout under `package/setup.py`; substantially changed |
 
+## Pinned vLLM host compatibility source
+
+The optional compatibility builders operate on exact upstream preimages from
+[vLLM commit 62d4bc3c7e33](https://github.com/vllm-project/vllm/tree/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca).
+The reviewed files carry Apache-2.0 SPDX identifiers and vLLM contributor
+copyright notices. The unified-attention file also contains individual author
+attribution. Preserve these headers, including individual notices, in patched
+files. The ALU patch scripts include source anchor excerpts and insert
+identified ALU compatibility changes; they do not establish original authorship
+of the surrounding host implementation.
+
+| Upstream file | Pinned Git blob |
+| --- | --- |
+| `LICENSE` | `261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64` |
+| `vllm/v1/attention/ops/triton_unified_attention.py` | `3cb96878b1246bdc94b9d8b2ed79b95804f83f4a` |
+| `vllm/model_executor/warmup/kernel_warmup.py` | `bfb04f2c4c2fb82f69e3831665f73c350b1e8313` |
+| `vllm/model_executor/determinism/batch_invariant.py` | `0fa3d77c1d44ec0890dc0f588769cc93d80c1489` |
+
+The exact upstream [license](../LICENSES/vLLM-Apache-2.0.txt) is retained
+in source staging and required in the ALU engine wheel, alongside NOTICE
+and the existing 2kiss license. This is additional attribution, not a claim
+that the engine bundles the complete host implementation. Independently
+inspect the actual separately built host wheel and its corresponding source,
+licenses, notices, build inputs and dependencies before distribution.
+
 ## Evidence and limitations
 
 On 2026-12-05, the initial ALU snapshot and current source were compared with
@@ -47,6 +72,13 @@ dispatcher, and compatibility modules. The historical `fa2_gfx1030.hip` variant
 is not present in the current tree, but remains in repository history.
 Different line counts, renamed symbols, removal of attribution markers,
 and wheel-to-tree comparisons do not establish independent authorship.
+
+Historical descriptions of later code as original or "from scratch" are not
+independent provenance evidence. References to collective algorithms, GPTQ
+and ExLlama dequantization schemes, GDN/FLA recurrences and GEMM reference
+implementations are review leads, not evidence by themselves of copied code
+or a license violation. Trace the relevant implementations and source
+history before making attribution or originality claims.
 
 This review has not established exhaustive third-party provenance. It has
 not cleared every QuickReduce, GEMM, GDN, W4A16 or other later implementation

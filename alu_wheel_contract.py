@@ -46,7 +46,7 @@ def package_info(root, kind):
     if kind == "engine":
         package, source = "alu_attn", root / "wheel/alu_attn"
         files = source.rglob("*.py")
-        licenses = {p: root / p for p in ("LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt")}
+        licenses = {p: root / p for p in ("LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt")}
         tag = "cp312-cp312-linux_x86_64"
     elif kind == "addon":
         package, source = "alu_qwen3827", root / "addons/alu_qwen3827"

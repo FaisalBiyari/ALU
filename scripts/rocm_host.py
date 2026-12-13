@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Source anchors from Apache-2.0 vLLM code, copyright contributors to the
+# vLLM project. See NOTICE and LICENSES/vLLM-Apache-2.0.txt.
 """C16.9 exact host-source compatibility; no installed-source modifications."""
 import ast
 import base64

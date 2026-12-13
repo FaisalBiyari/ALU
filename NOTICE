@@ -30,6 +30,25 @@ preserved. This does not revoke any rights previously granted under Apache-2.0,
 or change the licenses of external dependencies. See docs/PURITY.md for
 the known source map and limitations of the provenance review.
 
+vLLM host compatibility patches
+-------------------------------
+The optional host compatibility builders in scripts/lds_host.py and
+scripts/rocm_host.py include source anchors from, and modify, the following
+Apache-2.0 files of vLLM, pinned to commit
+62d4bc3c7e33b1b6c906e233e6af2d3506c482ca:
+
+    https://github.com/vllm-project/vllm
+    Copyright contributors to the vLLM project
+    vllm/v1/attention/ops/triton_unified_attention.py
+    vllm/model_executor/warmup/kernel_warmup.py
+    vllm/model_executor/determinism/batch_invariant.py
+
+The complete pinned vLLM LICENSE is preserved in LICENSES/vLLM-Apache-2.0.txt.
+ALU's patch builders preserve the upstream source headers and add explicitly
+identified ALU compatibility modifications. A separately built vLLM host is
+not the ALU engine wheel; its upstream notices and license obligations must
+also be preserved and verified in the host distribution.
+
 External integration
 --------------------
 ALU interfaces with vLLM, PyTorch and ROCm. Their respective licenses apply
