@@ -219,3 +219,15 @@ directory. The container now uses the hosted nonroot runner UID/GID and
 mode-0700 writable scratch, without relaxing its network or read-only mount
 restrictions. Root runners are refused. This is a build fixture correction,
 not a change to selector source, tools, or production dependencies.
+
+## Device and SDK archive research
+
+The dedicated SDK research workflow independently rechecks the nine frozen
+public supplemental identities (four SDK components, two gfx1030 framework
+device overlays and three bootstrap alternatives), then downloads and checks
+the actual wheel bytes, target tags, complete RECORD and dependency metadata.
+At most two 2-GiB archives coexist; scratch and expansion limits fail closed.
+The research job never installs these native wheels, chooses a bootstrap
+release automatically or treats a download limit as package absence. A
+blocked archive remains unverified. Native ELF, driver, compiler and license
+review remain separate from this static archive result.

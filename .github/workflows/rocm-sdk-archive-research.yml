@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: ROCm 10.0 SDK archive research
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/rocm-sdk-archive-research.yml'
+      - 'scripts/research_rocm_sdk_archives.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Inspect exact SDK and device-specific wheel candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/alu-sdk-research"
+          PY="$RUNNER_TEMP/alu-sdk-research/bin/python"
+          printf '%s\n' 'packaging==25.0 --hash=sha256:29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484' > "$RUNNER_TEMP/alu-sdk-research.txt"
+          "$PY" -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r "$RUNNER_TEMP/alu-sdk-research.txt"
+          "$PY" -I scripts/research_rocm_sdk_archives.py
