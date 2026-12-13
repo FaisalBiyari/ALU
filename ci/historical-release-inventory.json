@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "repository": "FaisalBiyari/ALU",
+  "release_id": 469750010,
+  "tag": "0.13.3",
+  "tag_commit": "ba40a01689a4b596c562b1e6024394e88d7ccd1d",
+  "assets": [
+    {
+      "id": 834086149,
+      "name": "alu_attn-0.13.3-cp312-cp312-linux_x86_64.whl",
+      "size": 9916006,
+      "sha256": "ed962d8df99f35b78ea478b4dc6745acee88686a67a929a02031287a7bfe82ca"
+    },
+    {
+      "id": 834086160,
+      "name": "alu_qwen3827-0.9.16-py3-none-any.whl",
+      "size": 34778,
+      "sha256": "e6a486ea77b10561714bff3a09c197ad157b2607f781ca57d3f7e62410cca334"
+    },
+    {
+      "id": 834086166,
+      "name": "ALU-v0.13.3-Install.sh",
+      "size": 6164,
+      "sha256": "81b8b1fe174427933652069bef0190147cc6841d9060ea538fce322ec68eca29"
+    },
+    {
+      "id": 834316591,
+      "name": "ALU-v0.13.3-vLLM-0.34.0-cp312-complete-package.zip",
+      "size": 9856029,
+      "sha256": "0797c7ca034fd16d65d7cd2106003c5a8ef9b3bca8e820683dc523e22561afa6"
+    },
+    {
+      "id": 834086152,
+      "name": "vLLM-0.34.0-ALU-v0.13.3-Qwen3.8-27B-fp16-serve.sh",
+      "size": 9109,
+      "sha256": "f9ab1d7d2131851755811bbb3c96cf51d5383dec836f2c8a5d0ba7669946bd0b"
+    },
+    {
+      "id": 834086159,
+      "name": "vLLM-0.34.0-ALU-v0.13.3-Qwen3.8-27B-INT4-serve.sh",
+      "size": 9367,
+      "sha256": "0ef786f0974f7b2e896486cc20c15e82f5ace2fc0f41f89e3c6edad2147f20ac"
+    },
+    {
+      "id": 834086252,
+      "name": "vLLM-0.34.0-Build.sh",
+      "size": 14393,
+      "sha256": "c92cd0b9defd50e38ac9419d60b851ad80906249bd0b5cce129e9bc79bd112aa"
+    }
+  ]
+}
