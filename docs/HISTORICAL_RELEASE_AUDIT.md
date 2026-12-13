@@ -31,3 +31,16 @@ This workflow does not publish a release or change visibility. It does not
 attach a self-hosted runner or exercise GPU hardware. For a private repo,
 use a separately authorized private mirror instead; do not add a personal
 token to the public audit workflow.
+
+## Review classification
+
+The aggregate report separates rule matches by selected rule and by current
+main tree, history/other refs, ref names and historical asset payloads. The
+current tree classification includes all reachable tree/blob objects in the
+approved main snapshot, including shared historical blobs. Each record is
+one scanner location/rule combination, not a count of unique secrets.
+A credential-like rule match can be a synthetic fixture, public documentation,
+or an actual credential; no match is automatically dismissed. Resolve actual
+credential exposure urgently by revocation/rotation; assess owner-approved
+public identity and infrastructure information separately. Never paste raw
+findings in public logs or automatically rewrite historical refs.

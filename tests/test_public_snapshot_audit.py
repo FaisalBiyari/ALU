@@ -35,6 +35,22 @@ class PublicAuditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit.refs(raw+raw)
 
+    def test_classification_does_not_publish_locations(self):
+        a="a"*40
+        b="b"*40
+        out="\n".join([f"REVIEW git:{a} rule=private-ipv4 matches=2",
+                       f"REVIEW git:{b}/entry-1 rule=sensitive-filename matches=1",
+                       "REVIEW git-ref-1 rule=non-noreply-email matches=1",
+                       "REVIEW asset-sha256:"+"c"*64+" rule=github-token matches=1"])
+        result=audit.classify_review_records(out,4,{a})
+        self.assertEqual(result["privacy_records_by_scope"],{
+            "current_tree":1,"history_or_other_ref":1,"ref_name":1,"historical_asset":1})
+        self.assertEqual(result["privacy_records_by_rule"]["github-token"],1)
+        self.assertNotIn(a,json.dumps(result))
+        self.assertNotIn(b,json.dumps(result))
+        with self.assertRaises(ValueError):
+            audit.classify_review_records(out,3,{a})
+
     def wheel(self, changed=False, missing=False, unsafe=False):
         p="fixture-1.dist-info/"
         files={p+"METADATA":b"Name: fixture\nVersion: 1\n",p+"WHEEL":b"Wheel-Version: 1.0\n",

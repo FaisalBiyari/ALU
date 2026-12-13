@@ -9,6 +9,7 @@ legal-clearance or comprehensive secret scan.
 import argparse
 import base64
 import csv
+from collections import Counter
 from email.parser import BytesParser
 import hashlib
 import io
@@ -26,7 +27,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from check_public_release_privacy import ENV
+from check_public_release_privacy import ENV, RULES
 from qualification_evidence import read_evidence_json, SHA256
 
 MAX_BYTES = 128 * 1024**2
@@ -221,6 +222,47 @@ def archive_review(assets, manifest, mirror):
     return result
 
 
+def classify_review_records(output, expected_count, current_oids):
+    """Count rule and scope only. Do not expose locations or matched values."""
+    known=set(RULES) | {"non-noreply-email","sensitive-filename"}
+    scope=Counter()
+    by_rule=Counter()
+    for line in output.splitlines():
+        if not line.startswith("REVIEW "):
+            continue
+        match=re.fullmatch(r"REVIEW (\S+) rule=([a-z0-9-]+) matches=([1-9]\d*)",line)
+        require(match is not None and match[2] in known,"unexpected privacy record")
+        location,rule=match[1],match[2]
+        if location.startswith("git:"):
+            oid=location.split(":",1)[1].split("/",1)[0]
+            require(OID.fullmatch(oid),"unexpected object identifier")
+            category="current_tree" if oid in current_oids else "history_or_other_ref"
+        elif location.startswith("git-ref-"):
+            category="ref_name"
+        elif location.startswith("asset-sha256:"):
+            category="historical_asset"
+        else:
+            raise ValueError("unexpected privacy record scope")
+        by_rule[rule]+=1
+        scope[category]+=1
+    require(sum(by_rule.values())==expected_count,"incomplete review classification")
+    return {"privacy_records_by_rule":dict(sorted(by_rule.items())),
+            "privacy_records_by_scope":dict(sorted(scope.items()))}
+
+
+def current_tree_objects(mirror, approved_head):
+    tree=git("rev-parse",approved_head+"^{tree}",cwd=mirror).strip().decode("ascii")
+    result={tree}
+    for entry in git("ls-tree","-r","-t","-z",approved_head,cwd=mirror).split(b"\0"):
+        if not entry:
+            continue
+        metadata,_=entry.split(b"\t",1)
+        _,kind,oid=metadata.split(b" ")
+        if kind in (b"tree",b"blob"):
+            result.add(oid.decode("ascii"))
+    return result
+
+
 def audit(manifest, approved_head):
     repository=manifest["repository"]
     remote="https://github.com/"+repository+".git"
@@ -261,13 +303,14 @@ def audit(manifest, approved_head):
         objects,count,findings,gaps=map(int,summary[0])
         require(count==len(manifest["assets"]) and objects>0,"incomplete scan coverage")
         require(scan.returncode==(2 if gaps else 1 if findings else 0),"scanner summary inconsistent")
+        classes=classify_review_records(scan.stdout,findings,current_tree_objects(mirror,approved_head))
         archives=archive_review(assets,manifest,mirror)
         require(before==refs(git("ls-remote","--refs",remote)),"remote references changed")
         verify_metadata(manifest,json.loads(download(api,4*1024**2)))
         report={"scope":"public-advertised-ref-and-approved-historical-asset-screen",
                 "commit":approved_head,"refs":len(before),"objects":objects,"assets":count,
                 "privacy_review_records":findings,"privacy_incomplete":gaps,
-                **archives}
+                **classes,**archives}
         print(json.dumps(report,sort_keys=True))
         return 2 if gaps else 1 if findings or any(archives[k] for k in (
             "wheel_record_failures","wheel_without_license_file","bundle_copy_mismatches",
