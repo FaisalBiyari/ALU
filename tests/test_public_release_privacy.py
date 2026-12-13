@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Integration tests for the privacy gate using entirely synthetic fixtures."""
+import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -37,10 +39,10 @@ class PrivacyGateTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", message)
 
-    def scan(self, *args, repo=None):
+    def scan(self, *args, repo=None, env=None):
         result = subprocess.run([sys.executable, str(SCANNER), "--repo",
                                  str(repo or self.repo), *args],
-                                capture_output=True, text=True, check=False)
+                                capture_output=True, text=True, check=False, env=env)
         self.assertNotIn(FAKE_TOKEN, result.stdout + result.stderr)
         self.assertNotIn(FAKE_PRIVATE_TERM, result.stdout + result.stderr)
         return result
@@ -69,6 +71,14 @@ class PrivacyGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"REVIEW git-ref-\d+ rule=private-term-1")
 
+    def asset_manifest(self, assets):
+        path = self.root / "asset-manifest.json"
+        rows = [{"name": p.name, "size": p.stat().st_size,
+                 "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+                for p in sorted(assets.iterdir())]
+        path.write_text(json.dumps({"schema":1,"assets":rows}))
+        return path
+
     def test_nested_archive(self):
         assets = self.root / "assets"
         assets.mkdir()
@@ -77,7 +87,9 @@ class PrivacyGateTests(unittest.TestCase):
             archive.writestr("fixture.txt", FAKE_TOKEN)
         with zipfile.ZipFile(assets / "release.zip", "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("nested.whl", inner.getvalue())
-        result = self.scan("--assets", str(assets), "--expected-assets", "1")
+        manifest = self.asset_manifest(assets)
+        result = self.scan("--assets", str(assets), "--expected-assets", "1",
+                           "--asset-manifest",str(manifest))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"asset-sha256:[0-9a-f]+/member-1/member-1 rule=github-token")
 
@@ -89,6 +101,79 @@ class PrivacyGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("unexpected-asset-count", result.stdout)
         self.assertIn("invalid-zip-asset", result.stdout)
+
+    def test_asset_identity_and_count_only_are_not_equivalent(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        asset = assets / "artifact.txt"
+        asset.write_text("approved payload")
+        manifest = self.asset_manifest(assets)
+        args = ("--assets", str(assets), "--expected-assets", "1")
+        result = self.scan(*args)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("independently-approved-asset-manifest-required",result.stdout)
+        result = self.scan(*args,"--asset-manifest",str(manifest))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        asset.write_text("substituted data")
+        result = self.scan(*args,"--asset-manifest",str(manifest))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("asset-identity-mismatch",result.stdout)
+        asset.rename(assets/"another.txt")
+        result = self.scan(*args,"--asset-manifest",str(manifest))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("asset-manifest-inventory-mismatch",result.stdout)
+
+    def test_manifest_duplicate_entries_and_unsafe_names_fail_closed(self):
+        assets=self.root/"assets"
+        assets.mkdir()
+        (assets/"artifact.txt").write_text("approved")
+        manifest=self.asset_manifest(assets)
+        data=json.loads(manifest.read_text())
+        data["assets"].append(data["assets"][0])
+        manifest.write_text(json.dumps(data))
+        args=("--assets",str(assets),"--expected-assets","1","--asset-manifest",str(manifest))
+        self.assertEqual(self.scan(*args).returncode,2)
+        data["assets"]=data["assets"][:1]
+        data["assets"][0]["name"]="../artifact.txt"
+        manifest.write_text(json.dumps(data))
+        self.assertEqual(self.scan(*args).returncode,2)
+
+    def test_git_environment_cannot_redirect_scan(self):
+        (self.repo/"fixture").write_text(FAKE_TOKEN)
+        self.commit("Add synthetic fixture")
+        empty=self.root/"empty"
+        subprocess.run(["git","init","-q",str(empty)],env=self.env,check=True,capture_output=True)
+        env=dict(self.env,GIT_DIR=str(empty/".git"),GIT_WORK_TREE=str(empty))
+        result=self.scan("--history-only",env=env)
+        self.assertEqual(result.returncode,1,result.stdout+result.stderr)
+        self.assertIn("rule=github-token",result.stdout)
+
+    def test_subdirectory_and_incomplete_object_store(self):
+        sub=self.repo/"subdir"
+        sub.mkdir()
+        result=self.scan("--history-only",repo=sub)
+        self.assertEqual(result.returncode,2)
+        self.assertIn("repository-root-mismatch",result.stdout)
+        self.git("config","remote.origin.promisor","true")
+        result=self.scan("--history-only")
+        self.assertEqual(result.returncode,2)
+        self.assertIn("partial-or-promisor-clone",result.stdout)
+        self.git("config","--unset","remote.origin.promisor")
+        grafts=self.repo/".git/info/grafts"
+        oid=subprocess.check_output(["git","rev-parse","HEAD"],cwd=self.repo,env=self.env)
+        grafts.write_bytes(oid)
+        result=self.scan("--history-only")
+        self.assertEqual(result.returncode,2)
+        self.assertIn("grafted-history",result.stdout)
+
+    def test_unsupported_compressed_format_is_not_cleared(self):
+        assets=self.root/"assets"
+        assets.mkdir()
+        (assets/"compressed.bin").write_bytes(bytes.fromhex("28b52ffd"))
+        manifest=self.asset_manifest(assets)
+        result=self.scan("--assets",str(assets),"--expected-assets","1","--asset-manifest",str(manifest))
+        self.assertEqual(result.returncode,2)
+        self.assertIn("non-zip-archive-needs-separate-scan",result.stdout)
 
     def test_shallow_clone(self):
         shallow = self.root / "shallow"

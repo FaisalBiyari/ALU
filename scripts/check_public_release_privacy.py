@@ -4,10 +4,12 @@
 import argparse
 import hashlib
 import io
+import json
 import lzma
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import zipfile
 import zlib
@@ -31,7 +33,21 @@ RULES = {name: re.compile(pattern) for name, pattern in RULES.items()}
 EMAIL = re.compile(rb"\b[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 PRIVATE_NAME = re.compile(rb"(?:\.env(?:\..+)?|\.netrc|credentials\.json|secrets\.json|id_(?:rsa|ed25519|ecdsa|dsa)|.+\.(?:key|pem|pfx|p12|kdbx))$", re.I)
 SAFE_EXAMPLES = {b".env.example", b".env.sample", b".env.template"}
-ENV = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+# A caller's Git environment must not silently select another repository,
+# object database, namespace or synthetic history instead of --repo.
+GIT_REDIRECTS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                 "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+                 "GIT_REPLACE_REF_BASE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
+                 "GIT_CONFIG_COUNT", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES",
+                 "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_QUARANTINE_PATH"}
+ENV = {k: v for k,v in os.environ.items()
+       if k not in GIT_REDIRECTS and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+ENV.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+           GIT_GRAFT_FILE=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+           GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+SHA256 = re.compile(r"[0-9a-f]{64}")
+MAX_MANIFEST_BYTES = 4 * 1024**2
 
 
 class Audit:
@@ -39,6 +55,7 @@ class Audit:
         self.max_bytes = max_bytes
         self.terms = terms
         self.findings = self.gaps = self.objects = self.assets = 0
+        self.archive_members = self.archive_bytes = 0
 
     def report(self, location, rule, count):
         if count:
@@ -80,6 +97,8 @@ class Audit:
             self.gap(location, "invalid-tree-size")
 
     def scan_content(self, data, location, depth=0):
+        if depth == 0:
+            self.archive_members = self.archive_bytes = 0
         self.scan_bytes(data, location)
         if data.startswith(b"version https://git-lfs.github.com/spec/v1\n"):
             self.gap(location, "git-lfs-pointer-not-payload")
@@ -87,7 +106,9 @@ class Audit:
         if not zipfile.is_zipfile(stream):
             if data.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
                 self.gap(location, "invalid-zip")
-            elif data.startswith((b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00", b"7z\xbc\xaf\x27\x1c")) or data[257:262] == b"ustar":
+            elif data.startswith((b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00", b"7z\xbc\xaf\x27\x1c",
+                                  b"\x28\xb5\x2f\xfd", b"\x04\x22\x4d\x18", b"Rar!\x1a\x07",
+                                  b"!<arch>\n")) or data[257:262] == b"ustar":
                 self.gap(location, "non-zip-archive-needs-separate-scan")
             return
         if depth >= 3:
@@ -98,6 +119,13 @@ class Audit:
                 members = archive.infolist()
                 if len(members) > 10000 or sum(m.file_size for m in members) > 4 * self.max_bytes:
                     self.gap(location, "archive-budget-exceeded")
+                    return
+                # Share a budget across all nested archives in a top-level
+                # object; independent per-archive limits permit multiplicative expansion.
+                self.archive_members += len(members)
+                self.archive_bytes += sum(m.file_size for m in members)
+                if self.archive_members > 10000 or self.archive_bytes > 4 * self.max_bytes:
+                    self.gap(location, "nested-archive-budget-exceeded")
                     return
                 for i, member in enumerate(members, 1):
                     child = f"{location}/member-{i}"
@@ -131,13 +159,48 @@ def read_exact(handle, size):
     return data
 
 
+def git_path(repo, name):
+    path = Path(os.fsdecode(git(repo, "rev-parse", "--git-path", name).rstrip(b"\n")))
+    return path if path.is_absolute() else repo / path
+
+
+def ref_snapshot(repo):
+    refs = git(repo, "for-each-ref", "--format=%(objectname) %(refname)").splitlines()
+    # HEAD can be detached or point outside the advertised ref list.
+    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=repo, env=ENV,
+                          capture_output=True, check=False)
+    return refs, head.stdout.strip() if head.returncode == 0 else None
+
+
 def scan_git(repo, audit):
+    repo = Path(repo).resolve(strict=True)
+    # Reject accidentally scanning a parent repository from an unrelated directory.
+    root = Path(os.fsdecode(git(repo, "rev-parse", "--absolute-git-dir").rstrip(b"\n")))
+    bare = git(repo, "rev-parse", "--is-bare-repository").strip() == b"true"
+    actual = root.resolve() if bare else Path(os.fsdecode(
+        git(repo, "rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve()
+    if actual != repo:
+        audit.gap("git", "repository-root-mismatch")
+        return
     if git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true":
         audit.gap("git", "shallow-clone")
+    config = subprocess.run(["git", "config", "--local", "--get-regexp",
+                             r"^(extensions\.partialclone|remote\..*\.promisor)$"],
+                            cwd=repo, env=ENV, capture_output=True, check=False)
+    if config.returncode == 0:
+        audit.gap("git", "partial-or-promisor-clone")
+    elif config.returncode != 1:
+        audit.gap("git", "local-config-unavailable")
+    for name, reason in (("info/grafts", "grafted-history"),
+                         ("objects/info/alternates", "alternate-object-store"),
+                         ("objects/info/http-alternates", "alternate-object-store")):
+        path = git_path(repo, name)
+        if path.is_file() and path.stat().st_size:
+            audit.gap("git", reason)
     hash_bytes = {b"sha1": 20, b"sha256": 32}[git(repo, "rev-parse", "--show-object-format").strip()]
-    refs = git(repo, "for-each-ref", "--format=%(refname)").splitlines()
-    for i, ref in enumerate(refs, 1):
-        audit.scan_name(ref, f"git-ref-{i}")
+    snapshot = ref_snapshot(repo)
+    for i, ref in enumerate(snapshot[0], 1):
+        audit.scan_name(ref.split(b" ",1)[1], f"git-ref-{i}")
     oids = sorted(set(git(repo, "rev-list", "--objects", "--all", "--no-object-names").splitlines()))
     if not oids:
         audit.gap("git", "no-reachable-objects")
@@ -184,12 +247,40 @@ def scan_git(repo, audit):
         if not proc.stdin.closed:
             proc.stdin.close()
         proc.stdout.close()
+    if ref_snapshot(repo) != snapshot:
+        audit.gap("git", "refs-changed-during-scan")
 
 
-def scan_assets(directory, expected, audit):
+def load_asset_manifest(path):
+    """Independently obtained name, size and SHA-256, never filenames in output."""
+    from qualification_evidence import read_evidence_json
+    data = read_evidence_json(path, MAX_MANIFEST_BYTES, label="asset manifest")
+    if (not isinstance(data, dict) or set(data) != {"schema","assets"}
+            or type(data["schema"]) is not int or data["schema"] != 1
+            or not isinstance(data["assets"], list) or not data["assets"]):
+        raise ValueError("invalid asset manifest")
+    result = {}
+    for row in data["assets"]:
+        if not isinstance(row, dict) or set(row) != {"name","size","sha256"}:
+            raise ValueError("invalid asset entry")
+        name = row["name"]
+        if (not isinstance(name,str) or not name or name in (".","..")
+                or "/" in name or "\\" in name or any(ord(c) < 32 for c in name)
+                or name in result or type(row["size"]) is not int or row["size"] < 0
+                or not isinstance(row["sha256"],str) or not SHA256.fullmatch(row["sha256"])):
+            raise ValueError("invalid asset identity")
+        result[name] = row
+    return result
+
+
+def scan_assets(directory, expected, audit, manifest=None):
     entries = sorted(directory.iterdir())
     if len(entries) != expected:
         audit.gap("assets", "unexpected-asset-count")
+    if manifest is None:
+        audit.gap("assets", "independently-approved-asset-manifest-required")
+    elif len(manifest) != expected or set(manifest) != {p.name for p in entries}:
+        audit.gap("assets", "asset-manifest-inventory-mismatch")
     for i, path in enumerate(entries, 1):
         location = f"asset-{i}"
         try:
@@ -204,7 +295,12 @@ def scan_assets(directory, expected, audit):
             if len(data) > audit.max_bytes:
                 audit.gap(location, "asset-too-large")
                 continue
-            location = "asset-sha256:" + hashlib.sha256(data).hexdigest()
+            sha = hashlib.sha256(data).hexdigest()
+            location = "asset-sha256:" + sha
+            if manifest is not None:
+                row = manifest.get(path.name)
+                if row is None or row["size"] != len(data) or row["sha256"] != sha:
+                    audit.gap(location, "asset-identity-mismatch")
             audit.scan_name(os.fsencode(path.name), location)
             if path.suffix.lower() in {".zip", ".whl"} and not zipfile.is_zipfile(io.BytesIO(data)):
                 audit.gap(location, "invalid-zip-asset")
@@ -221,11 +317,15 @@ def main():
     scope.add_argument("--history-only", action="store_true")
     scope.add_argument("--assets", type=Path, help="directory of downloaded release assets")
     parser.add_argument("--expected-assets", type=int)
+    parser.add_argument("--asset-manifest", type=Path,
+                        help="private independently approved JSON asset identities")
     parser.add_argument("--private-terms", type=Path, help="private file with one literal per line")
     parser.add_argument("--max-mib", type=int, default=128)
     args = parser.parse_args()
     if args.max_mib < 1 or (args.assets is not None and (args.expected_assets is None or args.expected_assets < 1)):
         parser.error("positive --max-mib and, with --assets, positive --expected-assets required")
+    if args.asset_manifest is not None and args.assets is None:
+        parser.error("--asset-manifest requires --assets")
     audit = Audit(args.max_mib * 1024 * 1024, [])
     try:
         if args.private_terms:
@@ -238,7 +338,8 @@ def main():
                     audit.terms.append(line)
         scan_git(args.repo, audit)
         if args.assets is not None:
-            scan_assets(args.assets, args.expected_assets, audit)
+            manifest = load_asset_manifest(args.asset_manifest) if args.asset_manifest else None
+            scan_assets(args.assets, args.expected_assets, audit, manifest)
         else:
             print("SCOPE history-only; downloadable release assets not inspected")
     except (OSError, ValueError, EOFError, KeyError, subprocess.SubprocessError) as exc:

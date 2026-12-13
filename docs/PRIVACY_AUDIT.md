@@ -17,10 +17,30 @@ From a checkout that contains the scanner, run:
 ```bash
 python3 scripts/check_public_release_privacy.py --repo /path/to/mirror.git --history-only
 python3 scripts/check_public_release_privacy.py --repo /path/to/mirror.git \
-    --assets /path/to/release-assets --expected-assets NUMBER_OF_ASSETS
+    --assets /path/to/release-assets --expected-assets NUMBER_OF_ASSETS \
+    --asset-manifest /path/to/independently-approved-asset-manifest.json
 ```
 
 Replace the example paths and count. Repeat the asset check for each release.
+Obtain the asset inventory independently from authenticated release metadata
+or a trusted signed release manifest, before downloading the payloads.
+Use the exact JSON schema below, with one entry for every downloadable
+asset (the example digest is a placeholder, not approved evidence):
+
+```json
+{"schema":1,"assets":[{"name":"example.whl","size":123,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}
+```
+
+Do not manufacture the approved hashes by hashing the same untrusted local
+downloads. If the release metadata does not supply a digest, establish
+trusted provenance separately; a count-only scan is incomplete (exit 2).
+The scanner compares exact names, sizes and SHA-256 values, detects duplicate
+or unsafe names in the manifest, and still screens all accessible files
+for review findings. Keep the manifest private until approved for release.
+The audit must use the exact repository root, not a subdirectory. Inherited
+Git repository/object-store overrides are removed; shallow, promisor,
+grafted or alternate-object-store history is marked incomplete. A changed
+ref inventory during the scan also invalidates the result.
 Optionally pass `--private-terms /path/to/private-terms.txt` to check exact
 internal hostnames, paths, usernames or other private literals. Keep this file
 outside the repository. Each nonblank, non-comment line must contain at least four
@@ -44,8 +64,8 @@ are one-based and follow archive order.
   pointers or submodules. Resolve every gap before release.
 
 The default object/member size limit is 128 MiB (`--max-mib` can raise it).
-ZIP depth, member count and uncompressed-size budgets prevent uncontrolled
-expansion. Raw binary matching detects recognizable byte strings; it does
+ZIP depth, cumulative nested member count and uncompressed-size budgets
+prevent uncontrolled expansion. Raw binary matching detects recognizable byte strings; it does
 not disassemble code, recover obfuscated/encoded secrets or clear all
 compressed binary sections. Regular expressions can have false positives and
 false negatives. This scanner supplements, not replaces, a maintained
