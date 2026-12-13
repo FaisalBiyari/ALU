@@ -31,7 +31,7 @@ NATIVE_SOURCES = {name: (*sources, COMMON_SOURCE) for name, sources in NATIVE_SO
 FIXED_NAMES = frozenset({"qr_gfx1030_vllm034", "alu_w4a16_ext"})
 SUPPORT_FILES = (
     "setup.py", "alu_build_policy.py", "alu_build_manifest.py", "alu_native_contract.py", "README.md",
-    "LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt", "docs/PURITY.md",
+    "LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt", "LICENSES/flash-linear-attention-MIT.txt", "docs/PURITY.md",
     "docs/BUILD.md", "docs/VERSIONING.md", "docs/HARDWARE.md", "docs/ENVIRONMENT.md", "docs/NUMERICS.md", "docs/NATIVE_VALIDATION.md", "docs/QUICKREDUCE.md", "docs/CONCURRENCY.md", "docs/VLLM_INTEGRATION.md", "docs/DEPLOYMENT.md", "docs/CI.md", "MANIFEST.in",
 )
 LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"\n]+)"', re.MULTILINE)

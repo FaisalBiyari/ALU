@@ -1,4 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project (adapted glue)
+# SPDX-FileCopyrightText: Copyright (c) 2023-2025, Songlin Yang, Yu Zhang (FLA)
+# The stock GDN prefill stage orchestration has shared source with vLLM's
+# vendored flash-linear-attention ops/chunk.py, reviewed at vLLM commit
+# 62d4bc3c7e33b1b6c906e233e6af2d3506c482ca. The upstream Apache-2.0 and
+# original MIT terms/notices are preserved in LICENSES/ and NOTICE.
+# ALU changes the fwd_h stage and the integration/fallback policy.
 # alu_attn.gdn_hybrid — rev 0.9.4: from-scratch gfx1030 GDN-chunked-prefill
 # fwd_h (the 54% stage) swapped into stock's 6-stage GDN prefill glue, via an
 # OOT CustomOp (official extension point, no monkey-patch, no host edits).

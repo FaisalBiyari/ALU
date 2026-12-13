@@ -27,7 +27,7 @@ class WheelContractTests(unittest.TestCase):
         self.root.mkdir()
         self.engine = "0.14.0a1"
         self.addon = "0.10.0a1"
-        for rel in ("LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt", "addons/alu_qwen3827/LICENSE"):
+        for rel in ("LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt", "LICENSES/flash-linear-attention-MIT.txt", "addons/alu_qwen3827/LICENSE"):
             self.write(rel, "fixture license\n")
         for path, version in (("wheel/alu_attn", self.engine), ("addons/alu_qwen3827", self.addon)):
             self.write(path + "/__init__.py", "from ._version import __version__\n")
@@ -85,6 +85,19 @@ class WheelContractTests(unittest.TestCase):
                 path, prefix, entries = self.payload(kind)
                 result = verify_wheel(self.archive(path, prefix, entries), self.root, kind)
                 self.assertEqual(result["native_libraries"], 10 if kind == "engine" else 0)
+
+    def test_pinned_fla_license_identity_and_wheel_requirement(self):
+        raw = (ROOT / "LICENSES/flash-linear-attention-MIT.txt").read_bytes()
+        blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\x00" + raw).hexdigest()
+        self.assertEqual(blob, "559c4d95cdff5c448233984c1a43417b77cd97d6")
+        path, prefix, entries = self.payload("engine")
+        member = prefix + "licenses/LICENSES/flash-linear-attention-MIT.txt"
+        del entries[member]
+        with self.assertRaisesRegex(ValueError, "inventory mismatch"):
+            verify_wheel(self.archive(path, prefix, entries), self.root, "engine")
+        entries[member] = b"changed license"
+        with self.assertRaisesRegex(ValueError, "Source/license drift"):
+            verify_wheel(self.archive(path, prefix, entries), self.root, "engine")
 
     def test_pinned_vllm_license_identity_and_wheel_requirement(self):
         raw = (ROOT / "LICENSES/vLLM-Apache-2.0.txt").read_bytes()

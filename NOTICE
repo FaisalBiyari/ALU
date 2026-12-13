@@ -49,6 +49,26 @@ identified ALU compatibility modifications. A separately built vLLM host is
 not the ALU engine wheel; its upstream notices and license obligations must
 also be preserved and verified in the host distribution.
 
+GDN prefill orchestration
+------------------------
+wheel/alu_attn/gdn_hybrid.py retains stock GDN prefill stage orchestration
+and replaces the fwd_h stage with an ALU kernel. Conservatively attribute
+the adapted glue to the vLLM project and flash-linear-attention contributors.
+The reviewed comparison reference is:
+
+    https://github.com/vllm-project/vllm
+    Commit 62d4bc3c7e33b1b6c906e233e6af2d3506c482ca
+    vllm/third_party/flash_linear_attention/ops/chunk.py
+    Copyright contributors to the vLLM project
+    Copyright (c) 2023-2025, Songlin Yang, Yu Zhang
+
+The reference file is marked Apache-2.0 and identifies inherited MIT
+material from https://github.com/fla-org/flash-linear-attention.
+The exact upstream MIT notice and license are preserved verbatim in
+LICENSES/flash-linear-attention-MIT.txt, alongside the existing vLLM
+Apache-2.0 license. This attribution does not identify the historical
+import revision or establish authorship of the native GDN kernel.
+
 External integration
 --------------------
 ALU interfaces with vLLM, PyTorch and ROCm. Their respective licenses apply

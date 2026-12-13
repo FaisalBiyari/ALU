@@ -81,7 +81,7 @@ setup(
     python_requires=">=3.12,<3.13",
     install_requires=["torch"],
     license="GPL-3.0-only",
-    license_files=["LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt"],
+    license_files=["LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/vLLM-Apache-2.0.txt", "LICENSES/flash-linear-attention-MIT.txt"],
     author="Faisal Biyari",
     package_dir={"": "wheel"},
     description="Linux/ROCm native inference kernels for RDNA2/gfx1030",

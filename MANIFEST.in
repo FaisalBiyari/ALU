@@ -1,5 +1,5 @@
 include LICENSE NOTICE README.md alu_build_manifest.py alu_build_policy.py alu_native_contract.py
-include LICENSES/Apache-2.0.txt LICENSES/vLLM-Apache-2.0.txt docs/PURITY.md docs/BUILD.md docs/VERSIONING.md docs/HARDWARE.md docs/ENVIRONMENT.md docs/NUMERICS.md docs/NATIVE_VALIDATION.md docs/QUICKREDUCE.md docs/CONCURRENCY.md docs/VLLM_INTEGRATION.md docs/DEPLOYMENT.md docs/CI.md
+include LICENSES/Apache-2.0.txt LICENSES/vLLM-Apache-2.0.txt LICENSES/flash-linear-attention-MIT.txt docs/PURITY.md docs/BUILD.md docs/VERSIONING.md docs/HARDWARE.md docs/ENVIRONMENT.md docs/NUMERICS.md docs/NATIVE_VALIDATION.md docs/QUICKREDUCE.md docs/CONCURRENCY.md docs/VLLM_INTEGRATION.md docs/DEPLOYMENT.md docs/CI.md
 include *.hip
 recursive-include csrc *.h *.hpp *.cu *.cpp
 recursive-include kernels *.h *.hpp *.hip *.inc

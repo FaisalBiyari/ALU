@@ -82,9 +82,50 @@ history before making attribution or originality claims.
 
 This review has not established exhaustive third-party provenance. It has
 not cleared every QuickReduce, GEMM, GDN, W4A16 or other later implementation
-against all relevant upstream projects. It has not verified existing wheels,
-archives, or historical binary releases. No assertion of clean-room
+against all relevant upstream projects. The separate historical-release audit verifies selected asset, archive and
+RECORD identities; it does not establish corresponding-source or binary
+provenance. No assertion of clean-room
 implementation or legal clearance is made.
+
+## Targeted later-kernel comparison (2026-12-13)
+
+A bounded lexical comparison used the actual source contents at ALU
+commit `947ba924e90e75c8538bb185de042e622aa6030c` and vLLM commit
+`62d4bc3c7e33b1b6c906e233e6af2d3506c482ca`. These are comparison
+snapshots, not verified original import revisions. The heuristic removes
+whitespace, comments and Python triple-quoted strings, preserves ordinary
+identifiers and string tokens, searches contiguous exact 24-token anchors
+(with a cap of 64 positions per repeated upstream anchor) and extends each
+match. It cannot detect renamed/reordered/adapted code exhaustively.
+
+| Group | ALU source | Upstream comparison | Result |
+| --- | --- | --- | --- |
+| QuickReduce native | src/alu_ar/alu_ar_gfx1030_v5.cu | csrc/rocm/quickreduce/{quick_reduce_impl.cuh,custom_quickreduce.cu,base.h}; csrc/custom_all_reduce.cuh | 4 pairs, longest detected 29 tokens |
+| QuickReduce Python | wheel/alu_attn/quickreduce/quick_all_reduce.py | vllm/distributed/device_communicators/quick_all_reduce.py | 1 pair, no detected 24-token anchor |
+| GEMM/W4A16 | alu_w4a16.hip, alu_gemv.hip, alu_skinny_v2_hip.hip, alu_skinny_smallm.hip | csrc/quantization/gptq/{q_gemm.cu,qdq_4.cuh}; csrc/rocm/{q_gemm_rdna3.cu,skinny_gemms.cuh,skinny_gemms_int4.cuh} | 20 pairs, no detected 24-token anchor |
+| GDN native | alu_gdn_decode.hip, kernels/gdn_decode.hip, kernels/gdn_decode_v4.hip, gdn_fwd_h_hip.hip | csrc/gdn/fused_gdn_decode_kernel.cu | 4 pairs, no detected 24-token anchor |
+| GDN Python | wheel/alu_attn/{gdn_hybrid.py,gdn_decode.py} | vllm/third_party/flash_linear_attention/ops/{chunk.py,chunk_delta_h.py,fused_recurrent.py} | 6 pairs, longest detected 47 tokens |
+
+The GDN result is a shared stock-stage call sequence spanning
+chunk_scaled_dot_kkt_fwd, solve_tril and recompute_w_u_fwd in
+gdn_hybrid.py (reviewed ALU blob `c85be89392dcba58c4276f1df9bdee6b62857811`)
+and vendored ops/chunk.py (upstream blob
+`caf8b0c976546141be9bdb35c1d36716daf3c176`).
+The surrounding ALU comments already identify the retained stock glue.
+The reference has an Apache-2.0 header, vLLM attribution and an original
+MIT notice for Songlin Yang and Yu Zhang. Preserve conservative attribution
+in the ALU file and NOTICE, and retain the exact vendored FLA LICENSE
+(blob `559c4d95cdff5c448233984c1a43417b77cd97d6`) as
+[flash-linear-attention-MIT.txt](../LICENSES/flash-linear-attention-MIT.txt).
+Source staging, packaging and the wheel verifier require this license.
+The attribution update changes no executed GDN code.
+
+The 35 pairings are a targeted review, not exhaustive provenance
+clearance. Short shared sequences may be interface or common idiom;
+lack of a long exact match does not establish independent authorship.
+Historical upstream versions, reference stacks, ExLlama/GPTQ, independent
+FLA snapshots and further implementation families remain review leads.
+A complete provenance and corresponding-source review is still mandatory.
 
 ## Release requirements
 
