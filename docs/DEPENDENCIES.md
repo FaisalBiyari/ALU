@@ -231,3 +231,34 @@ The research job never installs these native wheels, chooses a bootstrap
 release automatically or treats a download limit as package absence. A
 blocked archive remains unverified. Native ELF, driver, compiler and license
 review remain separate from this static archive result.
+
+## Verified paired selector and SDK research results (2026-12-13)
+
+[Paired selector run 49161450523](https://github.com/FaisalBiyari/ALU/actions/runs/49161450523)
+produced two byte-identical rocm-10.0.0-py3-none-any.whl files (29,175 bytes,
+SHA-256 4d1a8f8fa1ebe9bfdc4a7feb97cc90aa5b2a013fa0a87871a2e87578c59721dc).
+The actual built wheel's selected core, libraries, devel and gfx1030 device
+requirements all pin 10.0.0; the generic device extra also selects gfx1030,
+not the source archive's default gfx1010. Both outputs pass RECORD and exact
+Python-source inventory verification. The wheels were temporary, not uploaded
+or distributed. Reacquire and reproduce the same bytes for any later review.
+
+[SDK archive research run 49161535687](https://github.com/FaisalBiyari/ALU/actions/runs/49161535687)
+verified all nine additional public archives (1.682 GB total), including four SDK components, both gfx1030 overlays and all
+three bootstrap alternatives. The overlay metadata pins matching Torch or
+TorchVision builds and the exact gfx1030 device SDK. The SDK device wheel
+pins the exact libraries wheel. All three bootstrap candidates declare only
+an optional dev dependency; no runtime choice is implied by this observation.
+The full actual metadata, measured hashes and build evidence are retained in
+ci/rocm100-selector-sdk-observations.json, explicitly not an install lock.
+
+The reproduced selector and all nine supplemental archives have zero license
+files detected under their dist-info license/notice areas. That observation
+alone does not establish absence of licenses elsewhere in the archive or
+noncompliance; review actual package-wide notices and corresponding source,
+including embedded native payloads. No vendor metadata or wheel has been
+modified. The AMD index links provided no publisher digest fragments; measured
+archive hashes and public Git reconciliation are not vendor signatures.
+Proceed with strict metadata-compatible closure research using the exact
+Torch-required Triton revision; keep the historical compiler as a distinct,
+non-installable-by-strict-metadata comparator until separately remediated.
