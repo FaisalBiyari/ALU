@@ -88,3 +88,16 @@ not a complete installed/native SBOM or license conclusion. Retain
 independent vulnerability/redistribution decisions, exact build receipt,
 full runtime SBOM and install/rollback qualification before release.
 Do not upload private manifests or supplier receipts to public CI.
+
+## Public advisory screen
+
+The separate hosted advisory workflow verifies the six exact pinned upstream
+source files and queries OSV only for exact public upstream root requirements
+and the CPU-test package pins (including the SCM test dependency). For a local
+CPU Torch build it also screens the public base version. Results identify
+advisory IDs, not exploitability or supplier-specific binary coverage. An
+advisory match fails this independent review job; a network, pagination or
+response-coverage error is not a clean result. Unresolved requirements and the
+actual complete vendor/runtime/build closure still need their own audit.
+No private wheelhouse manifests, host data, private package names or logs are
+submitted to the service by the workflow.
