@@ -27,8 +27,9 @@ from verify_dependency_wheelhouse import (wheelhouse_report,sbom,source_inputs,
 from alu_build_manifest import input_digests,native_identity,stage_inputs
 from alu_wheel_contract import verify_wheel,version_at
 from alu_native_contract import verify_native_archive
-from lds_host import HOST_COMMIT
-from rocm_host import verify_stock_preimages,verify_wheel as verify_variant
+from lds_host import HOST_COMMIT, VARIANT as LDS_VARIANT, MODULE as LDS_MODULE, SOURCE_SHA256, SOURCE_BLOB
+from rocm_host import GUARD_VARIANT, verify_stock_preimages,verify_wheel as verify_variant
+from build_vllm_host import HOST_TREE, variant_build_environment
 from packaging.version import Version
 
 OID=re.compile(r"[a-f0-9]{40}")
@@ -38,10 +39,11 @@ MAX_FILE=8*1024**3
 GATES=("cpu-ci","source-provenance","licensing","privacy","dependency-security",
        "native-build","native-abi","model-numerics","collective-safety",
        "serving-security","performance","independent-install","rollback","release-review")
-ROLES={"engine-wheel","addon-wheel","engine-build","host-build","scope-plan",
+ROLES={"engine-wheel","addon-wheel","engine-build","scope-plan",
        "dependency-plan","dependency-inventory","dependency-closure","dependency-lock",
        "wheelhouse-sbom","runtime-sbom"}|{"gate-"+g for g in GATES}
 HOST_ROLES={"stock":"host-stock-wheel","guard":"host-guard-wheel","lds-fp16":"host-lds-fp16-wheel"}
+HOST_RECEIPT_ROLES={v:role.removesuffix("-wheel")+"-build" for v,role in HOST_ROLES.items()}
 OPENSSL="/usr/bin/openssl"
 
 
@@ -117,7 +119,7 @@ def validate_manifest(value):
             and all(v=="reviewed-pass" for v in value["gates"].values()),
             "mandatory gate review incomplete")
     files=value["files"]
-    roles=ROLES|{HOST_ROLES[v] for v in scope["host_variants"]}
+    roles=ROLES|{HOST_ROLES[v] for v in scope["host_variants"]}|{HOST_RECEIPT_ROLES[v] for v in scope["host_variants"]}
     require(isinstance(files,dict) and set(files)==roles,"candidate file roles incomplete or unexpected")
     paths=set()
     for role,row in files.items():
@@ -199,6 +201,61 @@ def verify_source_checkout(root,commit,tree):
     return tracked
 
 
+def verify_host_receipt(receipt,identity,variant,source,wheel_path,wheel_sha,lock_sha,stack):
+    """Bind the original per-build report to the selected artifact and recipe.
+
+    This verifies consistency, not the authenticity of a claimed physical
+    build. The independent reviewer must approve actual builder execution.
+    """
+    fields={"schema","variant","host_commit","host_version","modules","source_tree",
+            "gpu_arch","builder_sha256","dependency_lock_sha256","wheel","wheel_sha256",
+            "requested_dtype","available_dtypes","status","version_policy"}
+    lds=variant=="lds-fp16"
+    if lds:
+        fields|={"candidate_sha256","source_sha256","module","source_blob"}
+    expected_variant={"stock":"pinned-stock-preimages","guard":GUARD_VARIANT,"lds-fp16":LDS_VARIANT}[variant]
+    expected_version="0.34.0+rocm100" if variant=="stock" else "0.34.0+g62d4bc3c7.rocm100"
+    recipe=hashlib.sha256((source/"scripts/build_vllm_host.py").read_bytes()).hexdigest()
+    require(isinstance(receipt,dict) and set(receipt)==fields
+            and type(receipt["schema"]) is int and receipt["schema"]==1
+            and receipt["variant"]==identity["variant"]==expected_variant
+            and receipt["host_commit"]==identity["host_commit"]==HOST_COMMIT
+            and receipt["host_version"]==identity["host_version"]==expected_version
+            and receipt["modules"]==identity["modules"] and bool(identity["modules"])
+            and receipt["source_tree"]==HOST_TREE and receipt["gpu_arch"]=="gfx1030"
+            and receipt["builder_sha256"]==recipe and valid_sha(lock_sha)
+            and receipt["dependency_lock_sha256"]==lock_sha
+            and receipt["wheel"]==wheel_path.name and receipt["wheel_sha256"]==wheel_sha
+            and receipt["requested_dtype"]==("float16" if lds else None)
+            and receipt["available_dtypes"]==(["float16","bfloat16"] if lds else [])
+            and receipt["status"]=="build-only; physical-qualification-required",
+            "host build receipt differs from exact release scope")
+    if lds:
+        require(receipt["module"]==LDS_MODULE and receipt["source_blob"]==SOURCE_BLOB
+                and receipt["source_sha256"]==SOURCE_SHA256
+                and receipt["candidate_sha256"]==identity["modules"][LDS_MODULE]["patched_sha256"],
+                "LDS build receipt preimage differs")
+    policy=receipt["version_policy"]
+    require(isinstance(policy,dict) and set(policy)=={"method","expected_version","host_commit","target_device","stack"}
+            and policy["method"]==("upstream-scm-v1" if variant=="stock" else "pinned-upstream-override-v1")
+            and policy["expected_version"]==expected_version and policy["host_commit"]==HOST_COMMIT
+            and policy["target_device"]=="rocm" and isinstance(policy["stack"],dict),
+            "unverified host version policy")
+    observed=policy["stack"]
+    # Reuse the build-time validation of the core SDK and Torch identity.
+    variant_build_environment({"VLLM_TARGET_DEVICE":"rocm"},HOST_COMMIT,observed)
+    require(observed["torch_version"]==stack["torch"]
+            and observed.get("triton_distribution_version")==stack["triton"]
+            and isinstance(observed.get("triton_version"),str),
+            "host build stack differs from approved dependency plan")
+    actual=Version(observed["triton_version"])
+    approved=Version(stack["triton"])
+    # Some upstream imports expose only the public version; distribution
+    # metadata still has to identify the exact vendor local build.
+    require(actual.public==approved.public and (actual.local is None or actual==approved),
+            "imported Triton version differs from approved dependency plan")
+
+
 def check_artifacts(source,manifest,paths,upstream,wheelhouse,bundle):
     files=manifest["files"]
     tracked=verify_source_checkout(source,manifest["source_commit"],manifest["source_tree"])
@@ -238,15 +295,16 @@ def check_artifacts(source,manifest,paths,upstream,wheelhouse,bundle):
     for variant in manifest["scope"]["host_variants"]:
         role=HOST_ROLES[variant]
         path=paths[role]
-        identity=verify_stock_preimages(path) if variant=="stock" else verify_variant(path,variant=="lds-fp16")
-        require(identity["host_commit"]==HOST_COMMIT,"host source identity mismatch")
-        if variant!="stock":
-            require(identity["host_version"]=="0.34.0+g62d4bc3c7.rocm100",
-                    "host variant version differs from reviewed build policy")
-        # Full wheel RECORD and metadata check in addition to source preimages.
-        row=inspect_wheel(path,{**files[role],"publisher_evidence_sha256":files["host-build"]["sha256"]},
+        receipt_role=HOST_RECEIPT_ROLES[variant]
+        # Check bounded ZIP/RECORD inventory and exact byte hash before
+        # reading the host source preimages from the archive.
+        row=inspect_wheel(path,{**files[role],"publisher_evidence_sha256":files[receipt_role]["sha256"]},
                           env,tags,host=True)
+        identity=verify_stock_preimages(path) if variant=="stock" else verify_variant(path,variant=="lds-fp16")
         require(row["version"]==identity["host_version"],"host wheel identity differs")
+        receipt=read_evidence_json(paths[receipt_role],MAX_CONTROL,sha256=files[receipt_role]["sha256"])
+        verify_host_receipt(receipt,identity,variant,source,path,files[role]["sha256"],
+                            files["dependency-lock"]["sha256"],plan["stack"])
         verify_closure(closure["wheels"],roots+[requirement(r) for r in row["requirements"]],env)
     # Recheck file hashes after reading the artifacts. The operator must keep
     # the bundle and dependency directory immutable throughout review.

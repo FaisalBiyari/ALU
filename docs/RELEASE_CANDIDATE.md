@@ -29,9 +29,11 @@ engine_version, addon_version, and scope (gpu_arch "gfx1030", dtype
 "stock", optionally "guard" and "lds-fp16", and matrix_sha256 identifying
 the actual scope plan). Include gates, mapping each mandatory gate in
 verify_release_candidate.GATES to "reviewed-pass" only after independent
-review. The files object maps every role in ROLES and the selected
-HOST_ROLES to an object with path (safe relative file path), size and
-sha256. The scope-plan file hash must equal matrix_sha256.
+review. The files object maps every role in ROLES and the selected HOST_ROLES
+and HOST_RECEIPT_ROLES to an object with path (safe relative file path),
+size and sha256. Every selected host wheel has its own original build
+receipt; do not combine the stock, guard and LDS receipts into an
+unstructured report. The scope-plan file hash must equal matrix_sha256.
 
 Keep the actual engine/add-on and selected separate host wheels, native
 build JSON, host build receipts, approved dependency plan and inventory,
@@ -66,7 +68,9 @@ The verifier checks a real Ed25519 signature over the same bytes parsed,
 exact role/path/size/hash inventory, current source commit/tree and actual
 tracked file bytes, absence of extra staged source, engine/add-on wheel
 contracts, native archive and build receipt, pinned host preimages and full
-host wheel RECORD/metadata, and re-verifies actual wheelhouse bytes,
+host wheel RECORD/metadata, each exact original host build receipt
+(including builder hash, source tree, preimages, actual lock SHA-256,
+Torch/Triton and ROCm 10.0.0 identity and version policy), and re-verifies actual wheelhouse bytes,
 dependency closure, candidate lock and wheelhouse SBOM. It rejects missing
 or pending gate dispositions, mixed/reused wheel identities, unsafe paths,
 unapproved scope and changed evidence.
@@ -89,3 +93,5 @@ private vulnerability reporting and applicable security alerts. Restrict
 release signing/publishing to an explicit owner-controlled process;
 never make a key or release token available to untrusted PR workflows.
 The existing public historical audit is not a comprehensive privacy sign-off.
+
+The signed candidate must use newly generated structured receipts, not the earlier unsealed or no-lock host-build records. The canonical lock passed to the builder must be identical to the signed dependency lock. A stock build uses upstream SCM, never the patched-wheel override. The initial LDS scope accepts only the FP16 requested build receipt. The historical diagnostic evidence remains useful within its original scope but is not silently promoted into a signed release.
