@@ -106,7 +106,7 @@ kernels or guarantee host success. See NUMERICS.md for the narrower direct
 BF16 forward diagnostic and GPU_QUALIFICATION.md for exact target tests.
 
 For gfx1030, prefer native FP16 arithmetic for production inference. BF16
-matrix operations rely on emulation on this architecture; the operator's
-observed roughly 2 tokens/s BF16 decode is stack/workload-specific. LDS
+matrix operations rely on emulation on this architecture; no reproducible
+current-revision BF16 throughput is established. LDS
 compatibility controls address shared-memory use only and do not provide
 native BF16 acceleration. See NUMERICS.md and GPU_QUALIFICATION.md.

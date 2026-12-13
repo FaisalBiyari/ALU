@@ -94,7 +94,8 @@ class BenchmarkEvidenceTests(unittest.TestCase):
 
     def test_plan_predeclares_host_and_pair_order(self):
         for update in ({"host_commit":"0"*40},{"dtype":"bfloat16"},{"topology":"single"},
-                       {"host_variant":"c16.9-lds-v4"}):
+                       {"host_variant":"c16.9-lds-v4"},
+                       {"host_variant":"c16.9-lds-v4","profile":"qualification","quantization":"gptq"}):
             plan=copy.deepcopy(self.plan)
             plan["context"].update(update)
             with self.assertRaises(ValueError):

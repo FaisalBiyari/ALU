@@ -24,7 +24,8 @@ Record the exact normalized secure serving arguments, environment controls
 and arm policies, including the context/token/sequence limits, cache
 settings, topology, actual backend/collective route and scheduler behavior.
 Retain the existing tuned profile for a qualified production comparison;
-qualification-only variants stay in their permitted profile. No reduced
+qualification-only variants stay in their permitted profile; LDS requires
+unquantized models and its matched qualification arms. No reduced
 precision, different cache budget, disabling an expensive correctness check,
 or unapproved tuning in one arm. Use local synthetic input tokens and
 pre-generated, immutable workload/order evidence, not production prompts.

@@ -5,12 +5,17 @@ The previously published add-on is 0.9.16, paired with engine 0.13.3.
 
 Optional **out-of-tree optimized Qwen3.8-27B** (`Qwen3_5ForConditionalGeneration`)
 add-on for the base `alu-attn` wheel, using out-of-tree vLLM integration.
-The full engine also uses selected runtime overrides; no vLLM source fork is required.
+The engine also uses selected runtime overrides. Separate, optional host compatibility builds patch pinned vLLM source for qualification; the add-on does not itself install or patch vLLM.
 
 ## What it does (gfx1030, only when the base alu-attn is active)
-- **GDN decode** — native `_C.gdn_dec` / `gdn_dec_v4` (validated vs stock Triton).
-- **GEMM** — split-N skinny GEMM on the FFN gate_up `(8704,5120)` N-cliff
-  (validated 3.3-4.7x on gfx1030; prefill-only, n>=128; else exact stock path).
+- **GDN decode** — eligible native `_C.gdn_dec` / `gdn_dec_v4` paths.
+- **GEMM** — eligible split-N skinny GEMM on the FFN gate_up `(8704,5120)` N-cliff
+  (prefill-only, n>=128; otherwise delegates to the host path).
+- **Logits** — eligible FP16-head decode optimization; FP32 output is preserved by default.
+
+Earlier observations are not current-revision qualification. Model-level
+numerical and performance qualification remains pending; no speedup or
+universal host-equivalence guarantee is made.
 - **Model arch anchor** — `register_model("Qwen3_5ForConditionalGeneration", …)`
   with a LOUD incompatibility guard (refuses on host-vLLM signature drift).
 
@@ -42,4 +47,6 @@ Build the matching engine and add-on from the same checkout. Install both local
 wheels into an already provisioned Python 3.12 / vLLM 0.34.0 ROCm environment.
 The development add-on declares the exact engine version as a dependency.
 Do not combine it with the previous release wheels. vLLM is provisioned
-separately, not installed by this optional plugin.
+separately, not installed by this optional plugin. From the source checkout,
+follow the managed development deployment and qualification procedure in
+[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) and [docs/RELEASE_READINESS.md](../../docs/RELEASE_READINESS.md).

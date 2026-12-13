@@ -1,6 +1,6 @@
 # Deployment (development)
 
-Target: ALU 0.14.0a1 / add-on 0.10.0a1, vLLM 0.34.0, Linux x86_64, Python 3.12, matching ROCm/TheRock SDK. The development pair has passed reported native-build and installed ABI qualification on one gfx1030 stack (see [BUILD.md](BUILD.md#qualification-record-2026-12-05)); full release qualification remains pending. Earlier published release assets are unchanged.
+Target: ALU 0.14.0a1 / add-on 0.10.0a1, vLLM 0.34.0, Linux x86_64, Python 3.12, matching ROCm/TheRock SDK. An earlier source revision has reported native-build and installed ABI qualification on one gfx1030 stack (see [BUILD.md](BUILD.md#qualification-record-2026-12-05)); current ABI 4 and full release qualification remain pending. Earlier published release assets are unchanged.
 
 ## Host and installation
 
@@ -8,7 +8,8 @@ Use a dedicated non-root virtual environment. Provision Python, pip, packaging, 
 
 ```bash
 export VENV=/path/to/dedicated-venv
-# VLLM_COMMIT is the independently verified full v0.34.0 commit SHA.
+# Independently approve the source and verify this reviewed v0.34.0 commit.
+export VLLM_COMMIT=62d4bc3c7e33b1b6c906e233e6af2d3506c482ca
 bash scripts/vLLM-0.34.0-Build.sh \
   --source /path/to/trusted/vllm-git --commit "$VLLM_COMMIT" \
   --wheelhouse /path/to/verified-wheelhouse \
@@ -16,7 +17,7 @@ bash scripts/vLLM-0.34.0-Build.sh \
   --output-dir dist/host --install
 ```
 
-The host builder checks the exact local tag/commit, creates a fresh detached checkout and builds exactly one new wheel. The optional reviewed lock requires exact package pins and SHA-256 hashes for the dependency closure, without URLs, indexes or nested requirements. Both lock and local wheelhouse may be omitted in an already provisioned venv; existing packages are the operator's responsibility. Pip may consider existing packages satisfied without hashing them again. No automatic bootstrap, unpinned checkout, nightly index scraping, or torch METADATA/RECORD editing. A metadata conflict fails. Submodules require a separately reviewed pinned recipe; Cargo needs an offline cache. Upstream build tools can access the network; restrict the build environment itself if network isolation is required. C16.13 rejects inherited version/SCM, precompiled, and unreviewed CMake/FetchContent source overrides at the host-builder boundary. Patched host variants require the exact reviewed ROCm stack and a builder-generated, subprocess-only version override recorded in the receipt; stock retains the upstream version path. See [BUILD.md](BUILD.md#correction-1613-exact-host-variant-version-f-15). No trusted upstream lock or commit digest is supplied by this repository yet.
+The host builder checks the exact local tag/commit, creates a fresh detached checkout and builds exactly one new wheel. The optional reviewed lock requires exact package pins and SHA-256 hashes for the dependency closure, without URLs, indexes or nested requirements. Both lock and local wheelhouse may be omitted in an already provisioned venv; existing packages are the operator's responsibility. Pip may consider existing packages satisfied without hashing them again. No automatic bootstrap, unpinned checkout, nightly index scraping, or torch METADATA/RECORD editing. A metadata conflict fails. Submodules require a separately reviewed pinned recipe; Cargo needs an offline cache. Upstream build tools can access the network; restrict the build environment itself if network isolation is required. C16.13 rejects inherited version/SCM, precompiled, and unreviewed CMake/FetchContent source overrides at the host-builder boundary. Patched host variants require the exact reviewed ROCm stack and a builder-generated, subprocess-only version override recorded in the receipt; stock retains the upstream version path. See [BUILD.md](BUILD.md#correction-1613-exact-host-variant-version-f-15). The reviewed commit is recorded above; no fully approved transitive production dependency lock is supplied yet.
 
 Follow [BUILD.md](BUILD.md) to build the two development wheels. Obtain expected digests from the trusted build/manifest, not from an untrusted copy alone.
 
@@ -76,6 +77,30 @@ For GPTQ use the INT4 launcher and the actual local GPTQ SafeTensors checkpoint.
 - Foreground serving preserves exit status. Manage the complete worker process group, logs, readiness, timeouts and restarts with a supervisor; there are no stale PID files, automatic daemonization or unrelated process kills.
 
 The original 0.13.3 scripts and host bootstrap are preserved under scripts/deprecated. The active old release filenames refuse execution instead of silently mixing development and released wheels. Published historical assets are unchanged and are not covered by the hardened launcher.
+
+## Troubleshooting and rollback
+
+| Symptom | Safe response |
+| --- | --- |
+| Host wheel version or source preimage mismatch | Stop. Rebuild from the exact reviewed local tag and stack. Do not relabel a wheel, edit installed METADATA/RECORD, or set an inherited SCM override. |
+| Native import, ABI or RECORD check fails | Discard the incomplete venv; verify source and wheel hashes, then build/install the matching pair in a fresh venv. Do not copy individual shared libraries between builds. |
+| ALU does not activate | Check fresh-process GPU visibility, ROCm torch, actual ISA and component diagnostics. Use HSA override/force only for operator-qualified compatible hardware. Disable wins. |
+| Host warmup or attention fails | Capture the exact private log and review the stock/guard/LDS distinction. Guard and LDS are separate qualification-only host builds, not automatic fixes. |
+| QuickReduce unavailable | Use the ordinary host collective path, review rank/topology/ABI evidence and keep experimental PCIe disabled. Do not force a route or bypass collective consensus. |
+| Wrong tokens, nonfinite values or numerical gate failure | Stop using that candidate for serving; retain exact inputs, route and sealed evidence. Do not relax acceptance limits or compare after histories diverge. |
+| OOM, startup/cleanup failure or leftover GPU clients | Stop the owned server process group using the supervisor; check the reserved environment is idle before any restart. Do not kill unrelated GPU clients or reset a shared GPU. |
+| Listener or authentication failure | Keep the service loopback-only or stopped; verify the security policy and actual middleware before any network exposure. |
+
+Rollback is a deployment decision, not an in-place downgrade. Retain the
+previous independently approved source, wheel hashes, dependency lock, model
+snapshot, configuration and separate venv. Stop the candidate and its owned
+workers, verify ports and GPU clients have drained, then start the known-good
+environment with its own reviewed configuration and caches. Never mix ABI 4
+and historical libraries, reuse unqualified artifacts, or claim that a
+previous historical release is safe solely because rollback succeeded.
+Check authentication, actual inference and the relevant numerical/route scope
+after rollback. If no qualified prior deployment exists, leave ALU disabled or
+the service stopped until a safe host path is established.
 
 ## Validation
 

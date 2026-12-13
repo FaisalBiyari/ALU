@@ -61,7 +61,8 @@ def validate_plan(plan):
             and type(context["graphs"]) is bool and context["topology"] in ("single","xgmi","pcie")
             and context["profile"] in ("qualification","tuned")
             and (context["tp"]==1)==(context["topology"]=="single")
-            and (context["host_variant"]=="stock" or context["profile"]=="qualification"),
+            and (context["host_variant"]=="stock" or context["profile"]=="qualification")
+            and (context["host_variant"]!="c16.9-lds-v4" or context["quantization"]=="none"),
             "unsupported or incomplete matched benchmark context")
     require(isinstance(case,dict) and set(case)==CASE_FIELDS,"invalid workload specification")
     lengths=case["input_lens"]

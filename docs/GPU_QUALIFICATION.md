@@ -646,7 +646,7 @@ still exceeds LDS, preserve its traceback and block acceptance rather
 than masking the error. Once C16.10 memory-safe capture is available,
 repeat the full-logit invariant pair with matching explicit arms and
 the same host digest. Physical exactness and F06 graph evidence are
-required separately on UbuntuAI-01 W6800X and UbuntuAI-03 V620.
+required separately on the W6800X/XGMI and V620/PCIe qualification hosts.
 
 
 ## Correction 16.10: memory-bounded full logits and actual model-state evidence
@@ -736,7 +736,7 @@ count; older receipts must cover at least the sealed TP. Missing devices,
 invalid telemetry, incomplete drain samples or unsuccessful worker exit
 cannot be accepted as cleanup evidence. For
 invariance compare invariant-compat only with invariant-active. Keep
-UbuntuAI-01 and UbuntuAI-03 results separate; do not use one host's
+W6800X/XGMI and V620/PCIe results separate; do not use one host's
 capture as the other's reference. Hardware identity fingerprints,
 logits, prompt IDs, and model states are private qualification evidence.
 
