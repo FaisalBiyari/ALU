@@ -23,7 +23,7 @@ from qualification_evidence import (read_evidence_json,unique_object,finite_floa
     reject_constant,SHA256)
 from check_public_release_privacy import ENV
 from verify_dependency_wheelhouse import (wheelhouse_report,sbom,source_inputs,
-    reviewed_roots,inspect_wheel,verify_closure,requirement)
+    reviewed_roots,inspect_wheel,verify_closure,requirement,lock_text)
 from alu_build_manifest import input_digests,native_identity,stage_inputs
 from alu_wheel_contract import verify_wheel,version_at
 from alu_native_contract import verify_native_archive
@@ -285,7 +285,7 @@ def check_artifacts(source,manifest,paths,upstream,wheelhouse,bundle):
                                         sha256=files["dependency-closure"]["sha256"])
     approved_sbom=read_evidence_json(paths["wheelhouse-sbom"],MAX_CONTROL,
                                      sha256=files["wheelhouse-sbom"]["sha256"])
-    lock="".join(f'{r["name"]}=={r["version"]} --hash=sha256:{r["sha256"]}\n' for r in closure["wheels"])
+    lock=lock_text(closure)
     require(closure==approved_closure and sbom(closure)==approved_sbom
             and read_regular(paths["dependency-lock"],MAX_CONTROL)==lock.encode(),
             "dependency closure, lock or wheelhouse SBOM differs")
@@ -305,7 +305,11 @@ def check_artifacts(source,manifest,paths,upstream,wheelhouse,bundle):
         receipt=read_evidence_json(paths[receipt_role],MAX_CONTROL,sha256=files[receipt_role]["sha256"])
         verify_host_receipt(receipt,identity,variant,source,path,files[role]["sha256"],
                             files["dependency-lock"]["sha256"],plan["stack"])
-        verify_closure(closure["wheels"],roots+[requirement(r) for r in row["requirements"]],env)
+        _,_,host_extras=verify_closure(closure["wheels"],
+                                      roots+[requirement(r) for r in row["requirements"]],
+                                      env,with_extras=True)
+        require(host_extras==closure["selected_extras"],
+                "host wheel activates extras absent from approved dependency lock")
     # Recheck file hashes after reading the artifacts. The operator must keep
     # the bundle and dependency directory immutable throughout review.
     require(verify_bundle(bundle,manifest)==paths,"candidate bundle changed")

@@ -115,3 +115,27 @@ before pip downloads and verifies the wheel. This is not a publisher build
 attestation or production artifact approval. Verify the actual CPU and OSV
 workflow outcomes after every change. These updates do not relax any
 upstream production ROCm dependency constraint or qualify native ABI.
+
+## ROCm 10.0.0 publisher inventory and selector boundary (2026-12-13)
+
+The official AMD stable split indexes were checked for Linux x86_64 CPython
+3.12. These are observed filenames, not approved hashes or a resolved lock:
+
+- [Torch](https://stable.repo.amd.com/rocm/pytorch/whl-next/torch/): 2.13.0+rocm10.0.0.
+- [TorchVision](https://stable.repo.amd.com/rocm/pytorch/whl-next/torchvision/): 0.28.0+rocm10.0.0.
+- [Triton](https://stable.repo.amd.com/rocm/pytorch/whl-next/triton/): both 3.8.0+git4cff872c.rocm10.0.0 and 3.8.0+git669b31ac.rocm10.0.0. The latter matches the earlier observed stack; each candidate must satisfy actual Torch metadata.
+- [TorchAudio](https://stable.repo.amd.com/rocm/pytorch/whl-next/torchaudio/): separately versioned 2.11-series packages are listed for ROCm 10.0.0; do not infer a nonexistent 2.13.0 wheel or assume compatibility from the ROCm suffix. Inspect the exact Requires-Dist constraints first.
+- [ROCm selector](https://stable.repo.amd.com/rocm/core/whl-next/rocm/): the 10.0.0 artifact is a source distribution, not a ready-made wheel. Core and gfx1030 device SDK packages are separately listed as Linux wheels.
+
+The source selector must be independently acquired by approved publisher hash,
+reviewed (including dynamic metadata and device selection), and built twice
+with identical reviewed offline CPU build inputs for gfx1030; compare output
+bytes and active wheel metadata, then approve the resulting wheel digest and
+source/build provenance. Do not feed the source archive into the production
+binary-only installer. No selector has been built or approved by this review.
+See the [AMD 10.0 documentation](https://rocm.docs.amd.com/en/docs-10.0.0/install/rocm.html)
+for the libraries/devel/device extras. The dependency checker requests all
+three for the selector and records every selected transitive extra in the
+schema-2 closure. The generated lock preserves them explicitly; the candidate
+verifier rejects actual host metadata selecting an extra absent from that lock.
+This is a new lock format; regenerate any earlier schema-1 research closure.

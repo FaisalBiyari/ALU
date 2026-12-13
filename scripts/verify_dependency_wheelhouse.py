@@ -142,7 +142,8 @@ def reviewed_roots(plan,source):
     # no build isolation. Replace only the upstream generic/older stack pins,
     # not the remaining version constraints or runtime dependency metadata.
     roots=common+runtime+[r for r in rock+rust+build if canonicalize_name(r.name) not in STACK]
-    roots += [requirement(k+("[device-gfx1030]" if k in DEVICE_EXTRA else "")+"=="+str(v))
+    roots += [requirement(k+("[devel,device-gfx1030,libraries]" if k=="rocm" else
+                              "[device-gfx1030]" if k in DEVICE_EXTRA else "")+"=="+str(v))
               for k,v in sorted(stack.items())]
     roots += [requirement(k+"==10.0.0") for k in sorted(SDK)]
     roots += [requirement("pip"),requirement("pybind11")]
@@ -250,7 +251,7 @@ def active(req,env,extras):
                                       for extra in {""}|set(extras))
 
 
-def verify_closure(rows,roots,env):
+def verify_closure(rows,roots,env,*,with_extras=False):
     by_name={r["name"]:r for r in rows}
     require(len(by_name)==len(rows),"duplicate distribution in wheelhouse")
     selected={}
@@ -286,7 +287,10 @@ def verify_closure(rows,roots,env):
             if active(req,env,selected[name]):
                 visit(req,name)
     require(set(selected)==set(by_name),"unreferenced wheels in approved inventory")
-    return sorted(root_names),{n:sorted(edges.get(n,set())) for n in sorted(by_name)}
+    result=sorted(root_names),{n:sorted(edges.get(n,set())) for n in sorted(by_name)}
+    if with_extras:
+        return (*result,{n:sorted(selected[n]) for n in sorted(selected)})
+    return result
 
 
 def validate_inventory(manifest,plan_sha):
@@ -320,11 +324,32 @@ def wheelhouse_report(plan_path,plan_sha,manifest_path,manifest_sha,source,wheel
             {r["filename"] for r in inventory},"wheelhouse inventory differs")
     rows=[inspect_wheel(directory/r["filename"],r,env,tags) for r in inventory]
     rows.sort(key=lambda r:r["name"])
-    root_names,edges=verify_closure(rows,roots,env)
-    return {"schema":1,"status":"metadata-closure-only","plan_sha256":plan_sha,
+    root_names,edges,extras=verify_closure(rows,roots,env,with_extras=True)
+    return {"schema":2,"status":"metadata-closure-only","plan_sha256":plan_sha,
             "inventory_sha256":manifest_sha,"host_commit":HOST_COMMIT,
             "target":plan["target"],"source_sha256":{k:hashlib.sha256(v).hexdigest() for k,v in inputs.items()},
-            "roots":[str(r) for r in roots],"root_names":root_names,"dependencies":edges,"wheels":rows}
+            "roots":[str(r) for r in roots],"root_names":root_names,"dependencies":edges,
+            "selected_extras":extras,"wheels":rows}
+
+
+def lock_text(report):
+    """Preserve every selected extra; explicit leaf pins alone do not request it."""
+    extras=report["selected_extras"]
+    rows=report["wheels"]
+    require(set(extras)=={r["name"] for r in rows},"missing selected extras inventory")
+    result=[]
+    for row in sorted(rows,key=lambda r:r["name"]):
+        name=row["name"]
+        wanted=extras[name]
+        require(isinstance(wanted,list) and all(isinstance(x,str) for x in wanted)
+                and wanted==sorted(set(wanted)) and set(wanted)<=set(row["extras"]),
+                "invalid selected lock extras")
+        suffix="["+",".join(wanted)+"]" if wanted else ""
+        req=requirement(name+suffix+"=="+row["version"])
+        require(canonicalize_name(req.name)==name and req.extras==set(wanted),
+                "invalid selected lock requirement")
+        result.append(f'{req} --hash=sha256:{digest(row["sha256"])}')
+    return "\n".join(result)+"\n"
 
 
 def sbom(report):
@@ -364,8 +389,7 @@ def main():
             json.dump(value,f,indent=2,sort_keys=True,allow_nan=False)
             f.write("\n")
     with (a.output_dir/"requirements.lock").open("x",encoding="utf-8") as f:
-        for row in report["wheels"]:
-            f.write(f'{row["name"]}=={row["version"]} --hash=sha256:{row["sha256"]}\n')
+        f.write(lock_text(report))
     print(f'Verified {len(report["wheels"])} wheel archives and metadata closure; separate release/security/ABI review required.')
 
 

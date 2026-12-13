@@ -61,6 +61,22 @@ class DependencyWheelhouseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"missing requested extra"):
             m.verify_closure(rows,[m.requirement("a[missing]")],self.env)
 
+    def test_lock_preserves_transitive_extras_and_builder_accepts_it(self):
+        from build_vllm_host import validate_lock
+        rows=[self.inspect("a",["b[gpu]>=1","b[dev]>=1"]),
+              self.inspect("b",['c; extra == "gpu"','d; extra == "dev"'],["gpu","dev"]),
+              self.inspect("c"),self.inspect("d")]
+        roots,edges,extras=m.verify_closure(rows,[m.requirement("a")],self.env,with_extras=True)
+        self.assertEqual(extras,{"a":[],"b":["dev","gpu"],"c":[],"d":[]})
+        report={"wheels":rows,"selected_extras":extras}
+        lock=m.lock_text(report)
+        self.assertIn("b[dev,gpu]==1.0 --hash=sha256:",lock)
+        self.assertEqual(validate_lock(lock),lock)
+        with self.assertRaises(ValueError):
+            m.lock_text(dict(report,selected_extras={}))
+        with self.assertRaises(ValueError):
+            m.lock_text(dict(report,selected_extras=dict(extras,b=["missing"])))
+
     def test_wheel_hash_record_and_platform(self):
         p,row=self.wheel("a")
         with self.assertRaisesRegex(ValueError,"SHA-256"):
